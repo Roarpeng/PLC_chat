@@ -1,0 +1,94 @@
+FUNCTION_BLOCK "FB_AF_BatteryMon"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_rVoltage : Real;                  // 输出电压
+      i_rCurrent : Real;                  // 输出电流
+      i_bToolRunning : Bool;              // 工具被要求运行
+      i_rJobVmin : Real;                  // 计时电压门限
+      i_rJobImin : Real;                  // 计时电流门限
+      i_rLowCurrent : Real;               // 低电电流门限
+      i_tLowDelay : Time;                 // 低电持续时长
+      i_tPlanJobTime : Time;              // 计划有效作业时间
+      i_bJobStart : Bool;                 // 脉冲：作业开始，有效作业时间清零
+      i_bSwapDone : Bool;                 // 脉冲：换电完成
+      i_bResetLow : Bool;                 // 脉冲：低电锁存复位
+   END_VAR
+   VAR_OUTPUT
+      o_bCounting : Bool;                 // 正在累计有效作业时间
+      o_tEffJobTime : Time;               // 有效作业时间
+      o_tRemaining : Time;                // 剩余计划作业时间
+      o_bLowBattery : Bool;               // 低电，锁存到换电完成
+      o_bLowPulse : Bool;                 // 低电置起的那个扫描周期
+      o_tSinceSwap : Time;                // 距上次换电完成的时间，没换过为 24 小时
+      o_diSwapCount : DInt;               // 换电次数
+      o_bParamError : Bool;               // 参数不合法
+   END_VAR
+   VAR
+      stat_tonLow : TON_TIME;
+      stat_bWasCounting : Bool;
+      stat_bInit : Bool;
+      stat_dtlCountStart : DTL;           // 本段计时的起点
+      stat_dtlSwap : DTL;                 // 上次换电完成的时刻
+      stat_bSwapped : Bool;
+   END_VAR
+   VAR_TEMP
+      tmp_bCount : Bool;
+      tmp_dtlNow : DTL;
+      tmp_ltElapsed : LTime;
+      tmp_iRet : Int;
+   END_VAR
+   BEGIN
+      // 指令写法都经博途 V19 逐块编译验证：
+      //   读系统时间  tmp := "RD_SYS_T"(OUT := 时间变量)，返回值是错误码，必须接住
+      //   时间差      长时间 := "T_DIFF"(IN1 := a, IN2 := b)，没有 OUT 参数，两个输入类型要相同
+      // 参数检查
+      #o_bParamError := (#i_rLowCurrent > #i_rJobImin) OR (#i_tLowDelay <= T#0ms);
+      // 重新启动后不能把重启前的起点接着用
+      IF NOT #stat_bInit THEN
+         #stat_bWasCounting := FALSE;
+         #stat_bInit := TRUE;
+      END_IF;
+      // 有效作业时间：工具运行中，且电压、电流都达到门限才累计。用系统时间之差，不受扫描周期影响
+      #tmp_bCount := #i_bToolRunning AND (#i_rVoltage >= #i_rJobVmin) AND (#i_rCurrent >= #i_rJobImin);
+      #o_bCounting := #tmp_bCount;
+      IF #tmp_bCount AND NOT #stat_bWasCounting THEN
+         #tmp_iRet := "RD_SYS_T"(OUT => #stat_dtlCountStart);
+      END_IF;
+      IF NOT #tmp_bCount AND #stat_bWasCounting THEN
+         #tmp_iRet := "RD_SYS_T"(OUT => #tmp_dtlNow);
+         #tmp_ltElapsed := "T_DIFF"(IN1 := #tmp_dtlNow, IN2 := #stat_dtlCountStart);
+         #o_tEffJobTime := #o_tEffJobTime + LTIME_TO_TIME(#tmp_ltElapsed);
+      END_IF;
+      #stat_bWasCounting := #tmp_bCount;
+      IF #i_bJobStart THEN
+         #o_tEffJobTime := T#0ms;
+      END_IF;
+      IF #o_tEffJobTime >= #i_tPlanJobTime THEN
+         #o_tRemaining := T#0ms;
+      ELSE
+         #o_tRemaining := #i_tPlanJobTime - #o_tEffJobTime;
+      END_IF;
+      // 低电：工具运行中，电流持续低于门限
+      #stat_tonLow(IN := #i_bToolRunning AND (#i_rCurrent < #i_rLowCurrent), PT := #i_tLowDelay);
+      #o_bLowPulse := #stat_tonLow.Q AND NOT #o_bLowBattery;
+      IF #stat_tonLow.Q THEN
+         #o_bLowBattery := TRUE;
+      END_IF;
+      IF #i_bSwapDone OR #i_bResetLow THEN
+         #o_bLowBattery := FALSE;
+      END_IF;
+      // 换电记录
+      IF #i_bSwapDone THEN
+         #tmp_iRet := "RD_SYS_T"(OUT => #stat_dtlSwap);
+         #stat_bSwapped := TRUE;
+         #o_diSwapCount := #o_diSwapCount + 1;
+      END_IF;
+      IF #stat_bSwapped THEN
+         #tmp_iRet := "RD_SYS_T"(OUT => #tmp_dtlNow);
+         #tmp_ltElapsed := "T_DIFF"(IN1 := #tmp_dtlNow, IN2 := #stat_dtlSwap);
+         #o_tSinceSwap := LTIME_TO_TIME(#tmp_ltElapsed);
+      ELSE
+         #o_tSinceSwap := T#24h;
+      END_IF;
+   END_FUNCTION_BLOCK

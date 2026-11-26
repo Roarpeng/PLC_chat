@@ -1,0 +1,1076 @@
+FUNCTION_BLOCK "FB_ST60_Auto"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_h_Start : Bool;                                 // 上位机：启动任务
+      i_h_Cancel : Bool;                                // 上位机：取消任务
+      i_h_Reset : Bool;                                 // 上位机：故障复位
+      i_h_TaskNo : DInt;                                // 上位机：任务TaskNo
+      i_h_ToolNo : Int;                                 // 上位机：任务ToolNo
+      i_h_JobNo : Int;                                  // 上位机：任务JobNo
+      i_p_PlanJobTime : Time;                           // 计划有效作业时间
+      i_p_JobVmin : Real;                               // 计时电压门限
+      i_p_JobImin : Real;                               // 计时电流门限
+      i_p_LowCurrent : Real;                            // 低电电流门限
+      i_p_LowDelay : Time;                              // 低电持续时长
+      i_p_MinSwapInterval : Time;                       // 最短换电间隔
+      i_p_IgnoreWindow : Time;                          // 免打扰窗口
+      i_p_NextTaskWait : Time;                          // 作业完成后等下一单的时间
+      i_s_Dock1_ToolPosA : Bool;                        // 1 号工具位在位传感器 1
+      i_s_Dock1_ToolPosB : Bool;                        // 1 号工具位在位传感器 2
+      i_s_Dock2_ToolPosA : Bool;                        // 2 号工具位在位传感器 1
+      i_s_Dock2_ToolPosB : Bool;                        // 2 号工具位在位传感器 2
+      i_s_Dock3_ToolPosA : Bool;                        // 3 号工具位在位传感器 1
+      i_s_Dock3_ToolPosB : Bool;                        // 3 号工具位在位传感器 2
+      i_s_EE_Locked : Bool;                             // 快换盘夹紧到位
+      i_s_EE_ToolPin1 : Bool;                           // 工具识别针 1
+      i_s_EE_ToolPin2 : Bool;                           // 工具识别针 2
+      i_s_Batt_Voltage : Real;                          // 输出电压
+      i_s_Batt_Current : Real;                          // 输出电流
+      i_s_BattSt_SwapDone : Bool;                       // 换电位换电完成，占位
+      i_Robot_i_Sts : "UDT_RobotSts";                   // KUKA 机器人.i_Sts
+      i_Dock_i_bToolPosA : Array[1..3] of Bool;         // 工具休息工位.i_bToolPosA
+      i_Dock_i_bToolPosB : Array[1..3] of Bool;         // 工具休息工位.i_bToolPosB
+      i_Clamp_i_bAtA : Bool;                            // 快换盘.i_bAtA
+      i_ToolId_i_bPin1 : Bool;                          // 工具识别.i_bPin1
+      i_ToolId_i_bPin2 : Bool;                          // 工具识别.i_bPin2
+      i_ToolId_i_bClamped : Bool;                       // 工具识别.i_bClamped
+      i_Batt_i_rVoltage : Real;                         // 电池监控.i_rVoltage
+      i_Batt_i_rCurrent : Real;                         // 电池监控.i_rCurrent
+   END_VAR
+   VAR_OUTPUT
+      o_s_EE_Trigger : Bool;                            // 扳机，工具启停
+      o_Robot_o_Cmd : "UDT_RobotCmd";                   // KUKA 机器人.o_Cmd
+      o_Dock_o_qProtExt : Array[1..3] of Bool;          // 工具休息工位.o_qProtExt
+      o_Dock_o_qProtRet : Array[1..3] of Bool;          // 工具休息工位.o_qProtRet
+      o_Clamp_o_qA : Bool;                              // 快换盘.o_qA
+      o_Clamp_o_qB : Bool;                              // 快换盘.o_qB
+      o_iStep : Int;                                    // 当前步骤
+      o_iState : Int;                                   // 0 空闲，1 运行，2 故障
+      o_wBlockCode : Word;                              // 首出故障的编码
+      o_x_State : Int;                                  // 单元状态
+      o_x_Step : Int;                                   // 当前步骤
+      o_x_TaskNo : DInt;                                // 当前任务号
+      o_x_ToolNo : Int;                                 // 任务工具号
+      o_x_JobNo : Int;                                  // 作业号
+      o_x_ToolInHand : Int;                             // 末端工具号，0 表示没有
+      o_x_Segment : Int;                                // 机器人当前段号
+      o_x_BreakSeg : Int;                               // 断点段号
+      o_x_RobotState : Int;                             // 机器人状态码
+      o_x_RobotError : Int;                             // 机器人故障码
+      o_x_EffJobTime : Time;                            // 有效作业时间
+      o_x_RemainingJobTime : Time;                      // 剩余计划作业时间
+      o_x_Voltage : Real;                               // 输出电压
+      o_x_Current : Real;                               // 输出电流
+      o_x_SwapCount : DInt;                             // 换电次数
+      o_x_SinceLastSwap : Time;                         // 距上次换电完成的时间
+      o_x_ReqId : DInt;                                 // 当前请求编号
+      o_x_ReqState : Int;                               // 请求状态
+      o_x_Fault : Bool;                                 // 有故障
+      o_x_FaultStation : Int;                           // 首出故障的工位
+      o_x_FaultComponent : Int;                         // 首出故障的执行元件
+      o_x_FaultProblem : Int;                           // 首出故障的问题
+      o_x_FaultExtra : Int;                             // 首出故障的附加码
+      o_x_LastFinishedTask : DInt;                      // 最近一个结束的任务号
+   END_VAR
+   VAR
+      stat_iStep : Int := 0;                            // 当前步骤
+      stat_iPrevStep : Int := -1;                       // 上一扫描周期的步骤
+      stat_tonStep : TON_TIME;                          // 步骤内已经过的时间
+      stat_tonWait : TON_TIME;                          // 等待条件的稳定时间
+      stat_iRet : Array[1..4] of Int;                   // 调用返回栈
+      stat_iRetSp : Int;                                // 返回栈指针
+      stat_h_Start : Bool;                              // 上一扫描周期的 Start
+      stat_h_Cancel : Bool;                             // 上一扫描周期的 Cancel
+      stat_h_Reset : Bool;                              // 上一扫描周期的 Reset
+      stat_v_TaskNo : DInt;                             // 变量 TaskNo
+      stat_v_ToolNo : Int;                              // 变量 ToolNo
+      stat_v_JobNo : Int;                               // 变量 JobNo
+      stat_v_HandTool : Int;                            // 变量 HandTool
+      stat_v_DockNo : Int;                              // 变量 DockNo
+      stat_v_BreakSeg : Int;                            // 变量 BreakSeg
+      stat_v_ReqNo : DInt;                              // 变量 ReqNo
+      stat_v_ReqState : Int;                            // 变量 ReqState
+      stat_v_Deferred : Bool;                           // 变量 Deferred
+      stat_v_LastTask : DInt;                           // 变量 LastTask
+      stat_v_NextQueued : Bool;                         // 变量 NextQueued
+      stat_v_CancelQueued : Bool;                       // 变量 CancelQueued
+      stat_Robot : "FB_AF_RobotJob";                    // KUKA 机器人
+      stat_cmdRobot : Struct
+          i_iProgNo : Int;
+          i_iParam1 : Int;
+          i_iParam2 : Int;
+          i_bStart : Bool;
+          i_bHold : Bool;
+          i_bCancel : Bool;
+          i_bAckErr : Bool;
+          i_bToolClamped : Bool;
+          i_bToolReleased : Bool;
+      END_STRUCT;
+      stat_Dock : Array[1..3] of "FB_AF_Dock";          // 工具休息工位
+      stat_cmdDock : Array[1..3] of Struct
+          i_bOpen : Bool;
+          i_bClose : Bool;
+          i_bReset : Bool;
+      END_STRUCT;
+      stat_Clamp : "FB_AF_Actuator2Pos";                // 快换盘
+      stat_cmdClamp : Struct
+          i_bCmdA : Bool;
+          i_bCmdB : Bool;
+          i_bReset : Bool;
+      END_STRUCT;
+      stat_ToolId : "FB_AF_ToolId";                     // 工具识别
+      stat_Batt : "FB_AF_BatteryMon";                   // 电池监控
+      stat_cmdBatt : Struct
+          i_bJobStart : Bool;
+          i_bSwapDone : Bool;
+          i_bResetLow : Bool;
+      END_STRUCT;
+      stat_Req : "FB_AF_ReqId";                         // 请求编号
+      stat_cmdReq : Struct
+          i_bNew : Bool;
+          i_iType : Int;
+          i_iTool : Int;
+      END_STRUCT;
+      stat_Alarm : "FB_AF_Alarm";                       // 报警管理
+   END_VAR
+   VAR_TEMP
+      tmp_h_Start : Bool;                               // 上位机启动的上升沿
+      tmp_h_Cancel : Bool;                              // 取消的上升沿
+      tmp_h_Reset : Bool;                               // 复位的上升沿
+      tmp_i : Int;                                      // 循环下标
+      tmp_bEnter : Bool;                                // 本扫描周期刚进入当前步骤
+      tmp_bJump : Bool;                                 // 本扫描周期已经转移
+      tmp_bWaitCond : Bool;                             // 当前步骤的等待条件
+      tmp_tWaitPt : Time;                               // 等待条件的稳定时间
+      tmp_iNext : Int;                                  // 等待满足后去的步骤
+      tmp_bHasTimeout : Bool;                           // 当前步骤有超时
+      tmp_tTimeout : Time;                              // 当前步骤的超时时间
+      tmp_iOnTimeout : Int;                             // 超时后去的步骤
+      tmp_bAlmRaise : Bool;                             // 本扫描周期要产生的报警
+      tmp_iAlmStation : Int;                            // 报警工位
+      tmp_iAlmComponent : Int;                          // 报警执行元件
+      tmp_iAlmProblem : Int;                            // 报警问题
+      tmp_iAlmExtra : Int;                              // 报警附加码
+      tmp_iState : Int;                                 // 单元状态
+      tmp_wStation : Word;                              // 首出故障的工位码
+      tmp_wComponent : Word;                            // 首出故障的元件码
+   END_VAR
+   BEGIN
+      // ===== 1. 上位机命令：取上升沿 =====
+      #tmp_h_Start := #i_h_Start AND NOT #stat_h_Start;
+      #stat_h_Start := #i_h_Start;
+      #tmp_h_Cancel := #i_h_Cancel AND NOT #stat_h_Cancel;
+      #stat_h_Cancel := #i_h_Cancel;
+      #tmp_h_Reset := #i_h_Reset AND NOT #stat_h_Reset;
+      #stat_h_Reset := #i_h_Reset;
+
+      // ===== 2. 设备调用 =====
+      #stat_Robot(
+          i_Sts := #i_Robot_i_Sts,
+          i_bEnable := TRUE,
+          i_iProgNo := #stat_cmdRobot.i_iProgNo,
+          i_iParam1 := #stat_cmdRobot.i_iParam1,
+          i_iParam2 := #stat_cmdRobot.i_iParam2,
+          i_bStart := #stat_cmdRobot.i_bStart,
+          i_bHold := #stat_cmdRobot.i_bHold,
+          i_bCancel := #stat_cmdRobot.i_bCancel,
+          i_bAckErr := #stat_cmdRobot.i_bAckErr,
+          i_bToolClamped := #stat_cmdRobot.i_bToolClamped,
+          i_bToolReleased := #stat_cmdRobot.i_bToolReleased,
+          i_tAcceptTimeout := T#2s,
+          i_tMaxMoveTime := T#90s,
+          i_tMaxJobTime := T#8h,
+          i_tHeartbeatTimeout := T#3s,
+          o_Cmd => #o_Robot_o_Cmd);
+      #stat_cmdRobot.i_bAckErr := FALSE;
+      #stat_cmdRobot.i_bCancel := FALSE;
+      #stat_cmdRobot.i_bHold := FALSE;
+      #stat_cmdRobot.i_bStart := FALSE;
+      #stat_cmdRobot.i_bToolClamped := FALSE;
+      #stat_cmdRobot.i_bToolReleased := FALSE;
+      FOR #tmp_i := 1 TO 3 DO
+          #stat_Dock[#tmp_i](
+              i_bOpen := #stat_cmdDock[#tmp_i].i_bOpen,
+              i_bClose := #stat_cmdDock[#tmp_i].i_bClose,
+              i_bProtExtPos := FALSE,
+              i_bProtHasFeedback := FALSE,
+              i_tProtTravelTime := T#1500ms,
+              i_bToolPosA := #i_Dock_i_bToolPosA[#tmp_i],
+              i_bToolPosB := #i_Dock_i_bToolPosB[#tmp_i],
+              i_tMismatchTime := T#2s,
+              i_tTimeout := T#5s,
+              i_bReset := #stat_cmdDock[#tmp_i].i_bReset,
+              o_qProtExt => #o_Dock_o_qProtExt[#tmp_i],
+              o_qProtRet => #o_Dock_o_qProtRet[#tmp_i]);
+          #stat_cmdDock[#tmp_i].i_bReset := FALSE;
+      END_FOR;
+      #stat_Clamp(
+          i_bCmdA := #stat_cmdClamp.i_bCmdA,
+          i_bCmdB := #stat_cmdClamp.i_bCmdB,
+          i_bAtA := #i_Clamp_i_bAtA,
+          i_bAtB := FALSE,
+          i_bSingleFeedback := TRUE,
+          i_tTimeout := T#3s,
+          i_bReset := #stat_cmdClamp.i_bReset,
+          o_qA => #o_Clamp_o_qA,
+          o_qB => #o_Clamp_o_qB);
+      #stat_cmdClamp.i_bReset := FALSE;
+      #stat_ToolId(
+          i_bPin1 := #i_ToolId_i_bPin1,
+          i_bPin2 := #i_ToolId_i_bPin2,
+          i_bClamped := #i_ToolId_i_bClamped,
+          i_tSettle := T#100ms);
+      #stat_Batt(
+          i_rVoltage := #i_Batt_i_rVoltage,
+          i_rCurrent := #i_Batt_i_rCurrent,
+          i_bToolRunning := (#stat_Robot.o_bToolRun AND #stat_Robot.o_bRunning),
+          i_rJobVmin := #i_p_JobVmin,
+          i_rJobImin := #i_p_JobImin,
+          i_rLowCurrent := #i_p_LowCurrent,
+          i_tLowDelay := #i_p_LowDelay,
+          i_tPlanJobTime := #i_p_PlanJobTime,
+          i_bJobStart := #stat_cmdBatt.i_bJobStart,
+          i_bSwapDone := #stat_cmdBatt.i_bSwapDone,
+          i_bResetLow := #stat_cmdBatt.i_bResetLow);
+      #stat_cmdBatt.i_bJobStart := FALSE;
+      #stat_cmdBatt.i_bResetLow := FALSE;
+      #stat_cmdBatt.i_bSwapDone := FALSE;
+
+      // ===== 3. 步序引擎 =====
+      #tmp_bAlmRaise := FALSE;
+      #tmp_bEnter := (#stat_iStep <> #stat_iPrevStep);
+      #tmp_bJump := FALSE;
+      #tmp_bWaitCond := FALSE;
+      #tmp_tWaitPt := T#0ms;
+      #tmp_iNext := 0;
+      #tmp_bHasTimeout := FALSE;
+      #tmp_tTimeout := T#24h;
+      IF (#stat_iStep <> 997) AND (#stat_iStep <> 998) AND (#stat_iStep <> 999) THEN
+          IF (#stat_Robot.o_bHeartbeatLost) THEN
+              #tmp_bAlmRaise := TRUE;
+              #tmp_iAlmStation := 7;
+              #tmp_iAlmComponent := 2;
+              #tmp_iAlmProblem := 6;
+              #tmp_iAlmExtra := 0;
+              #stat_iStep := 999;
+              #tmp_bJump := TRUE;
+          ELSIF (#stat_Robot.o_bTimeout) THEN
+              #tmp_bAlmRaise := TRUE;
+              #tmp_iAlmStation := 7;
+              #tmp_iAlmComponent := 3;
+              #tmp_iAlmProblem := 1;
+              #tmp_iAlmExtra := 0;
+              #stat_iStep := 999;
+              #tmp_bJump := TRUE;
+          ELSIF (#stat_Robot.o_bFault) THEN
+              #tmp_bAlmRaise := TRUE;
+              #tmp_iAlmStation := 7;
+              #tmp_iAlmComponent := 1;
+              #tmp_iAlmProblem := 5;
+              #tmp_iAlmExtra := #stat_Robot.o_iErrorCode;
+              #stat_iStep := 999;
+              #tmp_bJump := TRUE;
+          ELSIF (#stat_Dock[1].o_bMismatch) THEN
+              #tmp_bAlmRaise := TRUE;
+              #tmp_iAlmStation := 1;
+              #tmp_iAlmComponent := 4;
+              #tmp_iAlmProblem := 2;
+              #tmp_iAlmExtra := 0;
+              #stat_iStep := 999;
+              #tmp_bJump := TRUE;
+          ELSIF (#stat_Dock[2].o_bMismatch) THEN
+              #tmp_bAlmRaise := TRUE;
+              #tmp_iAlmStation := 2;
+              #tmp_iAlmComponent := 4;
+              #tmp_iAlmProblem := 2;
+              #tmp_iAlmExtra := 0;
+              #stat_iStep := 999;
+              #tmp_bJump := TRUE;
+          ELSIF (#stat_Dock[3].o_bMismatch) THEN
+              #tmp_bAlmRaise := TRUE;
+              #tmp_iAlmStation := 3;
+              #tmp_iAlmComponent := 4;
+              #tmp_iAlmProblem := 2;
+              #tmp_iAlmExtra := 0;
+              #stat_iStep := 999;
+              #tmp_bJump := TRUE;
+          ELSIF (((#tmp_h_Start AND (#stat_iStep <> 0)) AND (#stat_iStep <> 110))) THEN
+              #stat_v_NextQueued := TRUE;
+          ELSIF ((((#tmp_h_Cancel AND (#stat_iStep <> 0)) AND (#stat_iStep <> 950)) AND (#stat_iStep <> 951))) THEN
+              #stat_v_CancelQueued := TRUE;
+          END_IF;
+      END_IF;
+      IF NOT #tmp_bJump THEN
+          CASE #stat_iStep OF
+          0:
+              // 空闲
+              IF NOT #tmp_bJump THEN
+                  IF ((#tmp_h_Start OR #stat_v_NextQueued)) THEN
+                      #stat_iStep := 10;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+          10:
+              // 读取任务
+              IF #tmp_bEnter THEN
+                  #stat_v_TaskNo := #i_h_TaskNo;
+                  #stat_v_ToolNo := #i_h_ToolNo;
+                  #stat_v_JobNo := #i_h_JobNo;
+                  #stat_v_Deferred := FALSE;
+                  #stat_v_BreakSeg := 0;
+                  #stat_v_ReqNo := 0;
+                  #stat_v_ReqState := 0;
+                  #stat_v_NextQueued := FALSE;
+                  #stat_v_CancelQueued := FALSE;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 11;
+          11:
+              // 校验任务
+              IF NOT #tmp_bJump THEN
+                  IF (((#stat_v_ToolNo < 1) OR (#stat_v_ToolNo > 3))) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 0;
+                      #tmp_iAlmComponent := 1;
+                      #tmp_iAlmProblem := 7;
+                      #tmp_iAlmExtra := #stat_v_ToolNo;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  ELSIF ((#stat_v_JobNo < 1)) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 0;
+                      #tmp_iAlmComponent := 1;
+                      #tmp_iAlmProblem := 7;
+                      #tmp_iAlmExtra := #stat_v_JobNo;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  ELSIF (#stat_Batt.o_bParamError) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 0;
+                      #tmp_iAlmComponent := 2;
+                      #tmp_iAlmProblem := 7;
+                      #tmp_iAlmExtra := 0;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  ELSIF (NOT (#stat_Robot.o_bCanAccept)) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 7;
+                      #tmp_iAlmComponent := 1;
+                      #tmp_iAlmProblem := 5;
+                      #tmp_iAlmExtra := #stat_Robot.o_iState;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  ELSIF (#stat_Batt.o_bLowBattery) THEN
+                      IF (#stat_iRetSp < 4) THEN
+                          #stat_iRetSp := #stat_iRetSp + 1;
+                          #stat_iRet[#stat_iRetSp] := 12;
+                      END_IF;
+                      #stat_iStep := 60;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 12;
+          12:
+              // 判断末端工具
+              IF #tmp_bEnter THEN
+                  #stat_v_HandTool := 0;
+                  IF #stat_ToolId.o_bValid THEN
+                      #stat_v_HandTool := #stat_ToolId.o_iToolNo;
+                  END_IF;
+              END_IF;
+              IF NOT #tmp_bJump THEN
+                  IF ((#stat_v_HandTool = #stat_v_ToolNo)) THEN
+                      #stat_iStep := 30;
+                      #tmp_bJump := TRUE;
+                  ELSIF ((#stat_v_HandTool <> 0)) THEN
+                      #stat_v_DockNo := #stat_v_HandTool;
+                      IF (#stat_iRetSp < 4) THEN
+                          #stat_iRetSp := #stat_iRetSp + 1;
+                          #stat_iRet[#stat_iRetSp] := 20;
+                      END_IF;
+                      #stat_iStep := 220;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 20;
+          20:
+              // 取任务工具
+              IF #tmp_bEnter THEN
+                  #stat_v_DockNo := #stat_v_ToolNo;
+                  IF (#stat_iRetSp < 4) THEN
+                      #stat_iRetSp := #stat_iRetSp + 1;
+                      #stat_iRet[#stat_iRetSp] := 30;
+                  END_IF;
+                  #stat_iStep := 200;
+                  #tmp_bJump := TRUE;
+              END_IF;
+          30:
+              // 启动作业
+              IF #tmp_bEnter THEN
+                  #stat_cmdBatt.i_bJobStart := TRUE;
+                  #stat_cmdRobot.i_iProgNo := 31;
+                  #stat_cmdRobot.i_iParam1 := #stat_v_JobNo;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 31;
+          31:
+              // 作业启动中
+              IF NOT #tmp_bJump THEN
+                  IF ((#tmp_h_Cancel OR #stat_v_CancelQueued)) THEN
+                      #stat_iStep := 950;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bRunning;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 32;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#60000ms;
+              #tmp_iOnTimeout := 999;
+          32:
+              // 作业中
+              IF NOT #tmp_bJump THEN
+                  IF ((#tmp_h_Cancel OR #stat_v_CancelQueued)) THEN
+                      #stat_iStep := 950;
+                      #tmp_bJump := TRUE;
+                  ELSIF (#stat_Batt.o_bLowPulse) THEN
+                      #stat_iStep := 40;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bDone;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 100;
+          40:
+              // 生成换电请求
+              IF #tmp_bEnter THEN
+                  #stat_cmdReq.i_iType := 1;
+                  #stat_cmdReq.i_iTool := #stat_v_HandTool;
+                  #stat_cmdReq.i_bNew := TRUE;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 41;
+          41:
+              // 记录请求编号
+              IF #tmp_bEnter THEN
+                  #stat_v_ReqNo := #stat_Req.o_diReqId;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 42;
+          42:
+              // 决定是否受理
+              IF #tmp_bEnter THEN
+                  #stat_v_ReqState := 2;
+              END_IF;
+              IF NOT #tmp_bJump THEN
+                  IF ((#stat_Batt.o_tRemaining <= #i_p_IgnoreWindow)) THEN
+                      #stat_v_Deferred := TRUE;
+                      #stat_v_ReqState := 1;
+                      #stat_iStep := 32;
+                      #tmp_bJump := TRUE;
+                  ELSIF ((#stat_Batt.o_tSinceSwap < #i_p_MinSwapInterval)) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 8;
+                      #tmp_iAlmComponent := 5;
+                      #tmp_iAlmProblem := 4;
+                      #tmp_iAlmExtra := #stat_v_ReqNo;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 50;
+          50:
+              // 中断作业
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_bHold := TRUE;
+              END_IF;
+              IF NOT #tmp_bJump THEN
+                  IF (#stat_Robot.o_bDone) THEN
+                      #stat_v_Deferred := TRUE;
+                      #stat_iStep := 100;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bSuspended;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 51;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#30000ms;
+              #tmp_iOnTimeout := 999;
+          51:
+              // 记录断点
+              IF #tmp_bEnter THEN
+                  #stat_v_BreakSeg := #stat_Robot.o_iSegment;
+                  #stat_v_ReqState := 3;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 52;
+          52:
+              // 去换电位
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 40;
+                  #stat_cmdRobot.i_iParam1 := 0;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bInPos;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 53;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#120000ms;
+              #tmp_iOnTimeout := 999;
+          53:
+              // 等待换电完成
+              #tmp_bWaitCond := #i_s_BattSt_SwapDone;
+              #tmp_tWaitPt := T#300ms;
+              #tmp_iNext := 54;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#3600000ms;
+              #tmp_iOnTimeout := 999;
+          54:
+              // 从断点续作
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 31;
+                  #stat_cmdRobot.i_iParam1 := #stat_v_JobNo;
+                  #stat_cmdRobot.i_iParam2 := #stat_v_BreakSeg;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 31;
+          60:
+              // 去换电位
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 40;
+                  #stat_cmdRobot.i_iParam1 := 0;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bInPos;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 61;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#120000ms;
+              #tmp_iOnTimeout := 999;
+          61:
+              // 等待换电完成
+              IF #tmp_bEnter THEN
+                  IF (#stat_iRetSp > 0) THEN
+                      #stat_iStep := #stat_iRet[#stat_iRetSp];
+                      #stat_iRetSp := #stat_iRetSp - 1;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+          100:
+              // 作业完成
+              IF #tmp_bEnter THEN
+                  #stat_v_LastTask := #stat_v_TaskNo;
+              END_IF;
+              IF NOT #tmp_bJump THEN
+                  IF (#stat_v_Deferred) THEN
+                      IF (#stat_iRetSp < 4) THEN
+                          #stat_iRetSp := #stat_iRetSp + 1;
+                          #stat_iRet[#stat_iRetSp] := 110;
+                      END_IF;
+                      #stat_iStep := 60;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 110;
+          110:
+              // 等待下一单
+              IF NOT #tmp_bJump THEN
+                  IF ((#tmp_h_Start OR #stat_v_NextQueued)) THEN
+                      #stat_iStep := 10;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := #i_p_NextTaskWait;
+              #tmp_iNext := 120;
+          120:
+              // 放回工具前检查
+              IF #tmp_bEnter THEN
+                  #stat_v_DockNo := #stat_v_HandTool;
+              END_IF;
+              IF NOT #tmp_bJump THEN
+                  IF (((#stat_v_HandTool < 1) OR (#stat_v_HandTool > 3))) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 0;
+                      #tmp_iAlmComponent := 1;
+                      #tmp_iAlmProblem := 2;
+                      #tmp_iAlmExtra := #stat_v_HandTool;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 121;
+          121:
+              // 放回工具
+              IF #tmp_bEnter THEN
+                  IF (#stat_iRetSp < 4) THEN
+                      #stat_iRetSp := #stat_iRetSp + 1;
+                      #stat_iRet[#stat_iRetSp] := 130;
+                  END_IF;
+                  #stat_iStep := 220;
+                  #tmp_bJump := TRUE;
+              END_IF;
+          130:
+              // 回作业等待点
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 60;
+                  #stat_cmdRobot.i_iParam1 := 0;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bDone;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 0;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#120000ms;
+              #tmp_iOnTimeout := 999;
+          200:
+              // 打开工具位
+              IF #tmp_bEnter THEN
+                  #stat_cmdDock[#stat_v_DockNo].i_bOpen := TRUE;
+                  #stat_cmdDock[#stat_v_DockNo].i_bClose := FALSE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bOpened;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 201;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#5000ms;
+              #tmp_iOnTimeout := 999;
+          201:
+              // 机器人到耦合位置
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 10;
+                  #stat_cmdRobot.i_iParam1 := #stat_v_DockNo;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bWaitClamp;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 202;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#60000ms;
+              #tmp_iOnTimeout := 999;
+          202:
+              // 快换盘夹紧
+              IF #tmp_bEnter THEN
+                  #stat_cmdClamp.i_bCmdA := TRUE;
+                  #stat_cmdClamp.i_bCmdB := FALSE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Clamp.o_bAtA;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 203;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#3000ms;
+              #tmp_iOnTimeout := 999;
+          203:
+              // 核对工具识别
+              IF NOT #tmp_bJump THEN
+                  IF ((#stat_ToolId.o_bValid AND (#stat_ToolId.o_iToolNo <> #stat_v_DockNo))) THEN
+                      #tmp_bAlmRaise := TRUE;
+                      #tmp_iAlmStation := 8;
+                      #tmp_iAlmComponent := 4;
+                      #tmp_iAlmProblem := 3;
+                      #tmp_iAlmExtra := #stat_ToolId.o_iToolNo;
+                      #stat_iStep := 999;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := #stat_ToolId.o_bValid;
+              #tmp_tWaitPt := T#100ms;
+              #tmp_iNext := 204;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#1000ms;
+              #tmp_iOnTimeout := 999;
+          204:
+              // 机器人带工具离开
+              #tmp_bWaitCond := #stat_Robot.o_bDone;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 205;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#60000ms;
+              #tmp_iOnTimeout := 999;
+          205:
+              // 确认工具已取走
+              #tmp_bWaitCond := NOT (#stat_Dock[#stat_v_DockNo].o_bToolPresent);
+              #tmp_tWaitPt := T#300ms;
+              #tmp_iNext := 206;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#3000ms;
+              #tmp_iOnTimeout := 999;
+          206:
+              // 关闭工具位
+              IF #tmp_bEnter THEN
+                  #stat_cmdDock[#stat_v_DockNo].i_bOpen := FALSE;
+                  #stat_cmdDock[#stat_v_DockNo].i_bClose := TRUE;
+                  IF (#stat_iRetSp > 0) THEN
+                      #stat_iStep := #stat_iRet[#stat_iRetSp];
+                      #stat_iRetSp := #stat_iRetSp - 1;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+          220:
+              // 打开工具位
+              IF #tmp_bEnter THEN
+                  #stat_cmdDock[#stat_v_DockNo].i_bOpen := TRUE;
+                  #stat_cmdDock[#stat_v_DockNo].i_bClose := FALSE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bOpened;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 221;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#5000ms;
+              #tmp_iOnTimeout := 999;
+          221:
+              // 机器人放入工具
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 20;
+                  #stat_cmdRobot.i_iParam1 := #stat_v_DockNo;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bWaitRelease;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 222;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#60000ms;
+              #tmp_iOnTimeout := 999;
+          222:
+              // 确认工具放到位
+              #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bToolPresent;
+              #tmp_tWaitPt := T#300ms;
+              #tmp_iNext := 223;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#3000ms;
+              #tmp_iOnTimeout := 999;
+          223:
+              // 快换盘松开
+              IF #tmp_bEnter THEN
+                  #stat_cmdClamp.i_bCmdA := FALSE;
+                  #stat_cmdClamp.i_bCmdB := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Clamp.o_bAtB;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 224;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#3000ms;
+              #tmp_iOnTimeout := 999;
+          224:
+              // 机器人离开
+              #tmp_bWaitCond := #stat_Robot.o_bDone;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 225;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#60000ms;
+              #tmp_iOnTimeout := 999;
+          225:
+              // 关闭工具位
+              IF #tmp_bEnter THEN
+                  #stat_cmdDock[#stat_v_DockNo].i_bOpen := FALSE;
+                  #stat_cmdDock[#stat_v_DockNo].i_bClose := TRUE;
+                  IF (#stat_iRetSp > 0) THEN
+                      #stat_iStep := #stat_iRet[#stat_iRetSp];
+                      #stat_iRetSp := #stat_iRetSp - 1;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+          950:
+              // 取消任务
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_bCancel := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bReady;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 951;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#120000ms;
+              #tmp_iOnTimeout := 999;
+          951:
+              // 已取消
+              IF #tmp_bEnter THEN
+                  #stat_v_ReqState := 5;
+                  #stat_v_LastTask := #stat_v_TaskNo;
+                  #stat_v_CancelQueued := FALSE;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 0;
+          997:
+              // 复位后回作业等待点
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_iProgNo := 60;
+                  #stat_cmdRobot.i_iParam1 := 0;
+                  #stat_cmdRobot.i_iParam2 := 0;
+                  #stat_cmdRobot.i_bStart := TRUE;
+              END_IF;
+              #tmp_bWaitCond := #stat_Robot.o_bDone;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 0;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#120000ms;
+              #tmp_iOnTimeout := 999;
+          998:
+              // 复位中
+              #tmp_bWaitCond := NOT (#stat_Robot.o_bFault);
+              #tmp_tWaitPt := T#0ms;
+              #tmp_iNext := 997;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#5000ms;
+              #tmp_iOnTimeout := 999;
+          999:
+              // 故障锁定
+              IF #tmp_bEnter THEN
+                  #stat_cmdRobot.i_bCancel := TRUE;
+              END_IF;
+              IF NOT #tmp_bJump THEN
+                  IF (#tmp_h_Reset) THEN
+                      #stat_cmdRobot.i_bAckErr := TRUE;
+                      #stat_iStep := 998;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              END_IF;
+              #tmp_bWaitCond := TRUE;
+              #tmp_tWaitPt := T#0ms;
+          END_CASE;
+      END_IF;
+
+      // 定时器：进入步骤的那个扫描周期复位
+      #stat_tonStep(IN := (NOT #tmp_bEnter) AND (NOT #tmp_bJump), PT := T#24h);
+      #stat_tonWait(IN := #tmp_bWaitCond AND (NOT #tmp_bEnter) AND (NOT #tmp_bJump), PT := #tmp_tWaitPt);
+      IF (NOT #tmp_bJump) AND (#tmp_iNext <> 0) THEN
+          IF #tmp_bWaitCond AND #stat_tonWait.Q THEN
+              CASE #stat_iStep OF
+              53:
+                  #stat_cmdBatt.i_bSwapDone := TRUE;
+                  #stat_v_ReqState := 4;
+              61:
+                  #stat_cmdBatt.i_bSwapDone := TRUE;
+                  #stat_v_Deferred := FALSE;
+              203:
+                  #stat_cmdRobot.i_bToolClamped := TRUE;
+              204:
+                  #stat_v_HandTool := #stat_v_DockNo;
+              223:
+                  #stat_cmdRobot.i_bToolReleased := TRUE;
+              224:
+                  #stat_v_HandTool := 0;
+              END_CASE;
+              #stat_iStep := #tmp_iNext;
+              #tmp_bJump := TRUE;
+          ELSIF #tmp_bHasTimeout AND (#stat_tonStep.ET >= #tmp_tTimeout) THEN
+              CASE #stat_iStep OF
+              31:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              50:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              52:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              53:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 5;
+                  #tmp_iAlmComponent := 5;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              60:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              61:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 5;
+                  #tmp_iAlmComponent := 5;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              130:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              200:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := #stat_v_DockNo;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              201:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              202:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 8;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              203:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 8;
+                  #tmp_iAlmComponent := 4;
+                  #tmp_iAlmProblem := 2;
+                  #tmp_iAlmExtra := 0;
+              204:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              205:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := #stat_v_DockNo;
+                  #tmp_iAlmComponent := 4;
+                  #tmp_iAlmProblem := 2;
+                  #tmp_iAlmExtra := 0;
+              206:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := #stat_v_DockNo;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              220:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := #stat_v_DockNo;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              221:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              222:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := #stat_v_DockNo;
+                  #tmp_iAlmComponent := 4;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              223:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 8;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              224:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              225:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := #stat_v_DockNo;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              950:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              997:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 3;
+                  #tmp_iAlmProblem := 1;
+                  #tmp_iAlmExtra := 0;
+              998:
+                  #tmp_bAlmRaise := TRUE;
+                  #tmp_iAlmStation := 7;
+                  #tmp_iAlmComponent := 1;
+                  #tmp_iAlmProblem := 5;
+                  #tmp_iAlmExtra := #stat_Robot.o_iErrorCode;
+              END_CASE;
+              #stat_iStep := #tmp_iOnTimeout;
+              #tmp_bJump := TRUE;
+          END_IF;
+      END_IF;
+
+      // ===== 4. 报警与请求编号 =====
+      #stat_Alarm(i_bRaise := #tmp_bAlmRaise, i_iStation := #tmp_iAlmStation,
+          i_iComponent := #tmp_iAlmComponent, i_iProblem := #tmp_iAlmProblem, i_iExtra := #tmp_iAlmExtra,
+          i_diTaskNo := #stat_v_TaskNo, i_diReqId := #stat_v_ReqNo, i_bReset := #tmp_h_Reset);
+      #stat_Req(i_bNew := #stat_cmdReq.i_bNew, i_iType := #stat_cmdReq.i_iType, i_iTool := #stat_cmdReq.i_iTool);
+      #stat_cmdReq.i_bNew := FALSE;
+
+      // ===== 5. 输出 =====
+      #o_iStep := #stat_iStep;
+      IF (#stat_iStep = 999) THEN
+          #tmp_iState := 2;
+      ELSIF (#stat_iStep = 0) THEN
+          #tmp_iState := 0;
+      ELSE
+          #tmp_iState := 1;
+      END_IF;
+      #o_iState := #tmp_iState;
+      #o_s_EE_Trigger := (((#stat_iStep = 30) OR (#stat_iStep = 31) OR (#stat_iStep = 32)) AND ((#stat_Robot.o_bToolRun AND #stat_Robot.o_bRunning))) AND (#tmp_iState = 1);
+      #o_x_State := #tmp_iState;
+      #o_x_Step := #stat_iStep;
+      #o_x_TaskNo := #stat_v_TaskNo;
+      #o_x_ToolNo := #stat_v_ToolNo;
+      #o_x_JobNo := #stat_v_JobNo;
+      #o_x_ToolInHand := #stat_v_HandTool;
+      #o_x_Segment := #stat_Robot.o_iSegment;
+      #o_x_BreakSeg := #stat_v_BreakSeg;
+      #o_x_RobotState := #stat_Robot.o_iState;
+      #o_x_RobotError := #stat_Robot.o_iErrorCode;
+      #o_x_EffJobTime := #stat_Batt.o_tEffJobTime;
+      #o_x_RemainingJobTime := #stat_Batt.o_tRemaining;
+      #o_x_Voltage := #i_s_Batt_Voltage;
+      #o_x_Current := #i_s_Batt_Current;
+      #o_x_SwapCount := #stat_Batt.o_diSwapCount;
+      #o_x_SinceLastSwap := #stat_Batt.o_tSinceSwap;
+      #o_x_ReqId := #stat_v_ReqNo;
+      #o_x_ReqState := #stat_v_ReqState;
+      #o_x_Fault := #stat_Alarm.o_bActive;
+      #o_x_FaultStation := #stat_Alarm.o_First.Station;
+      #o_x_FaultComponent := #stat_Alarm.o_First.Component;
+      #o_x_FaultProblem := #stat_Alarm.o_First.Problem;
+      #o_x_FaultExtra := #stat_Alarm.o_First.Extra;
+      #o_x_LastFinishedTask := #stat_v_LastTask;
+      tmp_wStation := INT_TO_WORD(#stat_Alarm.o_First.Station);
+      tmp_wComponent := INT_TO_WORD(#stat_Alarm.o_First.Component);
+      #o_wBlockCode := (SHL(IN := #tmp_wStation, N := 8) OR SHL(IN := #tmp_wComponent, N := 4)) OR INT_TO_WORD(#stat_Alarm.o_First.Problem);
+      #stat_iPrevStep := #stat_iStep;
+   END_FUNCTION_BLOCK

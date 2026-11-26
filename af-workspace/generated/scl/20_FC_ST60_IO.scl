@@ -1,0 +1,6 @@
+FUNCTION "FC_ST60_IO" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   BEGIN
+      // IO 还没有绑定。绑定时由 IO 表在这里生成 %I、%Q 与映像数据块之间的读写。
+   END_FUNCTION

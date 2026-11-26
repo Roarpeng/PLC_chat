@@ -1,0 +1,112 @@
+# 单元配置。工位表、执行元件表、问题表就是报给上位机的对照表（接口文档第 9 节）。
+# 参数全部由上位机下发（R9）。信号表只写逻辑信号，地址留空，绑定时由 IO 表填。
+schema: cell/1
+af_version: "3.0"
+name: KUKA_ToolCell
+title: KUKA 多工具作业单元
+profile:
+  tia_version: V19
+  cpu_type_id: "OrderNumber:6ES7 511-1AK01-0AB0/V2.5"
+
+stations:
+  0: 单元级
+  1: 工具休息工位 1
+  2: 工具休息工位 2
+  3: 工具休息工位 3
+  4: 作业位
+  5: 换电位
+  6: 附件位
+  7: 机器臂
+  8: 机器臂末端
+  9: 上位机接口
+
+# station 写 dock 的元件属于三个工具休息工位，报警时由步骤给出工位号
+components:
+  任务: { station: 0, number: 1 }
+  参数: { station: 0, number: 2 }
+  电池策略: { station: 0, number: 3 }
+  保护气缸: { station: dock, number: 1 }
+  工具在位传感器1: { station: dock, number: 2 }
+  工具在位传感器2: { station: dock, number: 3 }
+  工具在位检测: { station: dock, number: 4 }
+  机器人本体: { station: 7, number: 1 }
+  机器人通信: { station: 7, number: 2 }
+  机器人程序: { station: 7, number: 3 }
+  快换盘: { station: 8, number: 1 }
+  快换盘到位传感器: { station: 8, number: 2 }
+  扳机气缸: { station: 8, number: 3 }
+  工具识别针: { station: 8, number: 4 }
+  电池: { station: 8, number: 5 }
+  通信: { station: 9, number: 1 }
+
+problems:
+  动作超时: 1
+  状态不一致: 2
+  识别不符: 3
+  条件不满足: 4
+  外部故障: 5
+  通信丢失: 6
+  数据非法: 7
+  命令被拒绝: 8
+
+params:
+  PlanJobTime:     { type: Time, default: "T#30m", label: 计划有效作业时间 }
+  JobVmin:         { type: Real, default: "0.0", label: 计时电压门限 }
+  JobImin:         { type: Real, default: "0.0", label: 计时电流门限 }
+  LowCurrent:      { type: Real, default: "0.0", label: 低电电流门限 }
+  LowDelay:        { type: Time, default: "T#3s", label: 低电持续时长 }
+  MinSwapInterval: { type: Time, default: "T#5m", label: 最短换电间隔 }
+  IgnoreWindow:    { type: Time, default: "T#1m", label: 免打扰窗口 }
+  NextTaskWait:    { type: Time, default: "T#3s", label: 作业完成后等下一单的时间 }
+
+signals:
+  Dock1_ProtExt:      { dir: Q, station: 1, component: 保护气缸, label: 1 号工具位保护气缸伸出 }
+  Dock1_ProtRet:      { dir: Q, station: 1, component: 保护气缸, label: 1 号工具位保护气缸缩回 }
+  Dock1_ToolPosA:     { dir: I, station: 1, component: 工具在位传感器1, label: 1 号工具位在位传感器 1 }
+  Dock1_ToolPosB:     { dir: I, station: 1, component: 工具在位传感器2, label: 1 号工具位在位传感器 2 }
+  Dock2_ProtExt:      { dir: Q, station: 2, component: 保护气缸, label: 2 号工具位保护气缸伸出 }
+  Dock2_ProtRet:      { dir: Q, station: 2, component: 保护气缸, label: 2 号工具位保护气缸缩回 }
+  Dock2_ToolPosA:     { dir: I, station: 2, component: 工具在位传感器1, label: 2 号工具位在位传感器 1 }
+  Dock2_ToolPosB:     { dir: I, station: 2, component: 工具在位传感器2, label: 2 号工具位在位传感器 2 }
+  Dock3_ProtExt:      { dir: Q, station: 3, component: 保护气缸, label: 3 号工具位保护气缸伸出 }
+  Dock3_ProtRet:      { dir: Q, station: 3, component: 保护气缸, label: 3 号工具位保护气缸缩回 }
+  Dock3_ToolPosA:     { dir: I, station: 3, component: 工具在位传感器1, label: 3 号工具位在位传感器 1 }
+  Dock3_ToolPosB:     { dir: I, station: 3, component: 工具在位传感器2, label: 3 号工具位在位传感器 2 }
+  EE_Clamp:           { dir: Q, station: 8, component: 快换盘, label: 快换盘夹紧 }
+  EE_Unclamp:         { dir: Q, station: 8, component: 快换盘, label: 快换盘松开 }
+  EE_Locked:          { dir: I, station: 8, component: 快换盘到位传感器, label: 快换盘夹紧到位 }
+  EE_ToolPin1:        { dir: I, station: 8, component: 工具识别针, label: 工具识别针 1 }
+  EE_ToolPin2:        { dir: I, station: 8, component: 工具识别针, label: 工具识别针 2 }
+  EE_Trigger:         { dir: Q, station: 8, component: 扳机气缸, label: 扳机，工具启停 }
+  Batt_Voltage:       { dir: I, type: Real, station: 8, component: 电池, label: 输出电压 }
+  Batt_Current:       { dir: I, type: Real, station: 8, component: 电池, label: 输出电流 }
+  # 换电位暂时只留接口：换电怎么完成、PLC 靠什么判断，等换电位信号确定后替换这一个信号
+  BattSt_SwapDone:    { dir: I, station: 5, component: 电池, label: 换电位换电完成，占位 }
+
+# PLC 报给上位机的状态。值是表达式，StepState 是 0 空闲、1 运行、2 故障
+host:
+  status:
+    State:             { type: Int, value: "StepState", label: 单元状态 }
+    Step:              { type: Int, value: "Step", label: 当前步骤 }
+    TaskNo:            { type: DInt, value: "TaskNo", label: 当前任务号 }
+    ToolNo:            { type: Int, value: "ToolNo", label: 任务工具号 }
+    JobNo:             { type: Int, value: "JobNo", label: 作业号 }
+    ToolInHand:        { type: Int, value: "HandTool", label: 末端工具号，0 表示没有 }
+    Segment:           { type: Int, value: "Robot.Segment", label: 机器人当前段号 }
+    BreakSeg:          { type: Int, value: "BreakSeg", label: 断点段号 }
+    RobotState:        { type: Int, value: "Robot.State", label: 机器人状态码 }
+    RobotError:        { type: Int, value: "Robot.ErrorCode", label: 机器人故障码 }
+    EffJobTime:        { type: Time, value: "Batt.EffJobTime", label: 有效作业时间 }
+    RemainingJobTime:  { type: Time, value: "Batt.Remaining", label: 剩余计划作业时间 }
+    Voltage:           { type: Real, value: "IO.Batt_Voltage", label: 输出电压 }
+    Current:           { type: Real, value: "IO.Batt_Current", label: 输出电流 }
+    SwapCount:         { type: DInt, value: "Batt.SwapCount", label: 换电次数 }
+    SinceLastSwap:     { type: Time, value: "Batt.SinceLastSwap", label: 距上次换电完成的时间 }
+    ReqId:             { type: DInt, value: "ReqNo", label: 当前请求编号 }
+    ReqState:          { type: Int, value: "ReqState", label: 请求状态 }
+    Fault:             { type: Bool, value: "Alarm.Active", label: 有故障 }
+    FaultStation:      { type: Int, value: "Alarm.Station", label: 首出故障的工位 }
+    FaultComponent:    { type: Int, value: "Alarm.Component", label: 首出故障的执行元件 }
+    FaultProblem:      { type: Int, value: "Alarm.Problem", label: 首出故障的问题 }
+    FaultExtra:        { type: Int, value: "Alarm.Extra", label: 首出故障的附加码 }
+    LastFinishedTask:  { type: DInt, value: "LastTask", label: 最近一个结束的任务号 }

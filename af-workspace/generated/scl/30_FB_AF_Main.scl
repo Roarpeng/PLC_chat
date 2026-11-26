@@ -1,0 +1,99 @@
+FUNCTION_BLOCK "FB_AF_Main"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_OUTPUT
+      o_bFault : Bool;                                  // 单元有故障
+      o_iStep : Int;                                    // 当前步骤
+   END_VAR
+   BEGIN
+      // ===== IO 映射。地址只出现在各 FC_STxx_IO 里 =====
+      "FC_ST60_IO"();
+
+      "DB_ST60_Data".i_Dock_i_bToolPosA[1] := "DB_ST60_IO".In.Dock1_ToolPosA;
+      "DB_ST60_Data".i_Dock_i_bToolPosB[1] := "DB_ST60_IO".In.Dock1_ToolPosB;
+      "DB_ST60_Data".i_Dock_i_bToolPosA[2] := "DB_ST60_IO".In.Dock2_ToolPosA;
+      "DB_ST60_Data".i_Dock_i_bToolPosB[2] := "DB_ST60_IO".In.Dock2_ToolPosB;
+      "DB_ST60_Data".i_Dock_i_bToolPosA[3] := "DB_ST60_IO".In.Dock3_ToolPosA;
+      "DB_ST60_Data".i_Dock_i_bToolPosB[3] := "DB_ST60_IO".In.Dock3_ToolPosB;
+      "DB_ST60_Data"(
+          i_h_Start := "DB_Host".Cmd.Start,
+          i_h_Cancel := "DB_Host".Cmd.Cancel,
+          i_h_Reset := "DB_Host".Cmd.Reset,
+          i_h_TaskNo := "DB_Host".Task.TaskNo,
+          i_h_ToolNo := "DB_Host".Task.ToolNo,
+          i_h_JobNo := "DB_Host".Task.JobNo,
+          i_p_PlanJobTime := "DB_Host".Par.PlanJobTime,
+          i_p_JobVmin := "DB_Host".Par.JobVmin,
+          i_p_JobImin := "DB_Host".Par.JobImin,
+          i_p_LowCurrent := "DB_Host".Par.LowCurrent,
+          i_p_LowDelay := "DB_Host".Par.LowDelay,
+          i_p_MinSwapInterval := "DB_Host".Par.MinSwapInterval,
+          i_p_IgnoreWindow := "DB_Host".Par.IgnoreWindow,
+          i_p_NextTaskWait := "DB_Host".Par.NextTaskWait,
+          i_s_Dock1_ToolPosA := "DB_ST60_IO".In.Dock1_ToolPosA,
+          i_s_Dock1_ToolPosB := "DB_ST60_IO".In.Dock1_ToolPosB,
+          i_s_Dock2_ToolPosA := "DB_ST60_IO".In.Dock2_ToolPosA,
+          i_s_Dock2_ToolPosB := "DB_ST60_IO".In.Dock2_ToolPosB,
+          i_s_Dock3_ToolPosA := "DB_ST60_IO".In.Dock3_ToolPosA,
+          i_s_Dock3_ToolPosB := "DB_ST60_IO".In.Dock3_ToolPosB,
+          i_s_EE_Locked := "DB_ST60_IO".In.EE_Locked,
+          i_s_EE_ToolPin1 := "DB_ST60_IO".In.EE_ToolPin1,
+          i_s_EE_ToolPin2 := "DB_ST60_IO".In.EE_ToolPin2,
+          i_s_Batt_Voltage := "DB_ST60_IO".In.Batt_Voltage,
+          i_s_Batt_Current := "DB_ST60_IO".In.Batt_Current,
+          i_s_BattSt_SwapDone := "DB_ST60_IO".In.BattSt_SwapDone,
+          i_Robot_i_Sts := "DB_Robot".Sts,
+          i_Clamp_i_bAtA := "DB_ST60_IO".In.EE_Locked,
+          i_ToolId_i_bPin1 := "DB_ST60_IO".In.EE_ToolPin1,
+          i_ToolId_i_bPin2 := "DB_ST60_IO".In.EE_ToolPin2,
+          i_ToolId_i_bClamped := "DB_ST60_IO".In.EE_Locked,
+          i_Batt_i_rVoltage := "DB_ST60_IO".In.Batt_Voltage,
+          i_Batt_i_rCurrent := "DB_ST60_IO".In.Batt_Current);
+      "DB_Robot".Cmd := "DB_ST60_Data".o_Robot_o_Cmd;
+      "DB_ST60_IO".Out.Dock1_ProtExt := "DB_ST60_Data".o_Dock_o_qProtExt[1];
+      "DB_ST60_IO".Out.Dock1_ProtRet := "DB_ST60_Data".o_Dock_o_qProtRet[1];
+      "DB_ST60_IO".Out.Dock2_ProtExt := "DB_ST60_Data".o_Dock_o_qProtExt[2];
+      "DB_ST60_IO".Out.Dock2_ProtRet := "DB_ST60_Data".o_Dock_o_qProtRet[2];
+      "DB_ST60_IO".Out.Dock3_ProtExt := "DB_ST60_Data".o_Dock_o_qProtExt[3];
+      "DB_ST60_IO".Out.Dock3_ProtRet := "DB_ST60_Data".o_Dock_o_qProtRet[3];
+      "DB_ST60_IO".Out.EE_Clamp := "DB_ST60_Data".o_Clamp_o_qA;
+      "DB_ST60_IO".Out.EE_Unclamp := "DB_ST60_Data".o_Clamp_o_qB;
+      "DB_ST60_IO".Out.EE_Trigger := "DB_ST60_Data".o_s_EE_Trigger;
+      "DB_Host".Sts.State := "DB_ST60_Data".o_x_State;
+      "DB_Host".Sts.Step := "DB_ST60_Data".o_x_Step;
+      "DB_Host".Sts.TaskNo := "DB_ST60_Data".o_x_TaskNo;
+      "DB_Host".Sts.ToolNo := "DB_ST60_Data".o_x_ToolNo;
+      "DB_Host".Sts.JobNo := "DB_ST60_Data".o_x_JobNo;
+      "DB_Host".Sts.ToolInHand := "DB_ST60_Data".o_x_ToolInHand;
+      "DB_Host".Sts.Segment := "DB_ST60_Data".o_x_Segment;
+      "DB_Host".Sts.BreakSeg := "DB_ST60_Data".o_x_BreakSeg;
+      "DB_Host".Sts.RobotState := "DB_ST60_Data".o_x_RobotState;
+      "DB_Host".Sts.RobotError := "DB_ST60_Data".o_x_RobotError;
+      "DB_Host".Sts.EffJobTime := "DB_ST60_Data".o_x_EffJobTime;
+      "DB_Host".Sts.RemainingJobTime := "DB_ST60_Data".o_x_RemainingJobTime;
+      "DB_Host".Sts.Voltage := "DB_ST60_Data".o_x_Voltage;
+      "DB_Host".Sts.Current := "DB_ST60_Data".o_x_Current;
+      "DB_Host".Sts.SwapCount := "DB_ST60_Data".o_x_SwapCount;
+      "DB_Host".Sts.SinceLastSwap := "DB_ST60_Data".o_x_SinceLastSwap;
+      "DB_Host".Sts.ReqId := "DB_ST60_Data".o_x_ReqId;
+      "DB_Host".Sts.ReqState := "DB_ST60_Data".o_x_ReqState;
+      "DB_Host".Sts.Fault := "DB_ST60_Data".o_x_Fault;
+      "DB_Host".Sts.FaultStation := "DB_ST60_Data".o_x_FaultStation;
+      "DB_Host".Sts.FaultComponent := "DB_ST60_Data".o_x_FaultComponent;
+      "DB_Host".Sts.FaultProblem := "DB_ST60_Data".o_x_FaultProblem;
+      "DB_Host".Sts.FaultExtra := "DB_ST60_Data".o_x_FaultExtra;
+      "DB_Host".Sts.LastFinishedTask := "DB_ST60_Data".o_x_LastFinishedTask;
+      "DB_AF_OPC_Diag".ST60.iCurrentStep := "DB_ST60_Data".o_iStep;
+      "DB_AF_OPC_Diag".ST60.iState := "DB_ST60_Data".o_iState;
+      "DB_AF_OPC_Diag".ST60.bFault := ("DB_ST60_Data".o_iState = 2);
+      "DB_AF_OPC_Diag".ST60.wBlockCode := "DB_ST60_Data".o_wBlockCode;
+
+      // ===== 汇总 =====
+      #o_bFault := ("DB_ST60_Data".o_iState = 2);
+      #o_iStep := "DB_ST60_Data".o_iStep;
+   END_FUNCTION_BLOCK
+DATA_BLOCK "FB_AF_Main_DB"
+{ S7_Optimized_Access := 'TRUE' }
+"FB_AF_Main"
+BEGIN
+END_DATA_BLOCK

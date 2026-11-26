@@ -1,0 +1,352 @@
+[
+  {
+    "where": "常驻监视",
+    "component": "机器人通信",
+    "component_no": 2,
+    "problem": "通信丢失",
+    "problem_no": 6,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A01"
+  },
+  {
+    "where": "常驻监视",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A02"
+  },
+  {
+    "where": "常驻监视",
+    "component": "机器人本体",
+    "component_no": 1,
+    "problem": "外部故障",
+    "problem_no": 5,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A03"
+  },
+  {
+    "where": "常驻监视",
+    "component": "工具在位检测",
+    "component_no": 4,
+    "problem": "状态不一致",
+    "problem_no": 2,
+    "station": "1",
+    "station_id": "ST60",
+    "id": "A04"
+  },
+  {
+    "where": "常驻监视",
+    "component": "工具在位检测",
+    "component_no": 4,
+    "problem": "状态不一致",
+    "problem_no": 2,
+    "station": "2",
+    "station_id": "ST60",
+    "id": "A05"
+  },
+  {
+    "where": "常驻监视",
+    "component": "工具在位检测",
+    "component_no": 4,
+    "problem": "状态不一致",
+    "problem_no": 2,
+    "station": "3",
+    "station_id": "ST60",
+    "id": "A06"
+  },
+  {
+    "where": "步骤 11 校验任务",
+    "component": "任务",
+    "component_no": 1,
+    "problem": "数据非法",
+    "problem_no": 7,
+    "station": "0",
+    "station_id": "ST60",
+    "id": "A07"
+  },
+  {
+    "where": "步骤 11 校验任务",
+    "component": "参数",
+    "component_no": 2,
+    "problem": "数据非法",
+    "problem_no": 7,
+    "station": "0",
+    "station_id": "ST60",
+    "id": "A08"
+  },
+  {
+    "where": "步骤 11 校验任务",
+    "component": "机器人本体",
+    "component_no": 1,
+    "problem": "外部故障",
+    "problem_no": 5,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A09"
+  },
+  {
+    "where": "步骤 42 决定是否受理",
+    "component": "电池",
+    "component_no": 5,
+    "problem": "条件不满足",
+    "problem_no": 4,
+    "station": "8",
+    "station_id": "ST60",
+    "id": "A10"
+  },
+  {
+    "where": "步骤 120 放回工具前检查",
+    "component": "任务",
+    "component_no": 1,
+    "problem": "状态不一致",
+    "problem_no": 2,
+    "station": "0",
+    "station_id": "ST60",
+    "id": "A11"
+  },
+  {
+    "where": "步骤 203 核对工具识别",
+    "component": "工具识别针",
+    "component_no": 4,
+    "problem": "识别不符",
+    "problem_no": 3,
+    "station": "8",
+    "station_id": "ST60",
+    "id": "A12"
+  },
+  {
+    "where": "步骤 31 作业启动中",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A13"
+  },
+  {
+    "where": "步骤 50 中断作业",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A14"
+  },
+  {
+    "where": "步骤 52 去换电位",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A15"
+  },
+  {
+    "where": "步骤 53 等待换电完成",
+    "component": "电池",
+    "component_no": 5,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "5",
+    "station_id": "ST60",
+    "id": "A16"
+  },
+  {
+    "where": "步骤 60 去换电位",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A17"
+  },
+  {
+    "where": "步骤 61 等待换电完成",
+    "component": "电池",
+    "component_no": 5,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "5",
+    "station_id": "ST60",
+    "id": "A18"
+  },
+  {
+    "where": "步骤 130 回作业等待点",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A19"
+  },
+  {
+    "where": "步骤 200 打开工具位",
+    "component": "保护气缸",
+    "component_no": 1,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "DockNo",
+    "station_id": "ST60",
+    "id": "A20"
+  },
+  {
+    "where": "步骤 201 机器人到耦合位置",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A21"
+  },
+  {
+    "where": "步骤 202 快换盘夹紧",
+    "component": "快换盘",
+    "component_no": 1,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "8",
+    "station_id": "ST60",
+    "id": "A22"
+  },
+  {
+    "where": "步骤 203 核对工具识别",
+    "component": "工具识别针",
+    "component_no": 4,
+    "problem": "状态不一致",
+    "problem_no": 2,
+    "station": "8",
+    "station_id": "ST60",
+    "id": "A23"
+  },
+  {
+    "where": "步骤 204 机器人带工具离开",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A24"
+  },
+  {
+    "where": "步骤 205 确认工具已取走",
+    "component": "工具在位检测",
+    "component_no": 4,
+    "problem": "状态不一致",
+    "problem_no": 2,
+    "station": "DockNo",
+    "station_id": "ST60",
+    "id": "A25"
+  },
+  {
+    "where": "步骤 206 关闭工具位",
+    "component": "保护气缸",
+    "component_no": 1,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "DockNo",
+    "station_id": "ST60",
+    "id": "A26"
+  },
+  {
+    "where": "步骤 220 打开工具位",
+    "component": "保护气缸",
+    "component_no": 1,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "DockNo",
+    "station_id": "ST60",
+    "id": "A27"
+  },
+  {
+    "where": "步骤 221 机器人放入工具",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A28"
+  },
+  {
+    "where": "步骤 222 确认工具放到位",
+    "component": "工具在位检测",
+    "component_no": 4,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "DockNo",
+    "station_id": "ST60",
+    "id": "A29"
+  },
+  {
+    "where": "步骤 223 快换盘松开",
+    "component": "快换盘",
+    "component_no": 1,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "8",
+    "station_id": "ST60",
+    "id": "A30"
+  },
+  {
+    "where": "步骤 224 机器人离开",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A31"
+  },
+  {
+    "where": "步骤 225 关闭工具位",
+    "component": "保护气缸",
+    "component_no": 1,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "DockNo",
+    "station_id": "ST60",
+    "id": "A32"
+  },
+  {
+    "where": "步骤 950 取消任务",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A33"
+  },
+  {
+    "where": "步骤 997 复位后回作业等待点",
+    "component": "机器人程序",
+    "component_no": 3,
+    "problem": "动作超时",
+    "problem_no": 1,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A34"
+  },
+  {
+    "where": "步骤 998 复位中",
+    "component": "机器人本体",
+    "component_no": 1,
+    "problem": "外部故障",
+    "problem_no": 5,
+    "station": "7",
+    "station_id": "ST60",
+    "id": "A35"
+  }
+]

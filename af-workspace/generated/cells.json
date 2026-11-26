@@ -1,0 +1,132 @@
+{
+  "stations": {
+    "0": "单元级",
+    "1": "工具休息工位 1",
+    "2": "工具休息工位 2",
+    "3": "工具休息工位 3",
+    "4": "作业位",
+    "5": "换电位",
+    "6": "附件位",
+    "7": "机器臂",
+    "8": "机器臂末端",
+    "9": "上位机接口"
+  },
+  "components": {
+    "任务": {
+      "station": 0,
+      "number": 1
+    },
+    "参数": {
+      "station": 0,
+      "number": 2
+    },
+    "电池策略": {
+      "station": 0,
+      "number": 3
+    },
+    "保护气缸": {
+      "station": "dock",
+      "number": 1
+    },
+    "工具在位传感器1": {
+      "station": "dock",
+      "number": 2
+    },
+    "工具在位传感器2": {
+      "station": "dock",
+      "number": 3
+    },
+    "工具在位检测": {
+      "station": "dock",
+      "number": 4
+    },
+    "机器人本体": {
+      "station": 7,
+      "number": 1
+    },
+    "机器人通信": {
+      "station": 7,
+      "number": 2
+    },
+    "机器人程序": {
+      "station": 7,
+      "number": 3
+    },
+    "快换盘": {
+      "station": 8,
+      "number": 1
+    },
+    "快换盘到位传感器": {
+      "station": 8,
+      "number": 2
+    },
+    "扳机气缸": {
+      "station": 8,
+      "number": 3
+    },
+    "工具识别针": {
+      "station": 8,
+      "number": 4
+    },
+    "电池": {
+      "station": 8,
+      "number": 5
+    },
+    "通信": {
+      "station": 9,
+      "number": 1
+    }
+  },
+  "problems": {
+    "动作超时": 1,
+    "状态不一致": 2,
+    "识别不符": 3,
+    "条件不满足": 4,
+    "外部故障": 5,
+    "通信丢失": 6,
+    "数据非法": 7,
+    "命令被拒绝": 8
+  },
+  "params": {
+    "PlanJobTime": {
+      "type": "Time",
+      "default": "T#30m",
+      "label": "计划有效作业时间"
+    },
+    "JobVmin": {
+      "type": "Real",
+      "default": "0.0",
+      "label": "计时电压门限"
+    },
+    "JobImin": {
+      "type": "Real",
+      "default": "0.0",
+      "label": "计时电流门限"
+    },
+    "LowCurrent": {
+      "type": "Real",
+      "default": "0.0",
+      "label": "低电电流门限"
+    },
+    "LowDelay": {
+      "type": "Time",
+      "default": "T#3s",
+      "label": "低电持续时长"
+    },
+    "MinSwapInterval": {
+      "type": "Time",
+      "default": "T#5m",
+      "label": "最短换电间隔"
+    },
+    "IgnoreWindow": {
+      "type": "Time",
+      "default": "T#1m",
+      "label": "免打扰窗口"
+    },
+    "NextTaskWait": {
+      "type": "Time",
+      "default": "T#3s",
+      "label": "作业完成后等下一单的时间"
+    }
+  }
+}

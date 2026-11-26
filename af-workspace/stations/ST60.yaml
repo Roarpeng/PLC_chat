@@ -1,0 +1,339 @@
+# 工具单元调度。规格见 docs/tool-cell/01-rules-and-interfaces.md，注释里的 R 编号对应那份文档的规则。
+#
+# 步骤的写法：
+#   do        进入步骤时执行一次
+#   then      等待条件满足、离开步骤时执行一次
+#   wait      离开步骤要满足的条件；stable_ms 是条件要保持的毫秒数；after 是不设条件只等一段时间
+#   when      每个扫描周期都检查的处理器，满足就执行，先写的先判
+#   call      调用一个序列，next 是序列返回后回到的步骤
+#   return    序列的最后一步，回到调用处
+#   报警写成 执行元件/问题，编号由编译器从 cell.yaml 解析
+schema: station/1
+station: ST60
+number: 0
+name: 工具单元调度
+
+# 扳机：只有标记了 tool_on 的步骤、并且 allow 成立时才接通（接口文档 5.6 执行作业第 4 步）
+tool:
+  signal: EE_Trigger
+  allow: "Robot.ToolRun AND Robot.Running"
+
+task_var: TaskNo
+request_var: ReqNo
+
+vars:
+  TaskNo: DInt        # 当前任务号
+  ToolNo: Int         # 任务指定的工具号
+  JobNo: Int          # 作业号
+  HandTool: Int       # 末端手里的工具号，0 表示没有
+  DockNo: Int         # 正在操作的工具位号
+  BreakSeg: Int       # 断点段号，由 PLC 记录（R4）
+  ReqNo: DInt         # 当前请求编号
+  ReqState: Int       # 0 待处理，1 暂缓，2 已受理，3 服务中，4 已完成，5 已取消
+  Deferred: Bool      # 请求被免打扰窗口压下，留到作业结束后处理（R7）
+  LastTask: DInt      # 最近一个结束的任务号
+  NextQueued: Bool    # 作业过程中收到了下一单
+  CancelQueued: Bool  # 不在作业步骤时收到了取消
+
+devices:
+  Robot:
+    driver: robot_job
+    label: KUKA 机器人
+    io: { i_Sts: "@DB_Robot.Sts", o_Cmd: "@DB_Robot.Cmd" }
+    # 行进时限比各步骤的超时放得宽，步骤超时先报，这里是兜底
+    params: { i_tMaxMoveTime: "T#90s" }
+  Dock:
+    driver: dock
+    label: 工具休息工位
+    count: 3
+    io:
+      - { i_bToolPosA: Dock1_ToolPosA, i_bToolPosB: Dock1_ToolPosB, o_qProtExt: Dock1_ProtExt, o_qProtRet: Dock1_ProtRet }
+      - { i_bToolPosA: Dock2_ToolPosA, i_bToolPosB: Dock2_ToolPosB, o_qProtExt: Dock2_ProtExt, o_qProtRet: Dock2_ProtRet }
+      - { i_bToolPosA: Dock3_ToolPosA, i_bToolPosB: Dock3_ToolPosB, o_qProtExt: Dock3_ProtExt, o_qProtRet: Dock3_ProtRet }
+    # 保护气缸没有位置传感器，按行程时间确认动作
+    params: { i_bProtHasFeedback: false, i_tProtTravelTime: "T#1500ms" }
+  Clamp:
+    driver: actuator_2pos
+    label: 快换盘
+    io: { i_bAtA: EE_Locked, o_qA: EE_Clamp, o_qB: EE_Unclamp }
+    # 只有一个夹紧到位传感器，松开位靠取反得到
+    params: { i_bSingleFeedback: true, i_tTimeout: "T#3s" }
+  ToolId:
+    driver: tool_id_pins
+    label: 工具识别
+    io: { i_bPin1: EE_ToolPin1, i_bPin2: EE_ToolPin2, i_bClamped: EE_Locked }
+  Batt:
+    driver: battery_mon
+    label: 电池监控
+    io: { i_rVoltage: Batt_Voltage, i_rCurrent: Batt_Current }
+    # 门限全部来自上位机（R9）；工具运行的判据和扳机一致（R8）
+    params:
+      i_bToolRunning: "Robot.ToolRun AND Robot.Running"
+      i_rJobVmin: "Param.JobVmin"
+      i_rJobImin: "Param.JobImin"
+      i_rLowCurrent: "Param.LowCurrent"
+      i_tLowDelay: "Param.LowDelay"
+      i_tPlanJobTime: "Param.PlanJobTime"
+
+sequences:
+  PICK: 200          # 取工具
+  PLACE: 220         # 放工具
+  SWAP_NOW: 60       # 现在就去换电
+
+# 常驻监视。除故障和复位步骤外每个扫描周期都看，先触发的先报。
+guards:
+  - { if: "Robot.HeartbeatLost", alarm: { component: 机器人通信, problem: 通信丢失 } }
+  - { if: "Robot.Timeout", alarm: { component: 机器人程序, problem: 动作超时 } }
+  - { if: "Robot.Fault", alarm: { component: 机器人本体, problem: 外部故障, extra: "Robot.ErrorCode" } }
+  - { if: "Dock[1].Mismatch", alarm: { component: 工具在位检测, problem: 状态不一致, station: 1 } }
+  - { if: "Dock[2].Mismatch", alarm: { component: 工具在位检测, problem: 状态不一致, station: 2 } }
+  - { if: "Dock[3].Mismatch", alarm: { component: 工具在位检测, problem: 状态不一致, station: 3 } }
+  # 上位机的启动和取消是上升沿，只存在一个扫描周期。不在能处理的步骤时先锁存，免得丢掉
+  - { if: "Host.Start AND Step <> 0 AND Step <> 110", do: [ { set: NextQueued, value: true } ] }
+  - { if: "Host.Cancel AND Step <> 0 AND Step <> 950 AND Step <> 951", do: [ { set: CancelQueued, value: true } ] }
+
+steps:
+  # ============ 主流程 ============
+  - { step: 0, name: 空闲, when: [ { if: "Host.Start OR NextQueued", goto: 10 } ] }
+
+  - step: 10
+    name: 读取任务
+    do:
+      - { set: TaskNo, value: "Host.TaskNo" }
+      - { set: ToolNo, value: "Host.ToolNo" }
+      - { set: JobNo, value: "Host.JobNo" }
+      - { set: Deferred, value: false }
+      - { set: BreakSeg, value: 0 }
+      - { set: ReqNo, value: 0 }
+      - { set: ReqState, value: 0 }
+      - { set: NextQueued, value: false }
+      - { set: CancelQueued, value: false }
+    next: 11
+
+  - step: 11
+    name: 校验任务
+    when:
+      - { if: "ToolNo < 1 OR ToolNo > 3", alarm: { component: 任务, problem: 数据非法, extra: "ToolNo" } }
+      - { if: "JobNo < 1", alarm: { component: 任务, problem: 数据非法, extra: "JobNo" } }
+      - { if: "Batt.ParamError", alarm: { component: 参数, problem: 数据非法 } }
+      # 机器人执行完程序后停在“完成”，不回“就绪”，所以这里判能不能接受命令，不判就绪
+      - { if: "NOT Robot.CanAccept", alarm: { component: 机器人本体, problem: 外部故障, extra: "Robot.State" } }
+      # 作业还没开始就发现低电，先换电再开始（R17）
+      - { if: "Batt.LowBattery", call: SWAP_NOW, return: 12 }
+    next: 12
+
+  - step: 12
+    name: 判断末端工具
+    do:
+      - { set: HandTool, value: 0 }
+      - { if: "ToolId.Valid", do: [ { set: HandTool, value: "ToolId.ToolNo" } ] }
+    when:
+      # 末端就是任务工具：不放回，直接作业（R19）
+      - { if: "HandTool = ToolNo", goto: 30 }
+      # 末端是别的工具：先放回，再取任务工具（R19）
+      - { if: "HandTool <> 0", do: [ { set: DockNo, value: "HandTool" } ], call: PLACE, return: 20 }
+    next: 20
+
+  - { step: 20, name: 取任务工具, do: [ { set: DockNo, value: "ToolNo" } ], call: PICK, next: 30 }
+
+  - step: 30
+    name: 启动作业
+    tool_on: true
+    do:
+      - { call: Batt.JobStart }
+      - { call: Robot.RunJob, args: ["JobNo", 0] }
+    next: 31
+
+  - step: 31
+    name: 作业启动中
+    tool_on: true
+    wait: "Robot.Running"
+    timeout_ms: 60000
+    on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }
+    when: [ { if: "Host.Cancel OR CancelQueued", goto: 950 } ]
+    next: 32
+
+  - step: 32
+    name: 作业中
+    tool_on: true
+    wait: "Robot.Done"
+    when:
+      - { if: "Host.Cancel OR CancelQueued", goto: 950 }
+      # 低电置起的那一个扫描周期才会进这里，锁存期间不会反复触发
+      - { if: "Batt.LowPulse", goto: 40 }
+    next: 100
+
+  # ============ 作业中收到换电请求 ============
+  - { step: 40, name: 生成换电请求, do: [ { call: Req.New, args: [1, "HandTool"] } ], next: 41 }
+  - { step: 41, name: 记录请求编号, do: [ { set: ReqNo, value: "Req.Id" } ], next: 42 }
+
+  - step: 42
+    name: 决定是否受理
+    when:
+      # 剩余计划时间不超过免打扰窗口：不理会，继续作业（R7）
+      - { if: "Batt.Remaining <= Param.IgnoreWindow", do: [ { set: Deferred, value: true }, { set: ReqState, value: 1 } ], goto: 32 }
+      # 距上次换电完成不到设定时间：报故障，不换电（R5）
+      - { if: "Batt.SinceLastSwap < Param.MinSwapInterval", alarm: { component: 电池, problem: 条件不满足, extra: "ReqNo" } }
+    do: [ { set: ReqState, value: 2 } ]
+    next: 50
+
+  - step: 50
+    name: 中断作业
+    do: [ { call: Robot.Hold } ]
+    wait: "Robot.Suspended"
+    timeout_ms: 30000
+    on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }
+    # 中断还没生效作业就跑完了：当作暂缓，作业结束后再换电
+    when: [ { if: "Robot.Done", do: [ { set: Deferred, value: true } ], goto: 100 } ]
+    next: 51
+
+  - step: 51
+    name: 记录断点
+    do:
+      - { set: BreakSeg, value: "Robot.Segment" }
+      - { set: ReqState, value: 3 }
+    next: 52
+
+  - { step: 52, name: 去换电位, do: [ { call: Robot.ToBattery } ], wait: "Robot.InPos", timeout_ms: 120000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 53 }
+
+  - step: 53
+    name: 等待换电完成
+    wait: "IO.BattSt_SwapDone"
+    stable_ms: 300
+    timeout_ms: 3600000
+    on_timeout: { alarm: { component: 电池, problem: 动作超时, station: 5 } }
+    then:
+      - { call: Batt.SwapDone }
+      - { set: ReqState, value: 4 }
+    next: 54
+
+  - { step: 54, name: 从断点续作, do: [ { call: Robot.RunJob, args: ["JobNo", "BreakSeg"] } ], next: 31 }
+
+  # ============ 作业结束 ============
+  - step: 100
+    name: 作业完成
+    do: [ { set: LastTask, value: "TaskNo" } ]
+    # 暂缓的请求在放回工具之前处理，这样停在工具位的工具电量都是好的（Q6）
+    when: [ { if: "Deferred", call: SWAP_NOW, return: 110 } ]
+    next: 110
+
+  - step: 110
+    name: 等待下一单
+    after: "Param.NextTaskWait"
+    when: [ { if: "Host.Start OR NextQueued", goto: 10 } ]
+    next: 120
+
+  - step: 120
+    name: 放回工具前检查
+    do: [ { set: DockNo, value: "HandTool" } ]
+    when: [ { if: "HandTool < 1 OR HandTool > 3", alarm: { component: 任务, problem: 状态不一致, extra: "HandTool" } } ]
+    next: 121
+
+  - { step: 121, name: 放回工具, call: PLACE, next: 130 }
+
+  - { step: 130, name: 回作业等待点, do: [ { call: Robot.ToWait } ], wait: "Robot.Done", timeout_ms: 120000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 0 }
+
+  # ============ 取消 ============
+  - { step: 950, name: 取消任务, do: [ { call: Robot.Cancel } ], wait: "Robot.Ready", timeout_ms: 120000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 951 }
+
+  - step: 951
+    name: 已取消
+    # 工具留在末端，下一单开始时由步骤 12 判断（Q2）
+    do:
+      - { set: ReqState, value: 5 }
+      - { set: LastTask, value: "TaskNo" }
+      - { set: CancelQueued, value: false }
+    next: 0
+
+  # ============ 故障与复位 ============
+  - step: 999
+    name: 故障锁定
+    no_guard: true
+    # 任何故障都让机器人取消当前动作、回作业等待点。扳机因为本步骤没有标记 tool_on 已经断开（R18）
+    do: [ { call: Robot.Cancel } ]
+    when: [ { if: "Host.Reset", do: [ { call: Robot.Ack } ], goto: 998 } ]
+
+  - { step: 998, name: 复位中, no_guard: true, wait: "NOT Robot.Fault", timeout_ms: 5000, on_timeout: { alarm: { component: 机器人本体, problem: 外部故障, extra: "Robot.ErrorCode" } }, next: 997 }
+
+  - { step: 997, name: 复位后回作业等待点, no_guard: true, do: [ { call: Robot.ToWait } ], wait: "Robot.Done", timeout_ms: 120000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 0 }
+
+  # ============ 序列：现在就去换电 ============
+  - { step: 60, name: 去换电位, do: [ { call: Robot.ToBattery } ], wait: "Robot.InPos", timeout_ms: 120000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 61 }
+
+  - step: 61
+    name: 等待换电完成
+    wait: "IO.BattSt_SwapDone"
+    stable_ms: 300
+    timeout_ms: 3600000
+    on_timeout: { alarm: { component: 电池, problem: 动作超时, station: 5 } }
+    then:
+      - { call: Batt.SwapDone }
+      - { set: Deferred, value: false }
+    return: true
+
+  # ============ 序列：取工具（接口文档 5.6） ============
+  - { step: 200, name: 打开工具位, do: [ { call: Dock.Open, index: "DockNo" } ], wait: "Dock[DockNo].Opened", timeout_ms: 5000, on_timeout: { alarm: { component: 保护气缸, problem: 动作超时, station: "DockNo" } }, next: 201 }
+
+  - { step: 201, name: 机器人到耦合位置, do: [ { call: Robot.Pick, args: ["DockNo"] } ], wait: "Robot.WaitClamp", timeout_ms: 60000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 202 }
+
+  - { step: 202, name: 快换盘夹紧, do: [ { call: Clamp.A } ], wait: "Clamp.AtA", timeout_ms: 3000, on_timeout: { alarm: { component: 快换盘, problem: 动作超时 } }, next: 203 }
+
+  - step: 203
+    name: 核对工具识别
+    wait: "ToolId.Valid"
+    stable_ms: 100
+    timeout_ms: 1000
+    on_timeout: { alarm: { component: 工具识别针, problem: 状态不一致 } }
+    when: [ { if: "ToolId.Valid AND ToolId.ToolNo <> DockNo", alarm: { component: 工具识别针, problem: 识别不符, extra: "ToolId.ToolNo" } } ]
+    then: [ { call: Robot.Clamped } ]
+    next: 204
+
+  - step: 204
+    name: 机器人带工具离开
+    wait: "Robot.Done"
+    timeout_ms: 60000
+    on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }
+    then: [ { set: HandTool, value: "DockNo" } ]
+    next: 205
+
+  - step: 205
+    name: 确认工具已取走
+    wait: "NOT Dock[DockNo].ToolPresent"
+    stable_ms: 300
+    timeout_ms: 3000
+    on_timeout: { alarm: { component: 工具在位检测, problem: 状态不一致, station: "DockNo" } }
+    next: 206
+
+  - { step: 206, name: 关闭工具位, do: [ { call: Dock.Close, index: "DockNo" } ], wait: "Dock[DockNo].Closed", timeout_ms: 5000, on_timeout: { alarm: { component: 保护气缸, problem: 动作超时, station: "DockNo" } }, return: true }
+
+  # ============ 序列：放工具（接口文档 5.6） ============
+  - { step: 220, name: 打开工具位, do: [ { call: Dock.Open, index: "DockNo" } ], wait: "Dock[DockNo].Opened", timeout_ms: 5000, on_timeout: { alarm: { component: 保护气缸, problem: 动作超时, station: "DockNo" } }, next: 221 }
+
+  - { step: 221, name: 机器人放入工具, do: [ { call: Robot.Place, args: ["DockNo"] } ], wait: "Robot.WaitRelease", timeout_ms: 60000, on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }, next: 222 }
+
+  - step: 222
+    name: 确认工具放到位
+    wait: "Dock[DockNo].ToolPresent"
+    stable_ms: 300
+    timeout_ms: 3000
+    on_timeout: { alarm: { component: 工具在位检测, problem: 动作超时, station: "DockNo" } }
+    next: 223
+
+  - step: 223
+    name: 快换盘松开
+    do: [ { call: Clamp.B } ]
+    wait: "Clamp.AtB"
+    timeout_ms: 3000
+    on_timeout: { alarm: { component: 快换盘, problem: 动作超时 } }
+    then: [ { call: Robot.Released } ]
+    next: 224
+
+  - step: 224
+    name: 机器人离开
+    wait: "Robot.Done"
+    timeout_ms: 60000
+    on_timeout: { alarm: { component: 机器人程序, problem: 动作超时 } }
+    then: [ { set: HandTool, value: 0 } ]
+    next: 225
+
+  - { step: 225, name: 关闭工具位, do: [ { call: Dock.Close, index: "DockNo" } ], wait: "Dock[DockNo].Closed", timeout_ms: 5000, on_timeout: { alarm: { component: 保护气缸, problem: 动作超时, station: "DockNo" } }, return: true }

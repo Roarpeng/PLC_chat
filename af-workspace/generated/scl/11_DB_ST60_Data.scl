@@ -1,0 +1,5 @@
+DATA_BLOCK "DB_ST60_Data"
+{ S7_Optimized_Access := 'TRUE' }
+"FB_ST60_Auto"
+BEGIN
+END_DATA_BLOCK

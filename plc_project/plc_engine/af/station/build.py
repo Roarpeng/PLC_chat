@@ -1,0 +1,125 @@
+"""Build entry: check a workspace, emit SCL, and write everything with a block hash manifest.
+
+用法：``python -m plc_engine.af.station <工作区目录> [--check]``
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import io
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import emit, graph
+from .spec import SpecError, Workspace
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _csv(header: list[str], rows: list[list[Any]]) -> str:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(header)
+    writer.writerows(rows)
+    # 带 BOM，中文版 Excel 直接打开不乱码
+    return "\ufeff" + buffer.getvalue()
+
+
+def compile_workspace(ws: Workspace) -> dict[str, Any]:
+    for station in ws.stations.values():
+        graph.check_graph(station)
+    result = emit.compile_workspace(ws)
+    files = dict(sorted(result.files.items()))
+
+    alarms: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for item in result.alarms:
+        key = tuple(item[name] for name in ("where", "component", "problem", "station"))
+        if key not in seen:
+            seen.add(key)
+            alarms.append(dict(item, id=f"A{len(alarms) + 1:02d}"))
+    files["generated/alarms.csv"] = _csv(
+        ["报警", "工位", "执行元件", "元件号", "问题", "问题号", "触发位置"],
+        [[a["id"], a["station"], a["component"], a["component_no"], a["problem"], a["problem_no"], a["where"]]
+         for a in alarms],
+    )
+    files["generated/alarms.json"] = json.dumps(alarms, ensure_ascii=False, indent=2) + "\n"
+
+    names = ws.cell.stations
+    files["generated/signals.csv"] = _csv(
+        ["信号", "方向", "类型", "工位", "执行元件", "说明", "地址"],
+        [[name, sg.dir, sg.type, names.get(sg.station, sg.station), sg.component, sg.label, ""]
+         for name, sg in ws.cell.signals.items()],
+    )
+    files["generated/cells.json"] = json.dumps({
+        "stations": {str(k): v for k, v in sorted(ws.cell.stations.items())},
+        "components": {k: {"station": v.station, "number": v.number} for k, v in ws.cell.components.items()},
+        "problems": ws.cell.problems,
+        "params": {k: {"type": p.type, "default": p.default, "label": p.label} for k, p in ws.cell.params.items()},
+    }, ensure_ascii=False, indent=2) + "\n"
+
+    manifest = {
+        "schema": "af-manifest/1",
+        "cell": ws.cell.name,
+        "spec_hash": ws.spec_hash(),
+        "blocks": result.blocks,
+        "files": {name: _sha256(text) for name, text in sorted(files.items())},
+    }
+    files["generated/manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    return {"files": files, "manifest": manifest, "alarms": alarms}
+
+
+def build(root: Path, out: Path | None = None) -> dict[str, Any]:
+    """Compile and write. ``out`` defaults to the workspace itself, under ``generated/``."""
+    ws = Workspace(root)
+    compiled = compile_workspace(ws)
+    target = (Path(out) if out is not None else Path(root)).resolve()
+    _prune_stale(target / "generated", {target / name for name in compiled["files"]})
+    for name, text in compiled["files"].items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    return compiled["manifest"]
+
+
+def _prune_stale(generated: Path, produced: set[Path]) -> None:
+    """Remove files under ``generated/`` that this build no longer produces.
+
+    A renamed block would otherwise leave its old source next to the new one. Tool state in
+    hidden directories (``.mimosa`` and the like) is not ours to touch.
+    """
+    if not generated.is_dir():
+        return
+    generated = generated.resolve()
+    for path in generated.rglob("*"):
+        if not path.is_file() or path in produced:
+            continue
+        # 只看 generated 以内的部分：调用方给的可能是相对路径，开头的“..”不是隐藏目录
+        if any(part.startswith(".") for part in path.relative_to(generated).parts):
+            continue
+        path.unlink()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="plc_engine.af.station", description="工站工作区确定性编译器")
+    parser.add_argument("workspace", type=Path, help="工作区目录，含 af-driver-registry.yaml、cell.yaml、stations/")
+    parser.add_argument("--check", action="store_true", help="只校验和编译，不写文件")
+    options = parser.parse_args(argv)
+    try:
+        if options.check:
+            manifest = compile_workspace(Workspace(options.workspace))["manifest"]
+        else:
+            manifest = build(options.workspace)
+    except SpecError as exc:
+        print(f"规格错误: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({
+        "cell": manifest["cell"], "spec_hash": manifest["spec_hash"],
+        "blocks": manifest["blocks"], "files": len(manifest["files"]),
+    }, ensure_ascii=False, indent=2))
+    return 0

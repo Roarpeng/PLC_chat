@@ -1,0 +1,55 @@
+DATA_BLOCK "DB_Host"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      Cmd : Struct
+          Start : Bool;                                     // 上位机：启动任务
+          Cancel : Bool;                                    // 上位机：取消任务
+          Reset : Bool;                                     // 上位机：故障复位
+      END_STRUCT;
+      Task : Struct
+          TaskNo : DInt;
+          ToolNo : Int;
+          JobNo : Int;
+      END_STRUCT;
+      Par : Struct
+          PlanJobTime : Time := T#30m;                      // 计划有效作业时间
+          JobVmin : Real := 0.0;                            // 计时电压门限
+          JobImin : Real := 0.0;                            // 计时电流门限
+          LowCurrent : Real := 0.0;                         // 低电电流门限
+          LowDelay : Time := T#3s;                          // 低电持续时长
+          MinSwapInterval : Time := T#5m;                   // 最短换电间隔
+          IgnoreWindow : Time := T#1m;                      // 免打扰窗口
+          NextTaskWait : Time := T#3s;                      // 作业完成后等下一单的时间
+      END_STRUCT;
+      Sts : Struct
+          State : Int;                                      // 单元状态
+          Step : Int;                                       // 当前步骤
+          TaskNo : DInt;                                    // 当前任务号
+          ToolNo : Int;                                     // 任务工具号
+          JobNo : Int;                                      // 作业号
+          ToolInHand : Int;                                 // 末端工具号，0 表示没有
+          Segment : Int;                                    // 机器人当前段号
+          BreakSeg : Int;                                   // 断点段号
+          RobotState : Int;                                 // 机器人状态码
+          RobotError : Int;                                 // 机器人故障码
+          EffJobTime : Time;                                // 有效作业时间
+          RemainingJobTime : Time;                          // 剩余计划作业时间
+          Voltage : Real;                                   // 输出电压
+          Current : Real;                                   // 输出电流
+          SwapCount : DInt;                                 // 换电次数
+          SinceLastSwap : Time;                             // 距上次换电完成的时间
+          ReqId : DInt;                                     // 当前请求编号
+          ReqState : Int;                                   // 请求状态
+          Fault : Bool;                                     // 有故障
+          FaultStation : Int;                               // 首出故障的工位
+          FaultComponent : Int;                             // 首出故障的执行元件
+          FaultProblem : Int;                               // 首出故障的问题
+          FaultExtra : Int;                                 // 首出故障的附加码
+          LastFinishedTask : DInt;                          // 最近一个结束的任务号
+      END_STRUCT;
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

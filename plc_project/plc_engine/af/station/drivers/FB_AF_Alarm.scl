@@ -1,0 +1,55 @@
+FUNCTION_BLOCK "FB_AF_Alarm"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_bRaise : Bool;                 // 脉冲：产生一条报警
+      i_iStation : Int;                // 工位
+      i_iComponent : Int;              // 执行元件
+      i_iProblem : Int;                // 问题
+      i_iExtra : Int;                  // 附加码
+      i_diTaskNo : DInt;               // 关联任务号
+      i_diReqId : DInt;                // 关联请求编号
+      i_bReset : Bool;                 // 脉冲：上位机复位
+   END_VAR
+   VAR_OUTPUT
+      o_bActive : Bool;                // 有首出故障
+      o_First : "UDT_AF_Alarm";        // 首出故障
+      o_diCount : DInt;                // 报警流水号
+      o_iHistoryIndex : Int;           // 历史区当前下标
+   END_VAR
+   VAR
+      stat_History : Array[1..16] of "UDT_AF_Alarm";   // 最近 16 条报警
+      stat_iIndex : Int;
+   END_VAR
+   VAR_TEMP
+      tmp_dtlNow : DTL;
+      tmp_iRet : Int;
+   END_VAR
+   BEGIN
+      IF #i_bReset THEN
+         #o_bActive := FALSE;
+      END_IF;
+      IF #i_bRaise THEN
+         #o_diCount := #o_diCount + 1;
+         // 读系统时间：OUT 是时刻，返回值是错误码，两边都要接
+         #tmp_iRet := "RD_SYS_T"(OUT => #tmp_dtlNow);
+         #stat_iIndex := #stat_iIndex + 1;
+         IF #stat_iIndex > 16 THEN
+            #stat_iIndex := 1;
+         END_IF;
+         #stat_History[#stat_iIndex].No := #o_diCount;
+         #stat_History[#stat_iIndex].Station := #i_iStation;
+         #stat_History[#stat_iIndex].Component := #i_iComponent;
+         #stat_History[#stat_iIndex].Problem := #i_iProblem;
+         #stat_History[#stat_iIndex].Extra := #i_iExtra;
+         #stat_History[#stat_iIndex].TaskNo := #i_diTaskNo;
+         #stat_History[#stat_iIndex].ReqId := #i_diReqId;
+         #stat_History[#stat_iIndex].Stamp := #tmp_dtlNow;
+         IF NOT #o_bActive THEN
+            // 第一条触发的报警锁存为首出故障，后面的只进历史
+            #o_First := #stat_History[#stat_iIndex];
+            #o_bActive := TRUE;
+         END_IF;
+      END_IF;
+      #o_iHistoryIndex := #stat_iIndex;
+   END_FUNCTION_BLOCK

@@ -1,0 +1,34 @@
+DATA_BLOCK "DB_ST60_IO"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      In : Struct
+          Dock1_ToolPosA : Bool;                            // 1 号工具位在位传感器 1
+          Dock1_ToolPosB : Bool;                            // 1 号工具位在位传感器 2
+          Dock2_ToolPosA : Bool;                            // 2 号工具位在位传感器 1
+          Dock2_ToolPosB : Bool;                            // 2 号工具位在位传感器 2
+          Dock3_ToolPosA : Bool;                            // 3 号工具位在位传感器 1
+          Dock3_ToolPosB : Bool;                            // 3 号工具位在位传感器 2
+          EE_Locked : Bool;                                 // 快换盘夹紧到位
+          EE_ToolPin1 : Bool;                               // 工具识别针 1
+          EE_ToolPin2 : Bool;                               // 工具识别针 2
+          Batt_Voltage : Real;                              // 输出电压
+          Batt_Current : Real;                              // 输出电流
+          BattSt_SwapDone : Bool;                           // 换电位换电完成，占位
+      END_STRUCT;
+      Out : Struct
+          Dock1_ProtExt : Bool;                             // 1 号工具位保护气缸伸出
+          Dock1_ProtRet : Bool;                             // 1 号工具位保护气缸缩回
+          Dock2_ProtExt : Bool;                             // 2 号工具位保护气缸伸出
+          Dock2_ProtRet : Bool;                             // 2 号工具位保护气缸缩回
+          Dock3_ProtExt : Bool;                             // 3 号工具位保护气缸伸出
+          Dock3_ProtRet : Bool;                             // 3 号工具位保护气缸缩回
+          EE_Clamp : Bool;                                  // 快换盘夹紧
+          EE_Unclamp : Bool;                                // 快换盘松开
+          EE_Trigger : Bool;                                // 扳机，工具启停
+      END_STRUCT;
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

@@ -1,0 +1,15 @@
+DATA_BLOCK "DB_AF_OPC_Diag"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      ST60 : Struct
+          iCurrentStep : Int;                               // 当前步骤
+          iState : Int;                                     // 0 空闲，1 运行，2 故障
+          bFault : Bool;                                    // 有故障
+          wBlockCode : Word;                                // 首出故障的编码
+      END_STRUCT;
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK
