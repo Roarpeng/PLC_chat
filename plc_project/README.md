@@ -14,6 +14,7 @@ plc_project/
 │   ├── canvas_tia_transpiler.py  # 画布 1:1 SCL 转译、回写打包(最小破坏/draft-only)
 │   ├── pcec.py                   # PCEC 变更事务:状态机/基线哈希/事务账本
 │   ├── af/                       # AF 内核(隐形):mapper/generator/linter/planner/refactor
+│   ├── af/station/               # 工站确定性编译器:单元 YAML → AF 三层 SCL(docs/29)
 │   ├── standalone_api.py         # 100% 脱离博图的跨平台离线分析/翻译/审计 API
 │   └── tia/                      # 【兼容占位】
 ├── gateway/app/        # 唯一 FastAPI 网关(端口 8000)
@@ -24,11 +25,12 @@ plc_project/
 │   └── src/           # 画布/全局图/SCL 面板/ChatDock(对话为唯一入口)/
 │                       # ChangeLogDrawer(V0-V3)/RequirementCardDrawer(工艺需求卡)
 ├── industrial/tia_openness_cli/  # C# .NET Openness CLI
-├── tests/              # 579+ 后端测试;frontend 151 项 vitest
-└── docs/               # 编号文档 01-23(见下)
+├── tests/              # 1250+ 后端测试;frontend 278 项 vitest
+└── docs/               # 编号文档 01-29(见下)
 ```
 
 > 历史副本 `plc_gateway/` 已弃用,权威网关为 `gateway/app`。
+> 仓库根目录的 `af-workspace/` 是用户新建工程的纯文本文件,由 `af/station/` 编译;v3.0 的目标架构与计划在仓库根目录的 `docs/`。
 
 ## 核心能力
 
@@ -43,6 +45,7 @@ plc_project/
 | **真机回写闭环** | 确认门禁→写前备份 fail-closed→外部源导入→严格编译→错误归因→一键自愈;TIA V19 真机验证全绿 |
 | **跨浏览器会话** | 服务端账本+本地缓存;删除墓碑防复活 |
 | **Chat UX** | 时间标签、复制、Markdown、流式打字机 |
+| **工站确定性编译器** | 把单元的 YAML(驱动注册表、工位与信号、工站步序)编译成 AF 三层 SCL、报警对照表和块哈希清单,同一份 YAML 输出逐字节相同;一条命令新建博途 V19 工程并原生编译。首个落地对象是 KUKA 多工具作业单元,原生编译 0 错误,尚未在 PLC 上运行。见 docs/29 |
 
 ## 快速启动
 
@@ -57,8 +60,15 @@ python tools/devctl.py up web       # 前端 :5173
 ## 测试
 
 ```bash
-python -m pytest tests/unit -q      # 后端 579 项
-cd frontend && npm run test         # 前端 151 项
+python -m pytest tests/unit -q      # 后端 1250+ 项
+cd frontend && npm run test         # 前端 278 项
+```
+
+## 工站编译器
+
+```bash
+python -m plc_engine.af.station ../af-workspace                                   # 编译,输出到 af-workspace/generated
+python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> --name <工程名>   # 新建博途 V19 工程并原生编译
 ```
 
 ## 文档索引(docs/)
@@ -74,3 +84,9 @@ cd frontend && npm run test         # 前端 151 项
 | 21 | 工作台规范差距分析 |
 | 22 | 工作台 P0 契约(需求卡/变更审查/批量删除护栏) |
 | 23 | AF 内置化契约(两入口/导入自动 AF/需求驱动生成) |
+| 24 | IO-DB 与 Mermaid 契约 |
+| 25 | Gemini 式重构契约 |
+| 26 | V3.0 进度独立审计 |
+| 27 | 安全修复记录 |
+| 28 | LongTaskCenter 统一长任务中心 |
+| 29 | 工站确定性编译器(单元 YAML 生成 AF 三层 SCL,博途 V19 原生编译) |
