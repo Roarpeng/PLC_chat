@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AF-PLC v3.0 · 综合架构与全栈开发执行指南</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            slatebg: {
+              canvas: '#F6F7F9',
+              card: '#FFFFFF',
+              subtle: '#EEF1F5',
+              border: '#E1E5EC',
+              ink: '#151922',
+              muted: '#606B7D'
+            },
+            brand: {
+              DEFAULT: '#2563EB',
+              soft: '#EFF6FF'
+            },
+            ok: {
+              DEFAULT: '#059669',
+              soft: '#ECFDF5'
+            },
+            warn: {
+              DEFAULT: '#D97706',
+              soft: '#FFFBEB'
+            },
+            danger: {
+              DEFAULT: '#DC2626',
+              soft: '#FEF2F2'
+            }
+          },
+          fontFamily: {
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'PingFang SC', 'Microsoft YaHei', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    html { scroll-behavior: smooth; }
+    body {
+      background-color: #F6F7F9;
+      color: #151922;
+      -webkit-font-smoothing: antialiased;
+    }
+    .dot-grid {
+      background-image: radial-gradient(#D5DCE6 1px, transparent 1px);
+      background-size: 22px 22px;
+    }
+    .guide-card {
+      background: #FFFFFF;
+      border: 1px solid #E1E5EC;
+      border-radius: 14px;
+      box-shadow: 0 1px 2px rgba(21, 25, 34, 0.03);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .guide-card:hover {
+      border-color: #CBD3DF;
+    }
+    .code-surface {
+      background: #141820;
+      color: #E2E8F0;
+      border-radius: 12px;
+      border: 1px solid #262E3D;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #CBD3DF; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #9AA6B8; }
+
+    @media print {
+      header, aside, #mobileBackdrop, .no-print { display: none !important; }
+      main { overflow: visible !important; padding: 0 !important; max-width: 100% !important; }
+      body { height: auto !important; overflow: visible !important; background: #FFF !important; }
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col">
+
+  <!-- ==================== TOP NAVIGATION BAR ==================== -->
+  <header class="h-15 bg-white/95 backdrop-blur-md border-b border-slatebg-border px-4 sm:px-6 py-2.5 flex items-center justify-between shrink-0 z-30">
+    <div class="flex items-center space-x-3 min-w-0">
+      <button onclick="toggleMobileToc()" class="lg:hidden p-2 rounded-lg hover:bg-slatebg-subtle text-slatebg-ink" aria-label="打开目录">
+        <i class="fa-solid fa-bars text-sm"></i>
+      </button>
+
+      <!-- Logo -->
+      <div class="flex items-center space-x-2.5 shrink-0">
+        <svg class="w-8 h-8" viewBox="0 0 32 32" fill="none">
+          <rect width="32" height="32" rx="8" fill="#151922"/>
+          <path d="M8 22L13.2 9.5H16.2L21.4 22H18.2L17.1 19.2H12.2L11.1 22H8ZM13.1 16.7H16.2L14.65 12.4L13.1 16.7Z" fill="#FFFFFF"/>
+          <circle cx="24" cy="11" r="3" fill="#2563EB"/>
+          <circle cx="24" cy="21" r="2.5" fill="#059669"/>
+        </svg>
+        <div class="min-w-0">
+          <div class="flex items-center space-x-2">
+            <h1 class="font-bold text-sm sm:text-base tracking-tight text-slatebg-ink truncate">AF-PLC v3.0 综合开发指南</h1>
+            <span class="hidden sm:inline-block text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md bg-brand-soft text-brand border border-brand/20">MASTER SPEC</span>
+          </div>
+          <p class="text-[11px] text-slatebg-muted truncate hidden md:block">面向 AI 时代 · 严格 AF 三层架构 · 确定性编译 · 对话内 SVG · OPC 诊断 · Git 同步</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Controls -->
+    <div class="flex items-center space-x-2.5 shrink-0">
+      <!-- Live Progress Pill -->
+      <div class="hidden xl:flex items-center space-x-2.5 bg-slatebg-canvas px-3 py-1.5 rounded-xl border border-slatebg-border">
+        <span class="text-[11px] font-medium text-slatebg-muted">研发里程碑</span>
+        <div class="w-24 h-2 bg-slatebg-subtle rounded-full overflow-hidden">
+          <div id="topProgressBar" class="h-full bg-ok transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <span id="topProgressText" class="font-mono text-xs font-bold text-slatebg-ink tabular-nums">0%</span>
+      </div>
+
+      <button onclick="copyAgentsMd()" class="px-3 py-1.5 rounded-xl bg-slatebg-ink hover:bg-slate-800 text-white text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs">
+        <i class="fa-solid fa-robot text-blue-300 text-[11px]"></i>
+        <span>复制 AGENTS.md</span>
+      </button>
+
+      <button onclick="window.print()" class="hidden sm:flex px-3 py-1.5 rounded-xl bg-white hover:bg-slatebg-subtle border border-slatebg-border text-slatebg-ink text-xs font-medium items-center space-x-1.5 transition">
+        <i class="fa-solid fa-print text-[11px] text-slatebg-muted"></i>
+        <span>打印 / PDF</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== BODY SHELL (LEFT TOC + RIGHT MAIN) ==================== -->
+  <div class="flex-1 flex overflow-hidden relative dot-grid">
+
+    <!-- Left TOC Sidebar -->
+    <aside id="tocSidebar" class="hidden lg:flex w-64 bg-white/95 backdrop-blur border-r border-slatebg-border flex-col justify-between shrink-0 z-20 overflow-y-auto">
+      <div class="p-4 space-y-5">
+        <div>
+          <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-slatebg-muted px-2.5 mb-2">指南章节导航</div>
+          <nav id="tocNav" class="space-y-1 text-xs">
+            <a href="#sec-01" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl bg-brand-soft text-brand font-semibold border border-brand/20">
+              <span>01. 核心定调与架构红线</span>
+              <span class="font-mono text-[10px]">CORE</span>
+            </a>
+            <a href="#sec-02" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>02. 系统架构与 AF 三层骨架</span>
+              <span class="font-mono text-[10px]">AF</span>
+            </a>
+            <a href="#sec-03" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>03. 工业级 Agent 编排设计</span>
+              <span class="font-mono text-[10px]">AGENT</span>
+            </a>
+            <a href="#sec-04" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>04. 确定性编译与全执行件覆盖</span>
+              <span class="font-mono text-[10px]">BUILD</span>
+            </a>
+            <a href="#sec-05" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>05. 对话内 SVG 与 OPC 诊断</span>
+              <span class="font-mono text-[10px]">UI/OPC</span>
+            </a>
+            <a href="#sec-06" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>06. 数据契约、API 与目录改造</span>
+              <span class="font-mono text-[10px]">SPEC</span>
+            </a>
+            <a href="#sec-07" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>07. 分阶段开发计划与验收</span>
+              <span class="font-mono text-[10px]">PLAN</span>
+            </a>
+            <a href="#sec-08" onclick="activateToc(this)" class="toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition">
+              <span>08. 新版 AGENTS.md 规范</span>
+              <span class="font-mono text-[10px]">RULES</span>
+            </a>
+          </nav>
+        </div>
+
+        <!-- Golden Rule Summary Box -->
+        <div class="p-3.5 rounded-xl bg-slatebg-canvas border border-slatebg-border space-y-2">
+          <div class="text-[11px] font-bold text-slatebg-ink flex items-center space-x-1.5">
+            <i class="fa-solid fa-compass text-brand"></i>
+            <span>黄金分工边界</span>
+          </div>
+          <div class="text-[11px] text-slatebg-muted space-y-1.5 leading-relaxed">
+            <div><span class="font-bold text-brand">LLM 负责</span>：语义理解、Excel 聚类、反问模糊点、输出原子 YAML Patch、翻译诊断白话。</div>
+            <div><span class="font-bold text-ok">算法负责</span>：Schema 校验、图检查、Kahn 归航排序、AF 模板编译、SVG 渲染、OPC 查表、Openness 落盘。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="p-3.5 border-t border-slatebg-border bg-slatebg-canvas text-[11px] text-slatebg-muted flex items-center justify-between">
+        <span>分支策略: <code class="font-mono text-slatebg-ink font-semibold">feat/v3-af-core</code></span>
+        <span class="font-mono text-[10px] text-ok font-bold">v3.0</span>
+      </div>
+    </aside>
+
+    <!-- Mobile Backdrop -->
+    <div id="mobileBackdrop" onclick="toggleMobileToc()" class="hidden fixed inset-0 bg-slate-900/30 z-10 lg:hidden"></div>
+
+    <!-- Main Scrollable Content -->
+    <main id="mainScroll" class="flex-1 overflow-y-auto px-4 sm:px-8 lg:px-10 py-8 space-y-14">
+      <div class="max-w-5xl mx-auto space-y-14 pb-20">
+
+        <!-- ==================== SECTION 01: CORE POSITIONING & REDLINES ==================== -->
+        <section id="sec-01" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 01 · EXECUTIVE SUMMARY & REDLINES</span>
+            <h2 class="text-2xl font-bold text-slatebg-ink mt-1">核心定调与五大架构红线</h2>
+          </div>
+
+          <!-- One-sentence thesis -->
+          <div class="guide-card p-5 border-l-4 border-l-brand bg-gradient-to-r from-brand-soft/60 to-white">
+            <div class="text-xs font-mono font-bold text-brand uppercase mb-1">ONE-SENTENCE ARCHITECTURE THESIS</div>
+            <p class="text-sm sm:text-base font-semibold text-slatebg-ink leading-relaxed">
+              彻底放弃“手动画图连线编辑器”与“让 AI 直接写博途代码”：工程师在对话框里用自然语言或 EPLAN 表驱动 AI 修改纯文本 <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-brand/20 text-brand">STxx.yaml</code>，气泡内<strong>确定性渲染 SVG 动作图</strong>供肉眼核对；点击确认后，由<strong>注册表驱动的确定性编译器</strong>严格按 <strong>Automation Framework (AF)</strong> 三层骨架生成代码并自动植入 <strong>OPC UA 诊断块</strong>，通过 Openness 增量写入博途并自动提交 Git。
+            </p>
+          </div>
+
+          <!-- 5 Iron Redlines -->
+          <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+            <div class="guide-card p-3.5 space-y-1.5 border-t-2 border-t-danger">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold text-danger">REDLINE 01</span>
+                <i class="fa-solid fa-ban text-danger/60 text-xs"></i>
+              </div>
+              <div class="text-xs font-bold text-slatebg-ink">不做自由连线画布</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">前端仅为对话流 + 气泡内只读确定性 SVG（核对 Diff 与 OPC 亮灯），省掉 80% 前端开发与学习成本。</p>
+            </div>
+
+            <div class="guide-card p-3.5 space-y-1.5 border-t-2 border-t-danger">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold text-danger">REDLINE 02</span>
+                <i class="fa-solid fa-shield-halved text-danger/60 text-xs"></i>
+              </div>
+              <div class="text-xs font-bold text-slatebg-ink">AI 严禁直出博途代码</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">LLM 只产出受控的原子 YAML Patch（及极少数试编译兜底的纯计算 Custom FC），杜绝语法与互锁幻觉。</p>
+            </div>
+
+            <div class="guide-card p-3.5 space-y-1.5 border-t-2 border-t-danger">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold text-danger">REDLINE 03</span>
+                <i class="fa-solid fa-lock text-danger/60 text-xs"></i>
+              </div>
+              <div class="text-xs font-bold text-slatebg-ink">L3 底层驱动完全只读</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">博途全局库内的 AF 驱动块（气缸、伺服、机器人等）绝对锁死，编译器仅实例化调用，严禁篡改内部。</p>
+            </div>
+
+            <div class="guide-card p-3.5 space-y-1.5 border-t-2 border-t-danger">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold text-danger">REDLINE 04</span>
+                <i class="fa-solid fa-wave-square text-danger/60 text-xs"></i>
+              </div>
+              <div class="text-xs font-bold text-slatebg-ink">诊断通信编译期植入</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">生成项目时强制植入 <code class="font-mono">DB_AF_OPC_Diag</code> 与唯一 <code class="font-mono">wBlockCode</code>，解决现场“报错位置 ≠ 故障根因”。</p>
+            </div>
+
+            <div class="guide-card p-3.5 space-y-1.5 border-t-2 border-t-danger">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold text-danger">REDLINE 05</span>
+                <i class="fa-brands fa-git-alt text-danger/60 text-xs"></i>
+              </div>
+              <div class="text-xs font-bold text-slatebg-ink">Git 仅追踪纯文本资产</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">禁止提交 <code class="font-mono">.ap17</code> 二进制与大体积官方 Demo；仅同步 YAML、生成的 SCL 与诊断映射表，支持一键回退。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 02: SYSTEM ARCHITECTURE & STRICT AF 3-LAYER ==================== -->
+        <section id="sec-02" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 02 · SYSTEM ARCHITECTURE & AF SKELETON</span>
+            <h2 class="text-2xl font-bold text-slatebg-ink mt-1">总体系统架构与严格 AF 三层骨架规范</h2>
+          </div>
+
+          <!-- Clean Inline SVG System Architecture Diagram -->
+          <div class="guide-card p-5 overflow-x-auto">
+            <div class="text-xs font-bold text-slatebg-ink mb-3 flex items-center justify-between">
+              <span>五层解耦系统闭环图（Python 编排编译 + C# 工业桥接 + 轻量对话 SVG 前端）</span>
+              <span class="text-[10px] font-mono text-slatebg-muted">Single Source of Truth: af-workspace/</span>
+            </div>
+            <svg viewBox="0 0 920 340" class="w-full min-w-[740px] block" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="arrow-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 8 5 L 0 9 z" fill="#2563EB"/>
+                </marker>
+                <marker id="arrow-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 8 5 L 0 9 z" fill="#059669"/>
+                </marker>
+                <marker id="arrow-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 8 5 L 0 9 z" fill="#DC2626"/>
+                </marker>
+              </defs>
+
+              <!-- Layer 1: Frontend -->
+              <rect x="15" y="12" width="890" height="62" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+              <text x="32" y="34" font-size="12" font-weight="700" fill="#1E40AF" font-family="Inter, PingFang SC, sans-serif">1. 对话前端层 (chat-svg-ui)</text>
+              <text x="32" y="54" font-size="11" fill="#3B82F6" font-family="Inter, PingFang SC, sans-serif">自然语言 / Excel 输入  ·  气泡内确定性 YamlToSvg 渲染器（离线核对 Diff / 在线 OPC 亮灯）  ·  右侧 AF 源码抽屉  ·  左侧 Git 一键回退</text>
+
+              <!-- Arrows L1 <-> L2 -->
+              <line x1="250" y1="74" x2="250" y2="108" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-b)"/>
+              <text x="260" y="95" font-size="10" fill="#606B7D" font-family="JetBrains Mono, monospace">POST /api/chat/propose &amp; /apply</text>
+              <line x1="680" y1="108" x2="680" y2="74" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-r)"/>
+              <text x="690" y="95" font-size="10" fill="#DC2626" font-family="JetBrains Mono, monospace">OPC 亮灯诊断 JSON</text>
+
+              <!-- Layer 2: Orchestrator & Compiler -->
+              <rect x="15" y="110" width="600" height="114" rx="10" fill="#FFFFFF" stroke="#CBD3DF" stroke-width="1.5"/>
+              <text x="32" y="131" font-size="11.5" font-weight="700" fill="#151922" font-family="Inter, PingFang SC, sans-serif">2. Python 业务内核 (af-agent + af-compiler · FastAPI)</text>
+
+              <rect x="30" y="142" width="170" height="68" rx="8" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+              <text x="42" y="162" font-size="11" font-weight="700" fill="#151922">受控 AI Agent</text>
+              <text x="42" y="179" font-size="9.5" fill="#606B7D">• 意图路由 (编/诊/问隔离)</text>
+              <text x="42" y="194" font-size="9.5" fill="#606B7D">• 原子 YAML Patch + 3次自修</text>
+
+              <line x1="200" y1="176" x2="225" y2="176" stroke="#2563EB" stroke-width="1.6" marker-end="url(#arrow-b)"/>
+
+              <rect x="228" y="142" width="188" height="68" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.3"/>
+              <text x="240" y="162" font-size="11" font-weight="700" fill="#065F46">确定性 AF 编译器 (零LLM)</text>
+              <text x="240" y="179" font-size="9.5" fill="#047857">• 驱动注册表 + 4步图校验/归航</text>
+              <text x="240" y="194" font-size="9.5" fill="#047857">• Jinja2 AF模板 + 块级SHA-256</text>
+
+              <line x1="416" y1="176" x2="440" y2="176" stroke="#059669" stroke-width="1.6" marker-end="url(#arrow-g)"/>
+
+              <rect x="443" y="142" width="156" height="68" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.2"/>
+              <text x="455" y="162" font-size="11" font-weight="700" fill="#92400E">⏸️ HITL 人工断点</text>
+              <text x="455" y="179" font-size="9.5" fill="#B45309">• 仅确认后写盘/同步</text>
+              <text x="455" y="194" font-size="9.5" fill="#B45309">• 触发自动 Git Commit</text>
+
+              <!-- Pure Text Git Workspace Box -->
+              <rect x="635" y="110" width="270" height="114" rx="10" fill="#151922"/>
+              <text x="652" y="133" font-size="11.5" font-weight="700" fill="#FFFFFF" font-family="Inter, PingFang SC, sans-serif">3. 纯文本 Git 工程仓 (af-workspace/)</text>
+              <text x="652" y="155" font-size="10" fill="#93C5FD" font-family="JetBrains Mono, monospace">├── af-driver-registry.yaml</text>
+              <text x="652" y="172" font-size="10" fill="#6EE7B7" font-family="JetBrains Mono, monospace">├── stations/ST20.yaml  (SSOT)</text>
+              <text x="652" y="189" font-size="10" fill="#CBD5E1" font-family="JetBrains Mono, monospace">├── generated/scl/*.scl (AF 块)</text>
+              <text x="652" y="206" font-size="10" fill="#FCA5A5" font-family="JetBrains Mono, monospace">└── generated/opc_diag_map.json</text>
+
+              <!-- Arrow Workspace <-> Compiler -->
+              <line x1="615" y1="168" x2="635" y2="168" stroke="#059669" stroke-width="1.8"/>
+
+              <!-- Arrows L2 -> L4 -->
+              <line x1="310" y1="224" x2="310" y2="258" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-g)"/>
+              <text x="320" y="245" font-size="10" fill="#059669" font-family="JetBrains Mono, monospace">POST /bridge/tia/sync (Merkle Diff 增量块)</text>
+              <line x1="680" y1="258" x2="680" y2="224" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-r)"/>
+              <text x="690" y="245" font-size="10" fill="#DC2626" font-family="JetBrains Mono, monospace">GET /bridge/opc/diagnose</text>
+
+              <!-- Layer 4: C# Industrial Bridge -->
+              <rect x="15" y="260" width="890" height="68" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5"/>
+              <text x="32" y="281" font-size="12" font-weight="700" fill="#151922" font-family="Inter, PingFang SC, sans-serif">4. C# .NET Windows 工业桥接守护进程 (复用现有 Openness V14 SP1–V17 资产)</text>
+              <rect x="32" y="290" width="420" height="28" rx="6" fill="#FFFFFF" stroke="#CBD3DF"/>
+              <text x="44" y="308" font-size="10.5" fill="#151922" font-family="Inter, PingFang SC, sans-serif"><tspan font-weight="700" fill="#2563EB">TIA Openness STA 服务</tspan>：单块热替换 + 编译反馈 + 反射导出驱动库</text>
+              <rect x="468" y="290" width="420" height="28" rx="6" fill="#FFFFFF" stroke="#CBD3DF"/>
+              <text x="480" y="308" font-size="10.5" fill="#151922" font-family="Inter, PingFang SC, sans-serif"><tspan font-weight="700" fill="#DC2626">OPC UA 实时诊断服务</tspan>：直读 DB_AF_OPC_Diag + 查表定位跨站端子</text>
+            </svg>
+          </div>
+
+          <!-- Strict AF 3-Layer Table -->
+          <div class="guide-card overflow-hidden">
+            <div class="px-5 py-3.5 bg-slatebg-subtle/70 border-b border-slatebg-border flex items-center justify-between">
+              <h3 class="text-sm font-bold text-slatebg-ink">严格 Automation Framework (AF) 三层代码生成规范</h3>
+              <span class="text-[11px] font-mono text-ok font-semibold">零散自由块禁止入库</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-slatebg-canvas border-b border-slatebg-border text-slatebg-muted font-semibold">
+                    <th class="py-3 px-4 w-36">AF 架构层级</th>
+                    <th class="py-3 px-4 w-56">标准博途块集合</th>
+                    <th class="py-3 px-4">确定性编译规则与工程职责</th>
+                    <th class="py-3 px-4 w-32">修改权限</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slatebg-border leading-relaxed">
+                  <tr>
+                    <td class="py-3.5 px-4 font-bold text-brand">Layer 1<br/><span class="font-normal text-slatebg-muted">整机主控层</span></td>
+                    <td class="py-3.5 px-4 font-mono text-[11px] text-slatebg-ink">
+                      OB1<br/>FB_AF_Main<br/>DB_AF_Main<br/><span class="text-danger font-bold">DB_AF_OPC_Diag</span>
+                    </td>
+                    <td class="py-3.5 px-4 text-slatebg-ink">
+                      1. 纵向广播 OpCon 全局模式树（<code class="font-mono">Auto/Manual/Home/Reset/EStop</code>），工站自动继承，免手连状态线。<br/>
+                      2. <code class="font-mono font-semibold text-danger">DB_AF_OPC_Diag</code> 强制开启 <code class="font-mono">Accessible from HMI/OPC UA</code>，汇总各工站 <code class="font-mono">iCurrentStep</code>、<code class="font-mono">bStepTimeout</code> 与 <code class="font-mono">wBlockCode</code>。
+                    </td>
+                    <td class="py-3.5 px-4"><span class="px-2 py-0.5 rounded bg-brand-soft text-brand font-mono text-[10px] font-bold">编译器自动维护</span></td>
+                  </tr>
+                  <tr>
+                    <td class="py-3.5 px-4 font-bold text-ok">Layer 2<br/><span class="font-normal text-slatebg-muted">标准工站层</span></td>
+                    <td class="py-3.5 px-4 font-mono text-[11px] text-slatebg-ink">
+                      DB_STxx_Data<br/>FC_STxx_IO<br/>FB_STxx_Mode<br/>FB_STxx_Interlock<br/>FB_STxx_Auto<br/>FB_STxx_Home
+                    </td>
+                    <td class="py-3.5 px-4 text-slatebg-ink">
+                      1. <code class="font-mono">DB_STxx_Data</code> 集中声明所有执行器实例；<code class="font-mono">FC_STxx_IO</code> 集中做物理 <code class="font-mono">%I/%Q</code> 映射。<br/>
+                      2. <code class="font-mono">FB_STxx_Interlock</code> 生成 <code class="font-mono">i_bInterlockOK</code> 并同步锁存唯一阻断码 <code class="font-mono">wBlockCode</code>。<br/>
+                      3. <code class="font-mono">FB_STxx_Auto</code> 由 YAML 步序编译；<code class="font-mono">FB_STxx_Home</code> 由 Kahn 拓扑排序自动合成。
+                    </td>
+                    <td class="py-3.5 px-4"><span class="px-2 py-0.5 rounded bg-ok-soft text-ok font-mono text-[10px] font-bold">YAML 确定性生成</span></td>
+                  </tr>
+                  <tr>
+                    <td class="py-3.5 px-4 font-bold text-slatebg-ink">Layer 3<br/><span class="font-normal text-slatebg-muted">设备驱动层</span></td>
+                    <td class="py-3.5 px-4 font-mono text-[11px] text-slatebg-ink">
+                      FB_AF_Actuator2Pos<br/>FB_AF_AxisMotion<br/>FB_AF_Gripper<br/>FB_AF_RobotJob<br/>FB_AF_TorqueDriver...
+                    </td>
+                    <td class="py-3.5 px-4 text-slatebg-ink">
+                      底层驱动母版与博途全局库严格对应；不同位置执行器仅为独立实例。其接口签名登记在 <code class="font-mono">af-driver-registry.yaml</code> 供编译器与 AI 白名单共用。
+                    </td>
+                    <td class="py-3.5 px-4"><span class="px-2 py-0.5 rounded bg-danger-soft text-danger font-mono text-[10px] font-bold">🔒 只读锁死</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 03: INDUSTRIAL AGENT ARCHITECTURE ==================== -->
+        <section id="sec-03" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 03 · INDUSTRIAL AGENT ARCHITECTURE</span>
+            <h2 class="text-2xl font-bold text-slatebg-ink mt-1">工业级 Agent 编排设计：状态图 + 自愈校验环 + HITL 断点</h2>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <!-- Pipeline A -->
+            <div class="guide-card p-5 space-y-3 border-t-4 border-t-brand">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-brand-soft text-brand">管线 A · 逻辑编辑环</span>
+                <span class="text-[10px] font-mono text-warn font-bold">内存沙箱 / 人工放行</span>
+              </div>
+              <h3 class="text-sm font-bold text-slatebg-ink">原子 YAML Patch + ≤3 次自愈重试</h3>
+              <ul class="text-xs text-slatebg-muted space-y-1.5 leading-relaxed">
+                <li>• <strong class="text-slatebg-ink">精准上下文注入</strong>：只注入当前 <code class="font-mono">STxx.yaml</code> + <code class="font-mono">af-driver-registry.yaml</code> + 跨站信号索引，不用重型 RAG。</li>
+                <li>• <strong class="text-slatebg-ink">严禁整文件重写</strong>：强制 Structured Outputs 返回原子 Patch（<code class="font-mono">add_step</code>/<code class="font-mono">update_wait</code> 等），防止顺手删丢已有互锁。</li>
+                <li>• <strong class="text-slatebg-ink">反问出口 (<code class="font-mono">CLARIFY</code>)</strong>：遇到缺失参数（如 NG 抛料坐标）主动弹选项反问，拒绝瞎猜。</li>
+                <li>• <strong class="text-slatebg-ink">4 道门禁自修</strong>：Schema → 驱动白名单 → 静态 Linter → 试编译，报错自动回喂 AI 重试（≤3 次）。</li>
+                <li>• <strong class="text-slatebg-ink">HITL 断点</strong>：通过门禁后暂停，推送给前端渲染 SVG，等工程师点击确认才落盘。</li>
+              </ul>
+            </div>
+
+            <!-- Pipeline B -->
+            <div class="guide-card p-5 space-y-3 border-t-4 border-t-danger">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-danger-soft text-danger">管线 B · OPC 诊断环</span>
+                <span class="text-[10px] font-mono text-ok font-bold">纯只读 · 零风险</span>
+              </div>
+              <h3 class="text-sm font-bold text-slatebg-ink">代码定根因，AI 写现场白话</h3>
+              <ul class="text-xs text-slatebg-muted space-y-1.5 leading-relaxed">
+                <li>• <strong class="text-slatebg-ink">物理隔离权限</strong>：不挂载任何修改 YAML 或写博途的工具，现场排查绝不可能误操作程序。</li>
+                <li>• <strong class="text-slatebg-ink">确定性先算</strong>：调 C# Bridge 读取 <code class="font-mono">DB_AF_OPC_Diag</code>，拿到 <code class="font-mono">iCurrentStep</code> 与 <code class="font-mono">wBlockCode</code>。</li>
+                <li>• <strong class="text-slatebg-ink">精准反查真凶</strong>：对照 <code class="font-mono">opc_diag_map.json</code> 100% 确定性锁定跨站物理端子（如 <code class="font-mono">ST10 %I0.4</code>）。</li>
+                <li>• <strong class="text-slatebg-ink">AI 辅助总结</strong>：结合最近 Git 提交记录与工站结构，生成 2 句清晰直白的排查指引。</li>
+              </ul>
+            </div>
+
+            <!-- Pipeline C -->
+            <div class="guide-card p-5 space-y-3 border-t-4 border-t-ok">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-ok-soft text-ok">管线 C · 只读问答</span>
+                <span class="text-[10px] font-mono text-ok font-bold">纯只读 · 低延迟</span>
+              </div>
+              <h3 class="text-sm font-bold text-slatebg-ink">工程逻辑问答与变更回溯</h3>
+              <ul class="text-xs text-slatebg-muted space-y-1.5 leading-relaxed">
+                <li>• 专用于回答“Step 30 依赖哪些互锁？”、“<code class="font-mono">%I0.4</code> 绑在哪？”、“昨天谁改了保压延时？”。</li>
+                <li>• 直接查询当前工站 YAML、驱动注册表与 <code class="font-mono">git log</code>，不触发编译器与博途同步。</li>
+                <li>• <strong class="text-slatebg-ink">技术栈推荐</strong>：Python FastAPI + <strong>LangGraph</strong>（原生支持 <code class="font-mono">interrupt()</code> HITL 断点）或 <strong>PydanticAI + 手写状态机</strong>（最透明好调）。</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- 7-Tool Minimal Matrix -->
+          <div class="guide-card overflow-hidden">
+            <div class="px-5 py-3 bg-slatebg-subtle/70 border-b border-slatebg-border flex items-center justify-between">
+              <h3 class="text-xs font-bold text-slatebg-ink">极简 7 工具权限矩阵（工具越少，工业 Agent 准确率越高）</h3>
+              <span class="text-[10px] font-mono text-slatebg-muted">Strict Tool Isolation</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-slatebg-canvas border-b border-slatebg-border text-slatebg-muted font-semibold">
+                    <th class="py-2.5 px-4">工具 / 动作名</th>
+                    <th class="py-2.5 px-4">归属管线</th>
+                    <th class="py-2.5 px-4">调用权限</th>
+                    <th class="py-2.5 px-4">核心职责</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slatebg-border">
+                  <tr>
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-semibold text-slatebg-ink">get_station_context(stationId)</td>
+                    <td class="py-2.5 px-4">A / B / C</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-ok-soft text-ok text-[10px] font-bold">只读</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-muted">拉取目标工站 YAML、驱动注册表白名单与全线跨站信号索引</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-semibold text-slatebg-ink">parse_eplan_excel(filePath)</td>
+                    <td class="py-2.5 px-4">A</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-ok-soft text-ok text-[10px] font-bold">只读</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-muted">确定性脚本清洗 Excel IO 表为结构化行数据，再交由 AI 聚类设备</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-semibold text-slatebg-ink">propose_yaml_patch(ops[])</td>
+                    <td class="py-2.5 px-4">A</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-warn-soft text-warn text-[10px] font-bold">内存沙箱</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-muted">提交原子修改提案并立即执行 4 道确定性门禁校验（失败返回精准报错自修）</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-semibold text-slatebg-ink">ask_clarification(questions[])</td>
+                    <td class="py-2.5 px-4">A</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-ok-soft text-ok text-[10px] font-bold">只读</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-muted">工艺存在关键缺口（如坐标/NG 策略）时弹出可点选决策卡向工程师反问</td>
+                  </tr>
+                  <tr class="bg-danger-soft/30">
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-bold text-danger">apply_proposal_and_sync(id)</td>
+                    <td class="py-2.5 px-4 font-semibold text-danger">仅前端按钮</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-danger text-white text-[10px] font-bold">AI 禁用</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-ink font-medium">工程师核对 SVG 后手动触发：写 YAML → AF 编译 → Openness 写博途 → Git 提交</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-semibold text-slatebg-ink">read_opc_diagnosis(stationId)</td>
+                    <td class="py-2.5 px-4">B</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-ok-soft text-ok text-[10px] font-bold">只读</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-muted">调 C# Bridge 抓取 <code class="font-mono">DB_AF_OPC_Diag</code> 并反查 <code class="font-mono">opc_diag_map.json</code></td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-4 font-mono text-[11px] font-semibold text-slatebg-ink">get_git_history(stationId)</td>
+                    <td class="py-2.5 px-4">B / C</td>
+                    <td class="py-2.5 px-4"><span class="px-2 py-0.5 rounded bg-ok-soft text-ok text-[10px] font-bold">只读</span></td>
+                    <td class="py-2.5 px-4 text-slatebg-muted">检索历史提交，辅助判断现场异常是否由近期工艺变更引起</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 04: DETERMINISTIC COMPILER & REGISTRY EXTENSIBILITY ==================== -->
+        <section id="sec-04" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 04 · DETERMINISTIC COMPILER ENGINE</span>
+            <h2 class="text-2xl font-bold text-slatebg-ink mt-1">确定性编译引擎：95% 注册表算法 + 5% 自定义插槽</h2>
+          </div>
+
+          <!-- 4-Stage Pipeline Strip -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="guide-card p-4 space-y-1.5">
+              <span class="font-mono text-[10px] font-bold text-brand">STEP 01 · PARSE</span>
+              <div class="text-xs font-bold text-slatebg-ink">Pydantic 强校验与白名单</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">校验 YAML 字段合法性、查 <code class="font-mono">%I/%Q</code> 重复冲突、对照驱动注册表拦截非法命令与缺参。</p>
+            </div>
+            <div class="guide-card p-4 space-y-1.5">
+              <span class="font-mono text-[10px] font-bold text-brand">STEP 02 · GRAPH ENGINE</span>
+              <div class="text-xs font-bold text-slatebg-ink">图校验 + Kahn 归航 + 诊断码</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">DFS 抓死循环/孤立步；Kahn 拓扑排序自动推导防撞归航；同循环产出互锁与 <code class="font-mono">opc_diag_map.json</code>。</p>
+            </div>
+            <div class="guide-card p-4 space-y-1.5">
+              <span class="font-mono text-[10px] font-bold text-brand">STEP 03 · EMITTER</span>
+              <div class="text-xs font-bold text-slatebg-ink">Jinja2 AF 模板发射器</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">严格按 AF L1/L2 骨架渲染 <code class="font-mono">.scl</code> 文件，耗时 <code class="font-mono">&lt; 50ms</code>，字节级幂等，零 Token 消耗。</p>
+            </div>
+            <div class="guide-card p-4 space-y-1.5">
+              <span class="font-mono text-[10px] font-bold text-brand">STEP 04 · MERKLE DIFF</span>
+              <div class="text-xs font-bold text-slatebg-ink">块级 SHA-256 增量同步</div>
+              <p class="text-[11px] text-slatebg-muted leading-relaxed">对比上次同步快照，仅将发生变动的单个块推送至 C# Openness 热替换（耗时 <code class="font-mono">&lt; 2s</code>）。</p>
+            </div>
+          </div>
+
+          <!-- Interactive 4-Archetype Registry Explorer -->
+          <div class="guide-card overflow-hidden">
+            <div class="px-5 py-3.5 bg-slatebg-subtle/70 border-b border-slatebg-border flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-slatebg-ink">如何一行代码不改涵盖“所有”执行件？—— 4 大通用范式 + 外部驱动注册表</h3>
+                <p class="text-[11px] text-slatebg-muted mt-0.5">算法不写死 <code class="font-mono">if type == "cylinder"</code>，而是读取 <code class="font-mono">af-driver-registry.yaml</code> 统一适配气缸、伺服、机器人、拧紧枪等所有 AF 设备</p>
+              </div>
+              <div class="flex items-center space-x-1 bg-white p-1 rounded-xl border border-slatebg-border text-xs" id="archetypeTabs">
+                <button onclick="selectArchetype('discrete')" id="arch-discrete" class="px-2.5 py-1 rounded-lg bg-brand text-white font-semibold transition">1. 离散状态型</button>
+                <button onclick="selectArchetype('motion')" id="arch-motion" class="px-2.5 py-1 rounded-lg text-slatebg-muted hover:text-slatebg-ink transition">2. 参数/点位型</button>
+                <button onclick="selectArchetype('process')" id="arch-process" class="px-2.5 py-1 rounded-lg text-slatebg-muted hover:text-slatebg-ink transition">3. 工艺握手型</button>
+                <button onclick="selectArchetype('continuous')" id="arch-continuous" class="px-2.5 py-1 rounded-lg text-slatebg-muted hover:text-slatebg-ink transition">4. 连续设定型</button>
+              </div>
+            </div>
+
+            <div class="p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div class="lg:col-span-5 space-y-3 text-xs" id="archetypeMeta">
+                <!-- Populated by JS -->
+              </div>
+              <div class="lg:col-span-7 code-surface p-4 font-mono text-[11px] leading-relaxed overflow-x-auto">
+                <pre id="archetypeCode"></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5% Escape Hatch: Custom FC Slot -->
+          <div class="guide-card p-4 bg-warn-soft/50 border-warn/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-1">
+              <div class="text-xs font-bold text-warn flex items-center space-x-1.5">
+                <i class="fa-solid fa-plug"></i>
+                <span>5% 非标奇葩逻辑兜底方案：Custom FC 白盒计算插槽</span>
+              </div>
+              <p class="text-xs text-slatebg-ink leading-relaxed">
+                针对复杂条码字符串截取、激光轮廓公差计算、非标串口拼帧等不适合写进 YAML 的逻辑，在步骤中声明 <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-warn/30">do: "CustomFC.FC_ST20_ParseBarcode(sRaw)"</code>。仅允许 AI/人工编写该独立纯计算 FC（严禁直接写物理 <code class="font-mono">%Q</code>），经 Openness 试编译 <code class="font-mono">0 Error</code> 后存入 <code class="font-mono">custom_scl/</code>，主骨架依然 100% 确定性拼装。
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 05: CHAT INLINE SVG & OPC UA DIAGNOSIS ==================== -->
+        <section id="sec-05" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3">
+            <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 05 · FRONTEND INLINE SVG & OPC DIAGNOSIS</span>
+            <h2 class="text-2xl font-bold text-slatebg-ink mt-1">对话内确定性 SVG 渲染、OPC UA 诊断与 Git 同步</h2>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- Mode 1: Offline Verify -->
+            <div class="guide-card p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="px-2 py-0.5 rounded bg-brand-soft text-brand font-mono text-[10px] font-bold">YAML → SVG · 离线核对模式</span>
+                <span class="text-[11px] font-mono text-slatebg-muted">mode="verify"</span>
+              </div>
+              <h3 class="text-sm font-bold text-slatebg-ink">绝不让 LLM 手画 SVG，由前端算法确定性排版</h3>
+              <ul class="text-xs text-slatebg-muted space-y-1.5 leading-relaxed">
+                <li>• 接收 AI 返回的 <code class="font-mono">proposedYaml</code> 与 <code class="font-mono">diffMap</code>，在聊天消息气泡内自动排版生成高清矢量流程图。</li>
+                <li>• <strong class="text-slatebg-ink">Diff 一目了然</strong>：<span class="text-ok font-semibold">绿框新增</span>、<span class="text-warn font-semibold">黄框修改</span>、并行动作同框并排、分支（OK/NG）自动左右分栏并汇合。</li>
+                <li>• <strong class="text-slatebg-ink">气泡内即点即审</strong>：点击节点浮显 AF 驱动母版与端子映射；支持气泡内「单步仿真高亮」与「查看 YAML」折叠区。</li>
+                <li>• <strong class="text-slatebg-ink">源码隐藏抽屉</strong>：右侧按需滑出 AF 三层 SCL 预览，主聊天区保持清爽零代码干扰。</li>
+              </ul>
+            </div>
+
+            <!-- Mode 2: Online OPC Diagnosis -->
+            <div class="guide-card p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="px-2 py-0.5 rounded bg-danger-soft text-danger font-mono text-[10px] font-bold">OPC UA → SVG · 现场亮灯模式</span>
+                <span class="text-[11px] font-mono text-slatebg-muted">mode="diag"</span>
+              </div>
+              <h3 class="text-sm font-bold text-slatebg-ink">同一套 SVG 组件，秒级穿透跨站物理根因</h3>
+              <ul class="text-xs text-slatebg-muted space-y-1.5 leading-relaxed">
+                <li>• 现场停机时，在对话框点击「诊断当前停机」或直接提问“ST20 为什么不走了？”。</li>
+                <li>• C# OPC UA Client 读取 <code class="font-mono">DB_AF_OPC_Diag.ST20</code> 的 <code class="font-mono">iCurrentStep=20</code> 与 <code class="font-mono">wBlockCode=16#0202</code>。</li>
+                <li>• 同一套 SVG 气泡直接点亮状态：已过步<strong class="text-ok">亮绿灯</strong>、卡死步<strong class="text-danger">亮红灯脉冲</strong>，并用红色脉冲线在图底直指真凶卡：<strong class="text-danger">上游 ST10 移载气缸原位磁开 (%I0.4 = 0)</strong>。</li>
+                <li>• 现场拧紧传感器后点击「刷新 OPC」，同一张 SVG 瞬间由红转绿。</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Git Sync Bar -->
+          <div class="guide-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white">
+            <div class="flex items-start space-x-3">
+              <div class="w-9 h-9 rounded-xl bg-slatebg-ink text-white flex items-center justify-center shrink-0">
+                <i class="fa-brands fa-git-alt text-base"></i>
+              </div>
+              <div class="text-xs space-y-0.5">
+                <div class="font-bold text-slatebg-ink">纯文本 Git 自动同步与一键时间机器回退</div>
+                <p class="text-slatebg-muted leading-relaxed">
+                  每次在气泡内点击 <strong>「确认写入博途 &amp; Git 提交」</strong>，后端自动将 <code class="font-mono">stations/*.yaml</code>、<code class="font-mono">generated/scl/*.scl</code>、<code class="font-mono">opc_diag_map.json</code> 执行 <code class="font-mono">git commit</code>（提交日志附带原始 Prompt 与块哈希）。现场改坏随时在左侧 Git 栏一键回退并重新同步博途。
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 06: CONTRACTS, API & REPO STRUCTURE ==================== -->
+        <section id="sec-06" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 06 · CONTRACTS, API & REPO LAYOUT</span>
+              <h2 class="text-2xl font-bold text-slatebg-ink mt-1">核心数据契约、接口规范与仓库演进目录</h2>
+            </div>
+            <button onclick="copyActiveSpecCode()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slatebg-subtle border border-slatebg-border text-xs font-medium text-slatebg-ink transition">
+              <i class="fa-regular fa-copy mr-1"></i>复制当前标签内容
+            </button>
+          </div>
+
+          <div class="guide-card overflow-hidden">
+            <!-- Tabs -->
+            <div class="px-4 py-2.5 bg-slatebg-subtle/70 border-b border-slatebg-border flex items-center space-x-1.5 overflow-x-auto text-xs">
+              <button onclick="selectSpecTab('yaml')" id="spec-yaml" class="px-3 py-1.5 rounded-lg bg-slatebg-ink text-white font-semibold shrink-0 transition">ST20.yaml (唯一事实源)</button>
+              <button onclick="selectSpecTab('registry')" id="spec-registry" class="px-3 py-1.5 rounded-lg text-slatebg-muted hover:text-slatebg-ink shrink-0 transition">af-driver-registry.yaml</button>
+              <button onclick="selectSpecTab('api')" id="spec-api" class="px-3 py-1.5 rounded-lg text-slatebg-muted hover:text-slatebg-ink shrink-0 transition">核心 REST / Bridge API</button>
+              <button onclick="selectSpecTab('tree')" id="spec-tree" class="px-3 py-1.5 rounded-lg text-slatebg-muted hover:text-slatebg-ink shrink-0 transition">仓库分支与目录改造</button>
+            </div>
+
+            <div class="code-surface rounded-none border-0 p-5 font-mono text-[11.5px] leading-relaxed overflow-x-auto">
+              <pre id="specCodeDisplay"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 07: PHASED DEVELOPMENT PLAN (INTERACTIVE CHECKLIST) ==================== -->
+        <section id="sec-07" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 07 · PHASED EXECUTION ROADMAP (6 WEEKS)</span>
+              <h2 class="text-2xl font-bold text-slatebg-ink mt-1">分阶段开发计划与验收看板（点击勾选自动保存进度）</h2>
+            </div>
+            <div class="flex items-center space-x-3">
+              <span class="text-xs font-mono text-slatebg-muted" id="checklistSummaryText">已完成 0 / 16 项</span>
+              <button onclick="resetPlanChecklist()" class="text-xs text-slatebg-muted hover:text-danger underline">重置进度</button>
+            </div>
+          </div>
+
+          <div id="milestonesContainer" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- Populated dynamically by JS -->
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 08: READY-TO-USE AGENTS.MD ==================== -->
+        <section id="sec-08" class="space-y-5">
+          <div class="border-b border-slatebg-border pb-3 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <span class="text-[11px] font-mono font-bold uppercase tracking-widest text-brand">SECTION 08 · AI CODING GUARDRAILS</span>
+              <h2 class="text-2xl font-bold text-slatebg-ink mt-1">可直接写入仓库根目录的 <code class="font-mono text-brand">AGENTS.md</code></h2>
+            </div>
+            <button onclick="copyAgentsMd()" class="px-3.5 py-1.5 rounded-xl bg-brand hover:bg-blue-700 text-white text-xs font-semibold transition shadow-xs">
+              <i class="fa-regular fa-copy mr-1.5"></i>一键复制全文至仓库
+            </button>
+          </div>
+
+          <div class="code-surface p-5 font-mono text-[11.5px] leading-relaxed overflow-x-auto">
+            <pre id="agentsMdPreview"></pre>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-6 right-6 bg-slatebg-ink text-white px-4 py-2.5 rounded-xl shadow-xl flex items-center space-x-2 text-xs z-50 transition-all duration-300 opacity-0 pointer-events-none translate-y-2">
+    <span class="w-2 h-2 rounded-full bg-ok"></span>
+    <span id="toastMsg">已复制到剪贴板</span>
+  </div>
+
+  <script>
+    /*************************************************************************
+     * 1. DATA: 4-ARCHETYPE EXECUTOR COVERAGE EXPLORER
+     *************************************************************************/
+    const ARCHETYPE_DATA = {
+      discrete: {
+        badge: 'ARCHETYPE 01 · DISCRETE',
+        title: '离散状态型 (Discrete State)',
+        devices: '双位/三位气缸、气动夹爪、真空发生器（吸/破真空/关）、阻挡器、普通启停电机、三色灯',
+        contract: '下发目标离散状态指令 → 等待对应限位或压力反馈信号导通。自动参与 Kahn 拓扑安全归航排序。',
+        code: `# af-driver-registry.yaml 片段（离散状态型）
+FB_AF_Actuator2Pos:
+  archetype: discrete
+  interlock_pin: "i_bInterlockOK"
+  home_action: "Home"
+  actions:
+    Home: { set: "i_bCmdHome := TRUE", wait: "o_bAtHome" }
+    Work: { set: "i_bCmdWork := TRUE", wait: "o_bAtWork" }
+
+# 编译器自动生成 SCL 片段：
+#stData.Cyl_Z.i_bCmdWork := TRUE;
+IF #stData.Cyl_Z.o_bAtWork THEN #iStep := 40; END_IF;`
+      },
+      motion: {
+        badge: 'ARCHETYPE 02 · MOTION / JOB',
+        title: '参数 / 点位运动型 (Parameterized Motion)',
+        devices: '单轴伺服、步进电机、电爪（位置+力矩）、多轴模组、六轴工业机器人（Job 号 + 速度）',
+        contract: '写入目标配方位置/Job 号参数并触发启动 → 等待 InPos / JobDone 到位完成。支持多目标位复用同一实例。',
+        code: `# af-driver-registry.yaml 片段（新增六轴机器人零改算法！）
+FB_AF_RobotJob:
+  archetype: motion_job
+  interlock_pin: "i_bZoneSafe"
+  home_action: "GoHome"
+  actions:
+    GoHome: { set: "i_iJobNo := 1; i_bStart := TRUE", wait: "o_bAtHomePos" }
+    RunJob: { params: [jobId], set: "i_iJobNo := {jobId}; i_bStart := TRUE", wait: "o_bJobDone" }
+
+# 编译器自动生成 SCL 片段：
+#stData.Robot_1.i_iJobNo := 12;
+#stData.Robot_1.i_bStart := TRUE;
+IF #stData.Robot_1.o_bJobDone THEN #iStep := 50; END_IF;`
+      },
+      process: {
+        badge: 'ARCHETYPE 03 · PROCESS HANDSHAKE',
+        title: '工艺握手型 (Process Handshake)',
+        devices: '2D/3D 视觉相机、扫码枪、伺服拧紧枪、伺服压机、气密测漏仪、激光焊/打标机',
+        contract: '写入程序号并触发 Start → 等待 Done 完成信号并读取 o_bOK / o_bNG 决定步序分支。通常不参与机械归航。',
+        code: `# af-driver-registry.yaml 片段（新增拧紧枪零改算法！）
+FB_AF_TorqueDriver:
+  archetype: process_handshake
+  interlock_pin: "i_bEnableOK"
+  home_action: null
+  actions:
+    Tighten:
+      params: [progNo]
+      set: "i_iProgNo := {progNo}; i_bStart := TRUE"
+      wait: "o_bDone"
+      result_ok: "o_bOK"
+
+# 编译器自动生成带分支判断的 SCL：
+#stData.Torque_1.i_iProgNo := 3; #stData.Torque_1.i_bStart := TRUE;
+IF #stData.Torque_1.o_bDone THEN
+    IF #stData.Torque_1.o_bOK THEN #iStep := 40; ELSE #iStep := 90; END_IF;
+END_IF;`
+      },
+      continuous: {
+        badge: 'ARCHETYPE 04 · CONTINUOUS SETPOINT',
+        title: '连续设定型 (Continuous Setpoint)',
+        devices: '电气比例阀、变频器调速输送带、温控表、张力控制器、流量控制器',
+        contract: '开启 Enable 使能并写入模拟量/实数设定值 Setpoint → 等待实际值进入目标公差带 (o_bInRange)。',
+        code: `# af-driver-registry.yaml 片段（比例阀/变频器）
+FB_AF_AnalogCtrl:
+  archetype: continuous
+  interlock_pin: "i_bEnableOK"
+  home_action: "Stop"
+  actions:
+    SetTarget:
+      params: [value]
+      set: "i_rSetpoint := {value}; i_bEnable := TRUE"
+      wait: "o_bInRange"
+    Stop:
+      set: "i_rSetpoint := 0.0; i_bEnable := FALSE"
+      wait: "NOT o_bActive"`
+      }
+    };
+
+    function selectArchetype(key) {
+      ['discrete', 'motion', 'process', 'continuous'].forEach(k => {
+        const btn = document.getElementById(`arch-${k}`);
+        btn.className = (k === key)
+          ? 'px-2.5 py-1 rounded-lg bg-brand text-white font-semibold transition'
+          : 'px-2.5 py-1 rounded-lg text-slatebg-muted hover:text-slatebg-ink transition';
+      });
+      const d = ARCHETYPE_DATA[key];
+      document.getElementById('archetypeMeta').innerHTML = `
+        <span class="inline-block px-2 py-0.5 rounded bg-brand-soft text-brand font-mono text-[10px] font-bold">${d.badge}</span>
+        <h4 class="text-sm font-bold text-slatebg-ink">${d.title}</h4>
+        <div class="p-3 rounded-xl bg-slatebg-canvas border border-slatebg-border space-y-1">
+          <div class="text-[10px] font-mono uppercase text-slatebg-muted font-bold">涵盖的典型工业设备</div>
+          <div class="text-slatebg-ink leading-relaxed">${d.devices}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-ok-soft/60 border border-ok/20 space-y-1">
+          <div class="text-[10px] font-mono uppercase text-ok font-bold">统一 AF 编译契约</div>
+          <div class="text-slatebg-ink leading-relaxed">${d.contract}</div>
+        </div>
+      `;
+      document.getElementById('archetypeCode').textContent = d.code;
+    }
+
+    /*************************************************************************
+     * 2. DATA: CONTRACTS, API & REPO TREE TABS
+     *************************************************************************/
+    const SPEC_TABS = {
+      yaml: `# af-workspace/stations/ST20.yaml (唯一事实来源 SSOT)
+af_version: "2.0"
+cell: Line_01
+station: ST20
+name: 视觉压装站
+
+# 1. 严格映射到只读 AF 驱动注册表（编译器自动生成 DB_ST20_Data、FC_ST20_IO 与 OPC 诊断映射）
+devices:
+  Axis_X:
+    label: X轴搬运伺服
+    af_block: FB_AF_AxisMotion
+    positions: { Home: 0.0, Press: 245.0, Reject: 410.0 }
+    interlocks:
+      - { code: 201, ref: ST20.Cyl_Z.AtHome,     addr: "%I10.0", desc: "本站Z轴气缸在原位" }
+      - { code: 202, ref: ST10.Cyl_Trans.AtHome, addr: "%I0.4",  desc: "上游ST10移载缸在原位", cross_station: true }
+
+  Cyl_Z:
+    label: Z轴主压装气缸
+    af_block: FB_AF_Actuator2Pos
+    io: { di_home: "%I10.0", di_work: "%I10.1", do_work: "%Q10.0" }
+    interlocks:
+      - { code: 203, ref: ST20.Axis_X.AtPress,   addr: "DB_ST20", desc: "X轴必须在压装位(245mm)" }
+
+  Vision_1:
+    label: 2D视觉引导相机
+    af_block: FB_AF_VisionSensor
+
+# 2. 工站自动步序（前端转气泡内确定性 SVG，后端编译为 FB_ST20_Auto）
+steps:
+  - { step: 10, name: "视觉拍照",    do: "Vision_1.Trigger()", wait: "Vision_1.Done", branch: { OK: 20, NG: 90 } }
+  - { step: 20, name: "X轴去压装位", do: "Axis_X.Move(Press)", wait: "Axis_X.InPos",  next: 30 }
+  - { step: 30, name: "Z轴下压保压", do: "Cyl_Z.Work()",       wait: "Cyl_Z.AtWork && Delay(1.5s)", next: 40 }
+  - { step: 40, name: "Z轴退回原位", do: "Cyl_Z.Home()",       wait: "Cyl_Z.AtHome",  next: 100 }
+  - { step: 90, name: "NG去抛料位",  do: "Axis_X.Move(Reject)", wait: "Axis_X.InPos", next: 100 }
+  - { step: 100, name: "放行下游",   do: "ST20_Handover.Release(ST30)", wait: "ST30.PartReceived", next: 10 }`,
+
+      registry: `# af-workspace/af-driver-registry.yaml
+# 与博途全局 AF 库一一对应；新增执行件只需在此追加声明，编译器、归航、OPC、SVG 与 AI 白名单自动生效
+drivers:
+  FB_AF_Actuator2Pos:
+    archetype: discrete
+    interlock_pin: "i_bInterlockOK"
+    home_action: "Home"
+    actions:
+      Home: { set: "i_bCmdHome := TRUE", wait: "o_bAtHome" }
+      Work: { set: "i_bCmdWork := TRUE", wait: "o_bAtWork" }
+
+  FB_AF_AxisMotion:
+    archetype: motion_job
+    interlock_pin: "i_bInterlockOK"
+    home_action: "Move(Home)"
+    actions:
+      Move: { params: [posName], set: "i_rTargetPos := #Pos_{posName}; i_bMoveAbs := TRUE", wait: "o_bInPos" }
+
+  FB_AF_VisionSensor:
+    archetype: process_handshake
+    interlock_pin: null
+    home_action: null
+    actions:
+      Trigger: { set: "i_bTrigger := TRUE", wait: "o_bDone", result_ok: "o_bResultOK" }
+
+  FB_AF_RobotJob:
+    archetype: motion_job
+    interlock_pin: "i_bZoneSafe"
+    home_action: "GoHome"
+    actions:
+      GoHome: { set: "i_iJobNo := 1; i_bStart := TRUE", wait: "o_bAtHomePos" }
+      RunJob: { params: [jobId], set: "i_iJobNo := {jobId}; i_bStart := TRUE", wait: "o_bJobDone" }`,
+
+      api: `// 1. 前端 <-> Python Orchestrator API (FastAPI)
+POST /api/chat/propose
+  Req:  { "stationId": "ST20", "prompt": "视觉NG时去抛料位", "eplanFileId": null }
+  Resp: { "status": "PROPOSAL | CLARIFY", "proposalId": "p_91a", "summary": "...",
+          "proposedYaml": "...", "diffMap": { "10": "modified", "90": "added" },
+          "clarifyQuestions": [], "lintWarnings": [] }
+
+POST /api/workspace/apply   // 仅允许人工点击前端确认按钮触发，AI 不可调用
+  Req:  { "proposalId": "p_91a", "commitMsg": "feat(ST20): 新增NG抛料分支", "syncToTia": true }
+  Resp: { "gitCommitHash": "7f3a19b", "dirtyBlocks": ["FB_ST20_Auto"], "tiaCompileErrors": [] }
+
+POST /api/git/rollback
+  Req:  { "commitHash": "a4f8c12", "syncToTia": true }
+  Resp: { "restoredYaml": "...", "tiaCompileErrors": [] }
+
+// 2. Python Orchestrator <-> C# Industrial Bridge (Localhost REST/gRPC)
+POST /bridge/tia/sync       // 基于块级 SHA-256 的 Openness 单块增量热替换
+  Req:  { "projectPath": "D:/TIA/Line_01/Line_01.ap17",
+          "blocks": [{ "name": "FB_ST20_Auto", "type": "FB", "scl": "...", "sha256": "e31b904d" }] }
+  Resp: { "imported": ["FB_ST20_Auto"], "skipped": ["FB_ST20_Home", "DB_ST20_Data"], "compileErrors": [] }
+
+GET  /bridge/opc/diagnose?stationId=ST20
+  Resp: { "currentStep": 20, "isTimeout": true, "blockCode": "16#0202", "passedSteps": [10],
+          "rootCause": { "ref": "ST10.Cyl_Trans.AtHome", "addr": "%I0.4", "desc": "上游ST10移载缸在原位", "isCrossStation": true } }`,
+
+      tree: `# 分支演进策略：保留 main 稳定资产，切出 feat/v3-af-core 进行局部换芯（绝不从零重写）
+# 第一动作：将 PLC_Openness_data/ 下 80MB 官方 PDF/Demo zip 移入归档或 .gitignore，仅保留运行时 DLL
+
+PLC_chat/
+├── AGENTS.md                        # [更新] 锁定 v3.0 五大架构红线与开发边界
+├── af-workspace/                    # [新增] 纯文本 Git 管理的单个 PLC 工程
+│   ├── af-driver-registry.yaml      # 驱动注册表（对应博途只读 AF 全局库）
+│   ├── cell.yaml                    # 整机配置（CPU 型号 / TIA 版本 / 工站列表）
+│   ├── stations/
+│   │   ├── ST10.yaml                # AI 唯一允许增量 Patch 的工艺文件
+│   │   └── ST20.yaml
+│   ├── custom_scl/                  # 5% 非标纯计算 Custom FC 兜底目录
+│   └── generated/                   # 编译器确定性产物（纳入 Git Diff）
+│       ├── scl/                     # L1 Main/OPC_Diag + L2 Data/IO/Mode/Interlock/Auto/Home
+│       └── opc_diag_map.json        # OPC UA 节点与阻断码字典
+├── af-compiler/                     # [新增 · Python] Pydantic校验 + Kahn拓扑归航 + Jinja2模板 + SHA256
+├── af-agent/                        # [新增 · Python] LangGraph/PydanticAI 3管线隔离 + 3次自修校验环
+├── bridge-csharp/                   # [复用改造] 包装现有 Openness V14–V17 + 新增 OPC UA Client
+│   ├── TiaIncrementalSyncService.cs # STA 守护进程 + 块级哈希增量覆盖导入
+│   └── OpcDiagClientService.cs      # OPCFoundation 客户端抓取 DB_AF_OPC_Diag
+└── frontend/                        # [复用改造] 现有聊天窗口内嵌 YamlToSvgCard + AF 抽屉 + Git 栏`
+    };
+
+    let activeSpecKey = 'yaml';
+    function selectSpecTab(key) {
+      activeSpecKey = key;
+      ['yaml', 'registry', 'api', 'tree'].forEach(k => {
+        const btn = document.getElementById(`spec-${k}`);
+        btn.className = (k === key)
+          ? 'px-3 py-1.5 rounded-lg bg-slatebg-ink text-white font-semibold shrink-0 transition'
+          : 'px-3 py-1.5 rounded-lg text-slatebg-muted hover:text-slatebg-ink shrink-0 transition';
+      });
+      document.getElementById('specCodeDisplay').textContent = SPEC_TABS[key];
+    }
+
+    function copyActiveSpecCode() {
+      copyText(SPEC_TABS[activeSpecKey], '当前契约代码已复制到剪贴板');
+    }
+
+    /*************************************************************************
+     * 3. DATA: PHASED DEVELOPMENT PLAN (INTERACTIVE CHECKLIST WITH STORAGE)
+     *************************************************************************/
+    const DEFAULT_MILESTONES = [
+      {
+        id: 'M1',
+        badge: 'MILESTONE 1 · 第 1–2 周 (最高优先级)',
+        title: 'AF 确定性编译器、注册表与 Openness 闭环',
+        dod: 'DoD：命令行编译 ST20.yaml 一键生成全套 AF 块并导入 TIA，编译 0 Error；单参数变更热同步 < 3s。',
+        tasks: [
+          { id: 'm1_1', text: '从 main 切出 feat/v3-af-core 分支，剥离大体积官方 Demo zip/PDF，仅保留运行时 Openness DLL', done: false },
+          { id: 'm1_2', text: '对照团队真实博途 AF 全局库，定稿 af-driver-registry.yaml 与 STxx.yaml Pydantic Schema', done: false },
+          { id: 'm1_3', text: '实现 af-compiler（DFS 环检查 + Kahn 自动归航 + 互锁阻断码同源生成 + Jinja2 L1/L2 模板）', done: false },
+          { id: 'm1_4', text: '改造 C# Openness 服务为 STA 增量模式（按块级 SHA-256 仅热覆盖变更块并回传编译结果）', done: false }
+        ]
+      },
+      {
+        id: 'M2',
+        badge: 'MILESTONE 2 · 第 3 周',
+        title: '受控 AI Agent、EPLAN 解析与 Git 同步',
+        dod: 'DoD：20 条典型改逻辑指令合法 YAML 输出率 100%；上传 EPLAN Excel 10 秒生成工站 devices 与 IO 映射。',
+        tasks: [
+          { id: 'm2_1', text: '搭建 af-agent 意图路由器与 3 条物理隔离管线（编辑沙箱 / 只读诊断 / 只读问答）', done: false },
+          { id: 'm2_2', text: '实现原子 YAML Patch Schema、模糊反问 (CLARIFY) 出口及 ≤3 次门禁报错自愈重试环', done: false },
+          { id: 'm2_3', text: '编写 EPLAN IO 表 (.xlsx) 确定性清洗与设备聚类流水线，冷启动生成工站 YAML', done: false },
+          { id: 'm2_4', text: '接入 af-workspace 纯文本 Git 引擎（确认后自动 commit，支持按 Hash 一键回退并同步博途）', done: false }
+        ]
+      },
+      {
+        id: 'M3',
+        badge: 'MILESTONE 3 · 第 4 周',
+        title: '对话气泡内嵌确定性 SVG 与核对交互',
+        dod: 'DoD：发一句自然语言 → 气泡内肉眼核对 SVG Diff → 点击确认写入博途与 Git，全流程 30 秒内完成。',
+        tasks: [
+          { id: 'm3_1', text: '将确定性 YamlToSvg 布局渲染器封装为前端组件 YamlToSvgCard 并嵌入现有聊天流', done: false },
+          { id: 'm3_2', text: '实现离线核对态：绿框新增/黄框修改 Diff、点击节点看 AF 块/端子绑定、气泡内单步仿真', done: false },
+          { id: 'm3_3', text: '实现气泡底部人工确认断点按钮（HITL）与右侧默认隐藏的 AF 源码预览抽屉', done: false },
+          { id: 'm3_4', text: '对接左侧纯文本 Git 历史时间线与一键回退按钮', done: false }
+        ]
+      },
+      {
+        id: 'M4',
+        badge: 'MILESTONE 4 · 第 5–6 周',
+        title: 'OPC UA 实时抓取与 SVG 跨站故障亮灯诊断',
+        dod: 'DoD：在 PLCSIM Advanced / 实机拔掉上游 ST10 传感器，2 秒内在对话吐出亮红灯 SVG 并精准报出物理端子。',
+        tasks: [
+          { id: 'm4_1', text: '在 C# 桥接服务集成 OPCFoundation OPC UA Client，支持断线重连与 DB_AF_OPC_Diag 抓取', done: false },
+          { id: 'm4_2', text: '实现确定性阻断码反查引擎（wBlockCode + opc_diag_map.json → 跨站物理端子真凶 JSON）', done: false },
+          { id: 'm4_3', text: '复用 YamlToSvgCard 的 mode="diag"：已过步绿灯、卡死步红灯脉冲与底部真凶排查卡', done: false },
+          { id: 'm4_4', text: '完成 PLCSIM Advanced / 实机全链路压测：修改逻辑 → 写入博途 → 触发故障 → 诊断恢复闭环', done: false }
+        ]
+      }
+    ];
+
+    const STORAGE_KEY = 'af_plc_v3_guide_checklist_v1';
+    let checklistState = loadChecklistState();
+
+    function loadChecklistState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return {};
+    }
+
+    function saveChecklistState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(checklistState));
+      } catch (e) {}
+    }
+
+    function renderMilestones() {
+      const container = document.getElementById('milestonesContainer');
+      container.innerHTML = '';
+      let total = 0;
+      let doneCount = 0;
+
+      DEFAULT_MILESTONES.forEach(m => {
+        const tasksHtml = m.tasks.map(t => {
+          total++;
+          const isDone = !!checklistState[t.id];
+          if (isDone) doneCount++;
+          return `
+            <div onclick="togglePlanTask('${t.id}')" class="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-slatebg-canvas cursor-pointer transition select-none">
+              <span class="mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 text-[10px] ${
+                isDone ? 'bg-ok border-ok text-white' : 'bg-white border-slatebg-border'
+              }">
+                ${isDone ? '<i class="fa-solid fa-check"></i>' : ''}
+              </span>
+              <span class="text-xs leading-relaxed ${isDone ? 'line-through text-slatebg-muted' : 'text-slatebg-ink font-medium'}">${t.text}</span>
+            </div>
+          `;
+        }).join('');
+
+        const card = document.createElement('div');
+        card.className = 'guide-card p-5 flex flex-col justify-between space-y-3';
+        card.innerHTML = `
+          <div class="space-y-3">
+            <div class="border-b border-slatebg-border pb-2.5">
+              <span class="font-mono text-[10px] font-bold text-brand uppercase">${m.badge}</span>
+              <h3 class="text-sm font-bold text-slatebg-ink mt-0.5">${m.title}</h3>
+            </div>
+            <div class="space-y-1">${tasksHtml}</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-ok-soft/60 border border-ok/20 text-[11px] text-slatebg-ink leading-relaxed">
+            <strong class="text-ok">验收标准</strong>：${m.dod.replace(/^DoD：/, '')}
+          </div>
+        `;
+        container.appendChild(card);
+      });
+
+      const pct = total ? Math.round((doneCount / total) * 100) : 0;
+      document.getElementById('topProgressBar').style.width = `${pct}%`;
+      document.getElementById('topProgressText').textContent = `${pct}%`;
+      document.getElementById('checklistSummaryText').textContent = `已完成 ${doneCount} / ${total} 项 (${pct}%)`;
+    }
+
+    function togglePlanTask(taskId) {
+      checklistState[taskId] = !checklistState[taskId];
+      saveChecklistState();
+      renderMilestones();
+    }
+
+    function resetPlanChecklist() {
+      checklistState = {};
+      saveChecklistState();
+      renderMilestones();
+      showToast('已重置开发任务进度');
+    }
+
+    /*************************************************************************
+     * 4. READY-TO-USE AGENTS.MD TEXT
+     *************************************************************************/
+    const AGENTS_MD_CONTENT = `# AGENTS.md — AF-PLC v3.0 工程开发硬约束
+
+## 1. 项目定位与核心闭环
+本项目是面向工业 PLC（西门子 TIA Portal）的 AI 原生研发与诊断工具：
+\`自然语言 / EPLAN 表 -> AI 输出原子 YAML Patch -> 对话气泡确定性渲染 SVG 核对 -> 人工确认 -> 确定性 AF 编译器 -> C# Openness 增量写入博途 + 纯文本 Git 提交 -> OPC UA 实时亮灯诊断\`。
+
+## 2. 不可违背的 6 条开发红线
+1. **禁止开发自由连线画布编辑器**：前端仅保留对话界面 + 气泡内由 YAML 确定性渲染的只读 SVG（支持离线 Diff 与在线 OPC 亮灯），禁止引入重型手动画布拖拽连线交互。
+2. **禁止 LLM 直接生成博途 SCL / Openness XML / 原始 SVG**：LLM 唯一被允许的逻辑产出是通过 Schema 校验的原子 YAML Patch（以及极少数经过试编译兜底的纯计算 Custom FC）。
+3. **严格遵循 Automation Framework (AF) 三层架构**：
+   - L1 整机层：\`OB1\`, \`FB_AF_Main\`, \`DB_AF_Main\`, \`DB_AF_OPC_Diag\`（强制开启 OPC UA 访问）。
+   - L2 工站层：\`DB_STxx_Data\`, \`FC_STxx_IO\`, \`FB_STxx_Mode\`, \`FB_STxx_Interlock\`（含 \`wBlockCode\`）, \`FB_STxx_Auto\`, \`FB_STxx_Home\`（Kahn 拓扑排序合成）。
+   - L3 驱动层：博途全局标准驱动库完全只读锁死，严禁修改驱动内部源码。
+4. **注册表驱动编译（严禁在编译器写死设备分支）**：所有执行件（气缸、伺服、机器人、拧紧枪、比例阀等）通过 \`af-driver-registry.yaml\` 映射到 4 类通用范式（\`discrete\`, \`motion_job\`, \`process_handshake\`, \`continuous\`）。
+5. **Agent 权限物理隔离 + HITL 人工断点**：
+   - 禁止多 Agent 自由群聊，必须使用显式状态机编排（编辑 / 诊断 / 问答三条管线隔离）。
+   - 禁止向 LLM 暴露 \`write_to_tia_portal\` 或 \`git_commit\` 自动调用权限；落盘与同步只能由前端人工点击确认触发。
+   - 编辑管线严禁整文件重写 YAML，必须使用原子 Patch 并通过 \`Schema -> 注册表白名单 -> 静态安全 Linter -> 试编译\` 四道门禁（失败自动内部重试 ≤ 3 次）。
+6. **Git 仅追踪纯文本资产**：禁止将 \`.ap17\` 二进制或大体积官方 Demo 压缩包纳入业务 Git，仅同步 \`af-workspace/\` 下的 YAML、生成 SCL 与 \`opc_diag_map.json\`。
+
+## 3. 执行顺序优先级
+严格按 \`M1 (af-compiler + 注册表 + Openness 增量同步) -> M2 (af-agent + EPLAN 解析 + Git) -> M3 (对话内 YamlToSvgCard) -> M4 (OPC UA 实时诊断亮灯)\` 顺序推进，上一阶段 DoD 验收通过后再进入下一阶段。`;
+
+    function copyAgentsMd() {
+      copyText(AGENTS_MD_CONTENT, '新版 AGENTS.md 已复制，可直接覆盖至仓库根目录');
+    }
+
+    /*************************************************************************
+     * 5. NAVIGATION & UTILITIES
+     *************************************************************************/
+    function activateToc(el) {
+      document.querySelectorAll('.toc-link').forEach(a => {
+        a.className = 'toc-link flex items-center justify-between px-3 py-2 rounded-xl text-slatebg-muted hover:text-slatebg-ink hover:bg-slatebg-subtle transition';
+      });
+      el.className = 'toc-link flex items-center justify-between px-3 py-2 rounded-xl bg-brand-soft text-brand font-semibold border border-brand/20';
+
+      // Auto close drawer on mobile
+      if (window.innerWidth < 1024) {
+        toggleMobileToc(false);
+      }
+    }
+
+    function toggleMobileToc(force) {
+      const sb = document.getElementById('tocSidebar');
+      const bd = document.getElementById('mobileBackdrop');
+      const open = typeof force === 'boolean' ? force : sb.classList.contains('hidden');
+      if (open) {
+        sb.classList.remove('hidden');
+        sb.classList.add('fixed', 'top-14', 'bottom-0', 'left-0', 'flex', 'shadow-2xl');
+        bd.classList.remove('hidden');
+      } else {
+        sb.classList.add('hidden');
+        sb.classList.remove('fixed', 'top-14', 'bottom-0', 'left-0', 'flex', 'shadow-2xl');
+        bd.classList.add('hidden');
+      }
+    }
+
+    function copyText(str, msg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(str).then(() => showToast(msg)).catch(() => fallbackCopy(str, msg));
+      } else {
+        fallbackCopy(str, msg);
+      }
+    }
+
+    function fallbackCopy(str, msg) {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(msg);
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      document.getElementById('toastMsg').textContent = msg;
+      t.classList.remove('opacity-0', 'translate-y-2');
+      setTimeout(() => t.classList.add('opacity-0', 'translate-y-2'), 2600);
+    }
+
+    // Bootstrap
+    window.onload = function () {
+      selectArchetype('discrete');
+      selectSpecTab('yaml');
+      renderMilestones();
+      document.getElementById('agentsMdPreview').textContent = AGENTS_MD_CONTENT;
+    };
+  </script>
+</body>
+</html>
