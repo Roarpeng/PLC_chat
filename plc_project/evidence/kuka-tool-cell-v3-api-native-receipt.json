@@ -1,0 +1,322 @@
+{
+  "scope": "AF three-layer station program, symbolic IO (no addresses bound)",
+  "cell": "KUKA_ToolCell",
+  "tia_version": "V19",
+  "cpu": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5",
+  "spec_hash": "d639edc782e64ed61be0e3116c598dc55eacc46530a16838f149ba2b411b5c5b",
+  "io_binding": "pending",
+  "runtime": "not_executed",
+  "source_sha256": "7013875327c58cfad69aea607a89206cb8cbd956025bb25eaeb62b9a1707ed5a",
+  "ob_sha256": "a68ad7e053dfc7720de40fac20ec823afff843e98d6f55e85c59066ff6c2a89b",
+  "expected_types": [
+    "UDT_RobotCmd",
+    "UDT_RobotSts",
+    "UDT_AF_Alarm"
+  ],
+  "ok": true,
+  "native": {
+    "ok": true,
+    "stages": [
+      {
+        "stage": "create",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff\\AF_b1f0d5deb7ff.ap19",
+          "projectName": "AF_b1f0d5deb7ff",
+          "api": "Projects.Create(DirectoryInfo, String)",
+          "message": "Created via Projects.Create(DirectoryInfo, String)"
+        }
+      },
+      {
+        "stage": "device",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "api": "Devices.CreateWithItem(typeIdentifier, name, deviceName)",
+          "deviceName": "AcceptancePLC",
+          "typeIdentifier": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5",
+          "orderNumber": "6ES7 511-1AK01-0AB0",
+          "version": "V2.5",
+          "message": "Device 'AcceptancePLC' (OrderNumber:6ES7 511-1AK01-0AB0/V2.5) created successfully."
+        }
+      },
+      {
+        "stage": "source",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "sclPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff.scl",
+          "sourceName": "AF_b1f0d5deb7ff.scl",
+          "overwrite": true,
+          "generatedNames": [],
+          "api": "ExternalSourceGroup.ExternalSources.CreateFromFile + GenerateBlocksFromSource",
+          "message": "Generated blocks from AF_b1f0d5deb7ff.scl (GenerateBlocksFromSource)."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\OB1.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "Main"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): Main."
+        }
+      },
+      {
+        "stage": "compile",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "apiAvailable": true,
+          "state": "Warning",
+          "errorCount": 0,
+          "warningCount": 12,
+          "inconsistentBlocks": [
+            "Compiling finished (errors: 0; warnings: 12)"
+          ],
+          "message": "Compile State=Warning errors=0 warnings=12"
+        }
+      },
+      {
+        "stage": "save",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff\\AF_b1f0d5deb7ff.ap19",
+          "projectName": "AF_b1f0d5deb7ff",
+          "message": "Project saved."
+        }
+      },
+      {
+        "stage": "archive",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff\\AF_b1f0d5deb7ff.ap19",
+          "archivePath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\archive\\AF_b1f0d5deb7ff.zap19",
+          "message": "Project archived to C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\archive\\AF_b1f0d5deb7ff.zap19"
+        }
+      },
+      {
+        "stage": "close",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "api": "Project.Close()",
+          "message": "Project closed."
+        }
+      },
+      {
+        "stage": "reopen",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff\\AF_b1f0d5deb7ff.ap19",
+          "projectName": "AF_b1f0d5deb7ff",
+          "plcName": "AcceptancePLC",
+          "deviceName": "AcceptancePLC",
+          "message": "Project opened via TIA Openness."
+        }
+      },
+      {
+        "stage": "blocks",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "plcName": "AcceptancePLC",
+          "count": 17,
+          "blocks": [
+            {
+              "name": "Main",
+              "type": "OB",
+              "path": "Main",
+              "programmingLanguage": "LAD",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Actuator2Pos",
+              "type": "FB",
+              "path": "FB_AF_Actuator2Pos",
+              "programmingLanguage": "SCL",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Alarm",
+              "type": "FB",
+              "path": "FB_AF_Alarm",
+              "programmingLanguage": "SCL",
+              "number": 2,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_BatteryMon",
+              "type": "FB",
+              "path": "FB_AF_BatteryMon",
+              "programmingLanguage": "SCL",
+              "number": 3,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Dock",
+              "type": "FB",
+              "path": "FB_AF_Dock",
+              "programmingLanguage": "SCL",
+              "number": 7,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Main",
+              "type": "FB",
+              "path": "FB_AF_Main",
+              "programmingLanguage": "SCL",
+              "number": 9,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_ReqId",
+              "type": "FB",
+              "path": "FB_AF_ReqId",
+              "programmingLanguage": "SCL",
+              "number": 4,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_RobotJob",
+              "type": "FB",
+              "path": "FB_AF_RobotJob",
+              "programmingLanguage": "SCL",
+              "number": 5,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_ToolId",
+              "type": "FB",
+              "path": "FB_AF_ToolId",
+              "programmingLanguage": "SCL",
+              "number": 6,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_ST60_Auto",
+              "type": "FB",
+              "path": "FB_ST60_Auto",
+              "programmingLanguage": "SCL",
+              "number": 8,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FC_ST60_IO",
+              "type": "FC",
+              "path": "FC_ST60_IO",
+              "programmingLanguage": "SCL",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_AF_OPC_Diag",
+              "type": "DB",
+              "path": "DB_AF_OPC_Diag",
+              "programmingLanguage": "DB",
+              "number": 6,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_Host",
+              "type": "DB",
+              "path": "DB_Host",
+              "programmingLanguage": "DB",
+              "number": 4,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_Robot",
+              "type": "DB",
+              "path": "DB_Robot",
+              "programmingLanguage": "DB",
+              "number": 5,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_ST60_Data",
+              "type": "DB",
+              "path": "DB_ST60_Data",
+              "programmingLanguage": "DB",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_ST60_IO",
+              "type": "DB",
+              "path": "DB_ST60_IO",
+              "programmingLanguage": "DB",
+              "number": 2,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Main_DB",
+              "type": "DB",
+              "path": "FB_AF_Main_DB",
+              "programmingLanguage": "DB",
+              "number": 3,
+              "knowHowProtected": false
+            }
+          ],
+          "byType": {
+            "FB": 9,
+            "DB": 6,
+            "FC": 1,
+            "OB": 1
+          }
+        }
+      }
+    ],
+    "project": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff\\AF_b1f0d5deb7ff.ap19",
+    "_exit_code": 0
+  },
+  "compile": {
+    "state": "Warning",
+    "errorCount": 0,
+    "warningCount": 12
+  },
+  "expected_program_blocks": [
+    "DB_AF_OPC_Diag",
+    "DB_Host",
+    "DB_Robot",
+    "DB_ST60_Data",
+    "DB_ST60_IO",
+    "FB_AF_Actuator2Pos",
+    "FB_AF_Alarm",
+    "FB_AF_BatteryMon",
+    "FB_AF_Dock",
+    "FB_AF_Main",
+    "FB_AF_Main_DB",
+    "FB_AF_ReqId",
+    "FB_AF_RobotJob",
+    "FB_AF_ToolId",
+    "FB_ST60_Auto",
+    "FC_ST60_IO",
+    "Main"
+  ],
+  "missing_blocks": [],
+  "project": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\AF_b1f0d5deb7ff\\AF_b1f0d5deb7ff.ap19",
+  "archive": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\plc-af-native\\b1f0d5deb7ff4ff98de3f7ad4cbd6127\\archive\\AF_b1f0d5deb7ff.zap19",
+  "archive_sha256": "ea539c9fb2b81d2bdcd756ac7384521280a71bada3cbec56907c4ee6befe9c54",
+  "compile_after_reopen": {
+    "state": "Success",
+    "errorCount": 0,
+    "warningCount": 0
+  },
+  "tia_instances_stopped": [
+    6804,
+    13228
+  ]
+}

@@ -12,6 +12,7 @@ graphflow-out/
 # 工具运行状态与本地产物(2026-11-03 增补:push 后仍显示新文件的根因——未跟踪,非未推送)
 .graphflow/
 .devctl/
+.studio/
 .researchos/
 .workbuddy/
 .ruff_cache/

@@ -15,6 +15,7 @@ from typing import Any
 
 from . import emit, graph
 from .spec import SpecError, Workspace
+from .source_map import build_source_map
 
 
 def _sha256(text: str) -> str:
@@ -53,20 +54,58 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
     names = ws.cell.stations
     files["generated/signals.csv"] = _csv(
         ["信号", "方向", "类型", "工位", "执行元件", "说明", "地址"],
-        [[name, sg.dir, sg.type, names.get(sg.station, sg.station), sg.component, sg.label, ""]
+        [[name, sg.dir, sg.type, names.get(sg.station, sg.station), sg.component, sg.label, sg.address]
          for name, sg in ws.cell.signals.items()],
     )
+    nodes = ws.classify_nodes()
+    links_meta: dict[str, Any] = {}
+    for lid, link in ws.cell.links.items():
+        src_sid, src_port = link.source.split(".")
+        tgt_sid, tgt_port = link.target.split(".")
+        src_spec = ws.stations[src_sid].ports[src_port]
+        tgt_spec = ws.stations[tgt_sid].ports[tgt_port]
+        links_meta[lid] = {
+            "id": link.id or lid,
+            "source": link.source,
+            "target": link.target,
+            "source_id": src_spec.id or link.source,
+            "target_id": tgt_spec.id or link.target,
+            "source_station": src_sid,
+            "source_port": src_port,
+            "target_station": tgt_sid,
+            "target_port": tgt_port,
+            "relation": link.relation,
+            "role": link.role,
+            "type": src_spec.type,
+        }
     files["generated/cells.json"] = json.dumps({
         "stations": {str(k): v for k, v in sorted(ws.cell.stations.items())},
+        "executable_stations": nodes["executable_stations"],
+        "interfaces": nodes["interfaces"],
+        "ports": {sid: info["ports"] for sid, info in nodes["executable_stations"].items()},
+        "links": links_meta,
+        "handshakes": {hid: hs.model_dump() for hid, hs in ws.cell.handshakes.items()},
+        "host": ws.cell.host.model_dump(),
+        "region": {
+            "cell": ws.cell.regions,
+            "stations": {sid: st.region for sid, st in sorted(ws.stations.items())},
+        },
         "components": {k: {"station": v.station, "number": v.number} for k, v in ws.cell.components.items()},
         "problems": ws.cell.problems,
         "params": {k: {"type": p.type, "default": p.default, "label": p.label} for k, p in ws.cell.params.items()},
     }, ensure_ascii=False, indent=2) + "\n"
+    files["generated/source-map.json"] = json.dumps(
+        build_source_map(ws, files), ensure_ascii=False, indent=2,
+    ) + "\n"
 
+    combined_scl = "\n".join(text.rstrip("\n") + "\n" for name, text in sorted(files.items()) if "/scl/" in name)
+    io_binding = "pending" if any(not sg.address.strip() for sg in ws.cell.signals.values()) else "bound"
     manifest = {
         "schema": "af-manifest/1",
         "cell": ws.cell.name,
         "spec_hash": ws.spec_hash(),
+        "source_sha256": _sha256(combined_scl),
+        "io_binding": io_binding,
         "blocks": result.blocks,
         "files": {name: _sha256(text) for name, text in sorted(files.items())},
     }

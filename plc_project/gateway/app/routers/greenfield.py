@@ -249,10 +249,89 @@ def update_hardware(body: HardwarePatchIn = Body(...)) -> ApiResponse[dict[str, 
 def chat_message(body: ChatIn = Body(...)) -> ApiResponse[dict[str, Any]]:
     """chat ↔ 画布 双向联动的对话入口（问答 / LLM 增量修改 / 首版生成）。"""
     try:
-        result = greenfield_chat.chat_turn(_session(body.session_id), body.message)
+        session = _session(body.session_id)
+        with session.mutation_lock:
+            result = greenfield_chat.chat_turn(session, body.message)
         return _ok(result)
     except GreenfieldError as exc:
         return _fail(exc)
+
+
+class ToolCellPatchIn(SessionIn):
+    expected_hash: str
+    changes: dict[str, Any]
+    reason: str
+
+
+class ToolCellReplayIn(SessionIn):
+    expected_hash: str
+    events: list[dict[str, Any]] = Field(max_length=1000)
+    valid_points: list[str] = Field(default_factory=list, max_length=1000)
+
+
+@router.post("/tool-cell/decisions")
+def update_tool_cell(body: ToolCellPatchIn):
+    from gateway.app.services.plc import tool_cell_service
+    try:
+        session = _session(body.session_id)
+        with session.mutation_lock:
+            if not session.ir or not session.ir.tool_cell:
+                raise GreenfieldError("请先建立工具单元草案", code="GF_TOOL_CELL_MISSING")
+            if not body.reason.strip():
+                raise GreenfieldError("请说明决定依据", code="GF_TOOL_CELL_INVALID")
+            tool_cell_service.update(session, body.reason, body.changes, body.expected_hash)
+            return _ok(svc.state_payload(session))
+    except GreenfieldError as exc:
+        return _fail(exc)
+
+
+@router.post("/tool-cell/replay")
+def replay_tool_cell(body: ToolCellReplayIn):
+    from plc_engine.af.tool_cell import ToolCell, replay
+    from dataclasses import asdict
+    try:
+        session = _session(body.session_id)
+        with session.mutation_lock:
+            if not session.ir or not session.ir.tool_cell:
+                raise ValueError("请先建立工具单元草案")
+            cell = ToolCell.from_dict(session.ir.tool_cell)
+            if cell.digest() != body.expected_hash:
+                raise ValueError("草案已改变，请重新回放")
+            result = replay(cell, body.events, body.valid_points)
+            return _ok({"spec_hash": cell.digest(), "run": asdict(result), "mode": "symbolic"})
+    except ValueError as exc:
+        return _fail(GreenfieldError(str(exc), code="GF_TOOL_CELL_INVALID"))
+
+
+@router.get("/tool-cell/review")
+def review_tool_cell(session_id: str):
+    from plc_engine.af.tool_cell import ToolCell, scenario
+    from plc_engine.af.tool_cell_emit import emit
+    from difflib import unified_diff
+    try:
+        session = _session(session_id)
+        with session.mutation_lock:
+            if not session.ir or not session.ir.tool_cell:
+                raise ValueError("请先建立工具单元草案")
+            cell = ToolCell.from_dict(session.ir.tool_cell)
+            output = emit(cell)
+            previous = next((m["payload"]["cell"] for m in reversed(session.messages)
+                             if m.get("kind") == "tool_cell"
+                             and m.get("payload", {}).get("hash") != cell.digest()
+                             and m.get("payload", {}).get("cell")), None)
+            base = {}
+            if previous:
+                previous_cell = ToolCell.from_dict(previous)
+                if not previous_cell.execution_questions():
+                    base = emit(previous_cell)["artifacts"]
+            output["diffs"] = {
+                name: "\n".join(unified_diff(base.get(name, "").splitlines(), content.splitlines(),
+                                             fromfile=f"before/{name}", tofile=f"after/{name}"))
+                for name, content in output["artifacts"].items() if base.get(name) != content
+            }
+            return _ok({**output, "scenario": scenario(cell)})
+    except ValueError as exc:
+        return _fail(GreenfieldError(str(exc), code="GF_TOOL_CELL_INVALID"))
 
 
 @router.post("/generate")

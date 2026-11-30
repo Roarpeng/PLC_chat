@@ -45,7 +45,7 @@ plc_project/
 | **真机回写闭环** | 确认门禁→写前备份 fail-closed→外部源导入→严格编译→错误归因→一键自愈;TIA V19 真机验证全绿 |
 | **跨浏览器会话** | 服务端账本+本地缓存;删除墓碑防复活 |
 | **Chat UX** | 时间标签、复制、Markdown、流式打字机 |
-| **工站确定性编译器** | 把单元的 YAML(驱动注册表、工位与信号、工站步序)编译成 AF 三层 SCL、报警对照表和块哈希清单,同一份 YAML 输出逐字节相同;一条命令新建博途 V19 工程并原生编译。首个落地对象是 KUKA 多工具作业单元,原生编译 0 错误,尚未在 PLC 上运行。见 docs/29 |
+| **项目蓝图工作台** | 默认首页收敛为「新建项目」「导入项目」与「最近项目」；支持多对话同版本协作与 409 冲突重算、两层可编辑蓝图（总图站间协作 + 站内扫描步序）、复杂工艺区/业务关系收线、自然语言调用路径消歧、多站回放对比与版本化 V19 归档交付。见 `docs/30` 与仓库根目录 `docs/af_plc_blueprint_requirements.html` |
 
 ## 快速启动
 
@@ -55,19 +55,31 @@ python tools/devctl.py up gateway   # 网关 :8000
 python tools/devctl.py up web       # 前端 :5173
 ```
 
-> 启动屏两入口:导入工程 / 新建工程。新建工程从工艺需求开始(对话输入→需求卡确认→创建)。
+> 默认入口为项目蓝图工作台（`http://127.0.0.1:5173/`）；如需切换旧版数字孪生工作台，可访问 `?workspace=legacy` 或点击页头返回入口。
 
 ## 测试
 
 ```bash
-python -m pytest tests/unit -q      # 后端 1250+ 项
-cd frontend && npm run test         # 前端 278 项
+cd plc_project
+uv run pytest tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/unit/test_greenfield_legacy_guard.py tests/unit/test_project_store.py -q  # 100 passed
+cd frontend && npm run build && npx vitest run && npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx  # tsc/vite + 285 + 9 passed
 ```
 
 ## 工站编译器
 
+启动项目后默认进入「项目蓝图工作台」（或访问 `http://127.0.0.1:5173/?workspace=station`）。页面按项目隔离管理规格、多对话、视图布局、回放与 V19 构建归档；导入 KUKA 工具单元时，`ST60` 作为可执行工站可双击进入步序，工具休息工位与换电位等作为外部接口展示待绑定信号与所属工站跳转。
+
+「场景回放」用相同的扫描输入比较已保存版本与草稿，自动定位首次差异，并可查看机器人命令。内置 KUKA 正常任务和换电续作场景，其他工站可编辑 JSON 扫描输入。「工程详情」提供 YAML、SCL、信号和报警表，源码仍可直接编辑与导入。
+
+版本快照与构建回执保存在 `af-workspace/.studio/`，页面刷新后会恢复当前工程入口、步骤和本机草稿。历史版本先载入为草稿，审查保存后应用。原生构建只接受已保存的版本，新建 V19 工程后提供归档下载与 SHA-256 校验。交付记录同时核对规格哈希和生成源码哈希。现场 IO 绑定和 PLC/PLCSIM 运行验收待后续完成。
+
+预检输出 `generated/source-map.json`，可按 SCL 行号定位到 YAML 步骤。`plc_engine.af.station.replay.StationReplay` 使用同一份解析后的工站规格做离线步序回放；这只验证工艺决策和命令顺序，现场驱动及 PLC 扫描结果待后续验收。
+
+V19 已重开验证的未绑定工程归档：`evidence/KUKA_ToolCell_AF_v3_unbound_20261127.zap19`；相应原生回执：`evidence/kuka-tool-cell-v3-api-native-receipt.json`。该归档可在 V19 中打开并继续绑定现场 IO，不能直接下载到设备运行。
+
 ```bash
 python -m plc_engine.af.station ../af-workspace                                   # 编译,输出到 af-workspace/generated
+python -m plc_engine.af.station.replay ../af-workspace ST60 <场景.json>             # 按扫描序列离线回放,输出步骤与命令轨迹
 python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> --name <工程名>   # 新建博途 V19 工程并原生编译
 ```
 
@@ -90,3 +102,4 @@ python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> 
 | 27 | 安全修复记录 |
 | 28 | LongTaskCenter 统一长任务中心 |
 | 29 | 工站确定性编译器(单元 YAML 生成 AF 三层 SCL,博途 V19 原生编译) |
+| 30 | 项目蓝图工作台(项目隔离/多对话冲突重算/两层蓝图/复杂收线/NL 消歧/多站回放与版本交付) |

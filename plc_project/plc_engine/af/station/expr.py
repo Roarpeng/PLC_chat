@@ -147,6 +147,20 @@ def parse(text: str) -> tuple:
     return _Parser(text).parse()
 
 
+def iter_refs(node: tuple):
+    """Yield every ``(name, index_node, member)`` reference tuple in AST order."""
+    kind = node[0]
+    if kind == "ref":
+        if node[2] is not None:
+            yield from iter_refs(node[2])
+        yield (node[1], node[2], node[3])
+    elif kind == "un":
+        yield from iter_refs(node[2])
+    elif kind == "bin":
+        yield from iter_refs(node[2])
+        yield from iter_refs(node[3])
+
+
 def to_scl(node: tuple, resolver: Resolver, write: bool = False) -> str:
     """Compile an AST to an SCL operand; ``write=True`` allows output references left of ``:=``."""
     kind = node[0]

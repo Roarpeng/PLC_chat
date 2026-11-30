@@ -14,6 +14,8 @@ dependencies = [
   "rich>=13.9.0",
   "typer>=0.12.0",
   "defusedxml>=0.7.1",
+  "PyYAML>=6.0.2",
+  "openpyxl>=3.1.5",
 ]
 
 [project.optional-dependencies]
@@ -46,6 +48,7 @@ build-backend = "hatchling.build"
 packages = [
   "agents",
   "tools",
+  "plc_engine",
   "gateway",
   "industrial",
   "knowledge",

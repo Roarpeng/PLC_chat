@@ -228,7 +228,8 @@ public static class OpennessMutate
             }
             catch (Exception ex)
             {
-                return (null, OpennessExport.ClassifySkipReason(Unwrap(ex).Message), ApiCreate);
+                var message = Unwrap(ex).Message;
+                return (null, OpennessExport.ClassifySkipReason(message), $"{ApiCreate}: {message}");
             }
         }
 

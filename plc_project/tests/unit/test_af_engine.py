@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from plc_engine.af import (
     AfCm,
     AfEm,
@@ -211,6 +213,9 @@ def test_af_linter_clean_and_violations():
 
 
 def test_get_startup_zip():
-    zip_path = get_startup_zip()
+    try:
+        zip_path = get_startup_zip()
+    except FileNotFoundError:
+        pytest.skip("official AF V1.2 startup archive is not installed")
     assert zip_path.is_file()
     assert zip_path.name.endswith(".zip")

@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from gateway.app.config import get_settings
-from gateway.app.routers import greenfield, plc
+from gateway.app.routers import greenfield, plc, station_workspace
 from researchos_shared import configure_logging
 
 
@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
 
     app.include_router(plc.router)
     app.include_router(greenfield.router)
+    app.include_router(station_workspace.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

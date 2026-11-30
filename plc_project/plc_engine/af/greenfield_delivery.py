@@ -78,6 +78,11 @@ class AfGreenfieldDelivery(DeliveryPort):
             contract.assert_immutable()
 
         ir = GreenfieldIR.from_dict(spec.ir_snapshot)
+        if ir.tool_cell is not None:
+            raise GateLockedError(
+                "当前工具单元仅支持符号调度预览，现场接口和原生调度尚未验证",
+                code="GF_TOOL_CELL_UNBOUND",
+            )
         if ir.ir_sha256() != spec.ir_sha256:
             raise GateLockedError(
                 "冻结规格 IR 哈希不匹配，拒绝生成",

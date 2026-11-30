@@ -368,6 +368,10 @@ def validate_ir(ir: GreenfieldIR) -> ValidationReport:
             )
 
     open_questions: list[str] = list(ir.spec_meta.open_questions)
+    if ir.tool_cell is not None:
+        from plc_engine.af.tool_cell import ToolCell, FIELD_QUESTIONS
+        open_questions.extend(ToolCell.from_dict(ir.tool_cell).execution_questions())
+        open_questions.extend(FIELD_QUESTIONS)
     for interlock in ir.interlocks:
         if interlock.source == "inferred":
             open_questions.append(

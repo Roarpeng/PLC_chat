@@ -208,7 +208,8 @@ public sealed class ProjectService
                     Api = created.Api,
                     Error = new ToolError
                     {
-                        Code = "dependency_unavailable",
+                        Code = created.SkipReason is "no_import" or "dependency_unavailable"
+                            ? "dependency_unavailable" : "openness_error",
                         Message = created.Api,
                     },
                 };

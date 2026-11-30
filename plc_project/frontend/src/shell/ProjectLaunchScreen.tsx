@@ -77,6 +77,7 @@ export const ProjectLaunchScreen: React.FC<ProjectLaunchScreenProps> = ({
   onSelectSession,
   onEnterGreenfield,
 }) => {
+  void onEnterGreenfield;
   // 防御性排序:即使上游未按 updatedAt 降序,这里也取最新的前 3 个
   const recent = [...sessions]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -105,7 +106,7 @@ export const ProjectLaunchScreen: React.FC<ProjectLaunchScreenProps> = ({
           开始你的 PLC 工程
         </div>
         <div style={{ marginTop: 6, fontSize: 13.5, color: "var(--ink-2)" }}>
-          导入既有博图工程,或从工艺需求开始新建 —— 需求先行,确认不产生任何修改
+          新建项目先取得独立身份，或导入已有博图工程进入同一项目蓝图工作区
         </div>
       </div>
 
@@ -142,18 +143,10 @@ export const ProjectLaunchScreen: React.FC<ProjectLaunchScreenProps> = ({
           gap: 14,
           flexWrap: "wrap",
           justifyContent: "center",
-          width: "min(860px, 100%)",
+          width: "min(720px, 100%)",
         }}
       >
-        {/* 入口 2:导入工程(与顶栏「导入项目」同款逻辑) */}
-        <button type="button" className="launch-entry" style={ENTRY_STYLE} onClick={onImport}>
-          <span style={{ fontSize: 15, color: "var(--ink)", fontWeight: 500 }}>导入工程</span>
-          <span style={{ fontSize: 13, color: "var(--ink-2)" }}>
-            导入博图 Openness 导出的 XML / 服务器路径 / .zap19 归档,全部对象标记为已同步
-          </span>
-        </button>
-
-        {/* 入口 3:新建工程(弹出三区域画布：上区硬件拓扑 · 下区工艺 Mermaid 逻辑 · 右区绑定变量) */}
+        {/* 入口 2:新建项目 */}
         <button
           type="button"
           className="launch-entry"
@@ -161,29 +154,20 @@ export const ProjectLaunchScreen: React.FC<ProjectLaunchScreenProps> = ({
           onClick={onNewProject}
         >
           <span style={{ fontSize: 15, color: "var(--accent, #1f2de6)", fontWeight: 600 }}>
-            新建工程
+            新建项目
           </span>
           <span style={{ fontSize: 13, color: "var(--ink-2)" }}>
-            进入三区域工程画布：上区硬件物理拓扑 · 下区对话生成 Mermaid 逻辑 · 右区外部锁定与内部绑定变量，确认后生成标准 AF 博途工程
+            创建独立项目身份，从空白草稿或自然语言工艺描述开始编排工站与协作关系
           </span>
         </button>
 
-        {/* 入口 4:从零生成标准工程(独立通道,确认图中架构与功能前不生成任何工程) */}
-        {onEnterGreenfield && (
-          <button
-            type="button"
-            className="launch-entry"
-            style={ENTRY_STYLE}
-            onClick={onEnterGreenfield}
-          >
-            <span style={{ fontSize: 15, color: "var(--ink)", fontWeight: 500 }}>
-              从零生成标准工程
-            </span>
-            <span style={{ fontSize: 13, color: "var(--ink-2)" }}>
-              用自然语言描述工艺,生成结构图后手动连线;确认图中架构与功能之前不产生任何修改
-            </span>
-          </button>
-        )}
+        {/* 入口 3:导入项目 */}
+        <button type="button" className="launch-entry" style={ENTRY_STYLE} onClick={onImport}>
+          <span style={{ fontSize: 15, color: "var(--ink)", fontWeight: 500 }}>导入项目</span>
+          <span style={{ fontSize: 13, color: "var(--ink-2)" }}>
+            导入博图 Openness XML / 服务器路径 / .zap19 归档，识别对象并进入同一工作区
+          </span>
+        </button>
       </div>
     </div>
   );

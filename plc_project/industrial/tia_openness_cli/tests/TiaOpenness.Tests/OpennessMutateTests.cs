@@ -54,6 +54,22 @@ public class OpennessMutateTests
     }
 
     [Fact]
+    public void TryCreate_Reports_Actual_Openness_Failure()
+    {
+        var (project, reason, api) = OpennessMutate.TryCreate(
+            new FakeCreateFailure(), Path.GetTempPath(), "Line");
+        Assert.Null(project);
+        Assert.Equal("openness_error", reason);
+        Assert.Contains("access timed out", api);
+    }
+
+    private sealed class FakeCreateFailure
+    {
+        public object Create(DirectoryInfo directory, string name) =>
+            throw new InvalidOperationException("access timed out");
+    }
+
+    [Fact]
     public void TryClose_NoImport_When_Close_Missing()
     {
         var (closed, reason, api) = OpennessMutate.TryClose(new FakeNoImport());

@@ -65,6 +65,7 @@ public static class Program
                 "  generate-source-from-block --project <ap19> --block <name> [--out file.scl] [--plc name]\n" +
                 "  retrieve --archive <file.zap*> --out-dir <dir> [--plc name]\n" +
                 "  create-project --dir <dir> --name <projectName>\n" +
+                "  build-offline-project --dir <dir> --name <name> --type-id <cpu> --scl <source> --ob <xml> --archive-dir <dir>\n" +
                 "  close-project --project <ap19>\n" +
                 "  compile-plc --project <ap19> [--plc name]\n" +
                 "  compile-hmi --project <ap19> [--hmi name]\n" +
@@ -93,6 +94,12 @@ public static class Program
 
         try
         {
+            if (command == "build-offline-project")
+            {
+                var built = OfflineProjectBuild.Run(projects, blocks, opts);
+                Console.WriteLine(JsonSerializer.Serialize(built, JsonDefaults.Options));
+                return (bool)built["ok"] ? 0 : 6;
+            }
             if (command == "status")
             {
                 var status = connection.GetStatus();

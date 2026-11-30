@@ -278,6 +278,9 @@ public sealed class CompilePlcResult
     [JsonPropertyName("warningCount")]
     public int? WarningCount { get; set; }
 
+    [JsonPropertyName("messages")]
+    public List<CompileMessageItem>? Messages { get; set; }
+
     [JsonPropertyName("inconsistentBlocks")]
     public List<string>? InconsistentBlocks { get; set; }
 
@@ -286,6 +289,21 @@ public sealed class CompilePlcResult
 
     [JsonPropertyName("error")]
     public ToolError? Error { get; set; }
+}
+
+public sealed class CompileMessageItem
+{
+    [JsonPropertyName("state")]
+    public string State { get; set; } = "";
+
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = "";
+
+    [JsonPropertyName("line")]
+    public string Line { get; set; } = "";
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = "";
 }
 
 public sealed class SaveProjectResult

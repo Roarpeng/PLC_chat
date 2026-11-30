@@ -1,5 +1,5 @@
 /** 顶栏（阶段节点 + 梯级进度带）+ 底栏确认硬门禁（三级门禁色：读灰 / 写青 / 破坏赭红）。 */
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   assertNoSideEffects,
   canConfirm,
@@ -25,12 +25,12 @@ export interface GreenfieldGateBarProps {
 }
 
 /** 阶段 → 梯级点亮数（0..8）：蓝图纸上一格一格亮上去。 */
-const STAGE_RUNGS: Record<GFStage, number> = {
-  DRAFT: 1,
-  LINKABLE: 3,
-  VALIDATING: 5,
-  FROZEN: 8,
-  LOCKED: 8,
+const STAGE_LABELS: Record<GFStage, string> = {
+  DRAFT: "草稿",
+  LINKABLE: "工艺草案",
+  VALIDATING: "待审查",
+  FROZEN: "已确认",
+  LOCKED: "已锁定",
 };
 
 export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
@@ -48,11 +48,12 @@ export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
 }) => {
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
   const [summaryError, setSummaryError] = useState("");
+  const importFile = useRef<HTMLInputElement>(null);
   const frozen = state.stage === "FROZEN";
   const latest = state.specs[state.specs.length - 1];
   const ready = canConfirm(state);
   const delivery = state.delivery_summary;
-  const lit = STAGE_RUNGS[state.stage] ?? 1;
+  const pendingBindings = !!state.ir?.tool_cell;
 
   const openSummary = async () => {
     setSummaryError("");
@@ -78,50 +79,34 @@ export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
   };
 
   return (
-    <>
+    <div className="gf-projectbar">
       <header className="gf-topbar" data-ui="greenfield-gate-top">
         <button type="button" className="gf-btn gf-btn--ghost" onClick={onBack}>
-          返回工作台
+          ← 工作台
         </button>
-        <div className="gf-topbar__title">新建工程 · 对话 / 资料 → 逻辑图 → 博途</div>
-
-        {/* 梯级进度带：阶段一格一格点亮 */}
-        <div className="gf-rungs" aria-label={`阶段进度 ${state.stage_label}`} title={`阶段 ${state.stage_label}`}>
-          {Array.from({ length: 8 }, (_, i) => (
-            <i key={i} className={i < lit ? "is-done" : undefined} />
-          ))}
-        </div>
+        <div className="gf-topbar__title">工程工作台</div>
 
         {/* 阶段节点（母题：带桩步块） */}
         <span className={frozen ? "gf-stage-node gf-stage-node--frozen" : "gf-stage-node"}>
-          {state.stage_label}
+          {STAGE_LABELS[state.stage]}
         </span>
-        <span className="gf-muted">{latest ? `v${latest.spec_version} · ${shortHash(latest.spec_hash)}` : "草稿 · 未冻结"}</span>
+        {latest && <span className="gf-muted">{`v${latest.spec_version} · ${shortHash(latest.spec_hash)}`}</span>}
 
-        {onLoadReference && (
-          <button
-            type="button"
-            className="gf-btn gf-btn--accent-outline"
-            onClick={onLoadReference}
-            title="一键加载内置 PLC_IO.pdf (113点) + KUKA_DATA.pdf (DB720) + PC_DATA.pdf (DB1900) 及参考工艺步序"
-          >
-            载入参考实例
-          </button>
-        )}
       </header>
 
       <footer className="gf-gatebar" data-ui="greenfield-gate-bottom">
+        <details className="gf-project-files">
+          <summary>工程文件 <span aria-hidden="true">⌄</span></summary>
         <div className="gf-gatebar__actions">
+          {onLoadReference && <button className="gf-btn gf-btn--ghost" onClick={onLoadReference}>载入参考实例</button>}
           <button type="button" className="gf-btn gf-btn--ghost" onClick={onExportMermaid}>
             导出结构图
           </button>
           <button type="button" className="gf-btn gf-btn--ghost" onClick={onExportDraft}>
             导出草稿
           </button>
-          <label className="gf-btn gf-btn--ghost">
-            导入草稿
-            <input type="file" accept="application/json,.json" hidden onChange={importFromFile} />
-          </label>
+          <button type="button" className="gf-btn gf-btn--ghost" onClick={() => importFile.current?.click()}>导入草稿</button>
+          <input ref={importFile} type="file" accept="application/json,.json" aria-label="导入草稿文件" hidden onChange={importFromFile} />
           {frozen && (
             <button type="button" className="gf-btn" onClick={onBeginEdit}>
               继续调整 (v+1)
@@ -140,18 +125,19 @@ export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
             </div>
           )}
         </div>
+        </details>
 
         <div className="gf-gatebar__gate">
           {/* 破坏级（赭红）：改工程状态的两个门 */}
-          <button
+          {frozen && <button
             type="button"
-            className={frozen ? "gf-btn gf-btn--danger" : "gf-btn"}
-            disabled={!frozen || !onGenerateProject}
-            title={frozen ? "按 AF V1.2 架构生成标准博途 SCL 工程包" : gateReason(state)}
+            className="gf-btn"
+            disabled={!onGenerateProject}
+            title="按 AF V1.2 架构生成标准博途 SCL 工程包"
             onClick={() => onGenerateProject?.()}
           >
             {delivery ? "重新生成标准工程" : "生成标准 AF 博途工程"}
-          </button>
+          </button>}
           {frozen && onDeliverTia && (
             <button
               type="button"
@@ -164,12 +150,12 @@ export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
           )}
           <button
             type="button"
-            className={frozen ? "gf-btn" : "gf-btn gf-btn--danger"}
-            disabled={frozen || !ready}
-            title={gateReason(state)}
+            className="gf-btn gf-btn--primary"
+            disabled={frozen || !ready || pendingBindings}
+            title={pendingBindings ? "请先完成现场接口绑定；当前可审查与回放工艺草案" : gateReason(state)}
             onClick={() => void openSummary()}
           >
-            确认图中架构与功能
+            {pendingBindings ? "待现场绑定" : "确认工艺"}
           </button>
           {frozen && delivery && (
             <a
@@ -185,13 +171,22 @@ export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
         {summaryError && <div className="gf-bad">{summaryError}</div>}
 
         {summary && (
-          <div className="gf-modal" role="dialog" aria-label="确认图中架构与功能">
+          <div className="gf-modal" role="dialog" aria-modal="true" aria-label="确认图中架构与功能"
+            onKeyDown={event => { if (event.key === "Escape") setSummary(null); }}>
             <div className="gf-modal__card">
               <div className="gf-modal__title">请确认图中架构与功能</div>
               <div className="gf-muted">
                 下面是工程视角摘要。确认后仅冻结规格，不会生成工程、不会写回博途。
               </div>
-              <pre className="gf-modal__json">{JSON.stringify(summary, null, 2)}</pre>
+              <dl className="gf-summary-counts">
+                {[["units", "工位"], ["ems", "工序"], ["cms", "设备"],
+                  ["control_nodes", "控制节点"], ["steps", "步序"], ["edges", "关联"]].map(([key, label]) =>
+                  <div key={key}><dt>{label}</dt><dd>{String(summary[key] ?? 0)}</dd></div>)}
+              </dl>
+              <p className="gf-summary-profile">{String(summary.af_profile || "AF 标准工程")}</p>
+              <details className="gf-summary-details"><summary>查看完整工程字段</summary>
+                <pre className="gf-modal__json">{JSON.stringify(summary, null, 2)}</pre>
+              </details>
               <div className="gf-modal__actions">
                 <button type="button" className="gf-btn gf-btn--ghost" onClick={() => setSummary(null)}>
                   返回修改
@@ -211,6 +206,6 @@ export const GreenfieldGateBar: React.FC<GreenfieldGateBarProps> = ({
           </div>
         )}
       </footer>
-    </>
+    </div>
   );
 };

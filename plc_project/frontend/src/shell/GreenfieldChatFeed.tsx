@@ -21,6 +21,7 @@ export interface GreenfieldChatFeedProps {
   onSendFiles: (files: File[]) => void;
   onSendPastedScl: (text: string) => void;
   onConfirmReceipt: () => void;
+  onReview?: (messageId: string) => void;
 }
 
 /** 事件类别 → 图例桩色（母题小方点） */
@@ -67,6 +68,14 @@ const MessageBody: React.FC<{ message: GFChatMessage }> = ({ message }) => {
   return <span className="gf-chat-bubble__text">{message.text}</span>;
 };
 
+function reviewIntro(message: GFChatMessage): string {
+  const summaryStart = message.text.indexOf("\n\n已建立 KUKA");
+  if (summaryStart > 0) return message.text.slice(0, summaryStart);
+  return Object.keys((message.payload.changes ?? {}) as object).length
+    ? "已将本轮决定写入草案，可以核对变化后的工艺与回放。"
+    : "已整理设备与工艺。请在审查区核对待确认的问题。";
+}
+
 export const GreenfieldChatFeed: React.FC<GreenfieldChatFeedProps> = ({
   state,
   busy,
@@ -74,6 +83,7 @@ export const GreenfieldChatFeed: React.FC<GreenfieldChatFeedProps> = ({
   onSendFiles,
   onSendPastedScl,
   onConfirmReceipt,
+  onReview,
 }) => {
   const messages = state.messages ?? [];
   const [draft, setDraft] = useState("");
@@ -141,8 +151,8 @@ export const GreenfieldChatFeed: React.FC<GreenfieldChatFeedProps> = ({
       }}
     >
       <div className="gf-chat__head">
-        <strong>对话</strong>
-        <span className="gf-muted">资料上传 · 工艺描述 · 修改指令，都在这里</span>
+        <strong>工艺对话</strong>
+        <span className="gf-muted">需求、资料与每一次调整</span>
       </div>
 
       <div className="gf-chat-feed" ref={feedRef}>
@@ -242,7 +252,17 @@ export const GreenfieldChatFeed: React.FC<GreenfieldChatFeedProps> = ({
                     })}
                   </div>
                 )}
-                <MessageBody message={message} />
+                {message.kind === "tool_cell" && message.payload?.cell != null ? (
+                  <div className="gf-review-message">
+                    <span className="gf-message-author">工程助手</span>
+                    <strong>工艺草案 v{String((message.payload.cell as { version: number }).version)}</strong>
+                    <p>{reviewIntro(message)}</p>
+                    <button className="gf-review-link" onClick={() => onReview?.(message.id)}>查看这份草案 ↗</button>
+                    <details className="gf-message-details"><summary>访谈记录</summary>
+                      <MessageBody message={message} />
+                    </details>
+                  </div>
+                ) : <MessageBody message={message} />}
               </div>
             </div>
           );
@@ -291,7 +311,8 @@ export const GreenfieldChatFeed: React.FC<GreenfieldChatFeedProps> = ({
           rows={2}
           value={draft}
           disabled={busy}
-          placeholder="描述工艺，或下达修改指令（如：把首步超时改为 5000ms）；粘贴 DB SCL 自动识别；文件可直接拖入"
+          placeholder="描述工艺，或告诉我需要调整什么…"
+          aria-label="工艺对话输入"
           onChange={(e) => setDraft(e.target.value)}
           onPaste={(e) => {
             const text = e.clipboardData.getData("text") ?? "";

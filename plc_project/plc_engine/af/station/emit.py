@@ -60,47 +60,62 @@ class Scope:
 
     def ref(self, name: str, index: str | None, member: str | None, write: bool) -> str:
         where = self.st.station
+        sfile = getattr(self.ws, "station_files", {}).get(where, f"stations/{where}.yaml")
         if name == "Host":
             if member in HOST_EDGE or member in HOST_LEVEL:
                 if write:
-                    raise SpecError(f"{where}: Host.{member} 只能读")
+                    raise SpecError(f"{where}: Host.{member} 只能读", code="illegal_write", file=sfile, station=where)
                 return f"#tmp_h_{member}" if member in HOST_EDGE else f"#i_h_{member}"
-            raise SpecError(f"{where}: 上位机没有 {member} 这个字段")
+            raise SpecError(f"{where}: 上位机没有 {member} 这个字段", code="dangling_ref", file=sfile, station=where)
         if name == "Param":
             if member not in self.ws.cell.params:
-                raise SpecError(f"{where}: 参数 {member} 没有在 cell.yaml 里定义")
+                raise SpecError(f"{where}: 参数 {member} 没有在 cell.yaml 里定义", code="dangling_ref", file=sfile, station=where)
             return f"#i_p_{member}"
         if name == "IO":
             signal = self.ws.cell.signals.get(member)
             if signal is None:
-                raise SpecError(f"{where}: 信号 {member} 没有在 cell.yaml 里定义")
+                raise SpecError(f"{where}: 信号 {member} 没有在 cell.yaml 里定义", code="dangling_ref", file=sfile, station=where)
             if write and signal.dir != "Q":
-                raise SpecError(f"{where}: 信号 {member} 是输入，不能写")
-            return f"#o_s_{member}" if write else f"#i_s_{member}"
+                raise SpecError(f"{where}: 信号 {member} 是输入，不能写", code="illegal_write", file=sfile, station=where)
+            if signal.dir == "Q":
+                owner = signal.owner_station or next(iter(sorted(self.ws.stations)))
+                if where != owner:
+                    raise SpecError(f"{where}: 输出 IO.{member} 的写入方是 {owner}", code="illegal_write", file=sfile, station=where)
+                return f"#o_s_{member}"
+            return f"#i_s_{member}"
+        if name == "Port":
+            port = self.st.ports.get(member or "") if index is None else None
+            if port is None:
+                raise SpecError(f"{where}: 端口 Port.{member} 没有定义", code="dangling_ref", file=sfile, station=where, port=member or "")
+            if write and port.direction != "out":
+                raise SpecError(f"{where}: 输入端口 Port.{member} 不能写", code="illegal_write", file=sfile, station=where, port=member or "")
+            return f"#stat_port_{member}" if port.direction == "out" else f"#i_port_{member}"
         if name == "Step" and index is None and member is None:
             return "#stat_iStep"
         if name == "StepState" and index is None and member is None:
             return "#tmp_iState"
         if name == ALARM_DEVICE:
+            if ALARM_DRIVER not in self.ws.registry.drivers:
+                raise SpecError(f"{where}: 使用了 Alarm.{member}，但注册表缺少 {ALARM_DRIVER} 驱动", code="missing_alarm_driver", file=sfile, station=where)
             if member not in ALARM_MEMBERS:
-                raise SpecError(f"{where}: Alarm.{member} 不存在")
+                raise SpecError(f"{where}: Alarm.{member} 不存在", code="dangling_ref", file=sfile, station=where)
             return ALARM_MEMBERS[member]
         device = self.devices.get(name)
         if device is not None:
             if index is not None and not device.is_array:
-                raise SpecError(f"{where}: {name} 不是数组设备，不能带下标")
+                raise SpecError(f"{where}: {name} 不是数组设备，不能带下标", code="invalid_ref", file=sfile, station=where)
             if index is None and device.is_array:
-                raise SpecError(f"{where}: {name} 是数组设备，引用时必须带下标")
+                raise SpecError(f"{where}: {name} 是数组设备，引用时必须带下标", code="invalid_ref", file=sfile, station=where)
             pin = device.driver.status.get(member)
             if pin is None:
-                raise SpecError(f"{where}: 驱动 {device.spec.driver} 没有状态 {member}")
+                raise SpecError(f"{where}: 驱动 {device.spec.driver} 没有状态 {member}", code="dangling_ref", file=sfile, station=where)
             return f"#stat_{name}{f'[{index}]' if index is not None else ''}.{pin}"
         if index is None and member is None:
             if name in self.st.vars:
                 return f"#stat_v_{name}"
-            raise SpecError(f"{where}: 变量 {name} 没有定义")
+            raise SpecError(f"{where}: 变量 {name} 没有定义", code="dangling_ref", file=sfile, station=where)
         suffix = f"[{index}]" if index is not None else ""
-        raise SpecError(f"{where}: 无法识别的引用 {name}{suffix}{f'.{member}' if member else ''}")
+        raise SpecError(f"{where}: 无法识别的引用 {name}{suffix}{f'.{member}' if member else ''}", code="dangling_ref", file=sfile, station=where)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -271,9 +286,7 @@ def _step_block(s: Step, sc: Scope) -> list[str]:
     out = [f"{s.step}:"]
     if s.name:
         out.append(f"    // {s.name}")
-    if s.return_:
-        enter = _stmts(s.do, sc) + _pop()
-    elif s.call is not None:
+    if s.call is not None:
         entry = st.sequences.get(s.call)
         if entry is None or s.next is None:
             raise SpecError(f"{st.station}: {label} 是调用步骤，序列必须已定义，并且要用 next 给出返回步骤")
@@ -284,7 +297,7 @@ def _step_block(s: Step, sc: Scope) -> list[str]:
         out += ["    IF #tmp_bEnter THEN", *_indent(enter, 2), "    END_IF;"]
     if s.when:
         out += ["    IF NOT #tmp_bJump THEN", *_indent(_handlers(s.when, sc, s, label), 2), "    END_IF;"]
-    if not (s.return_ or s.call is not None):
+    if s.call is None:
         if s.after is not None and s.wait is not None:
             raise SpecError(f"{st.station}: {label} 的 after 和 wait 不能同时写")
         if (s.timeout_ms is None) != (s.on_timeout is None):
@@ -299,6 +312,10 @@ def _step_block(s: Step, sc: Scope) -> list[str]:
                 stable = f"T#{s.stable_ms}ms"
         out.append(f"    #tmp_bWaitCond := {condition};")
         out.append(f"    #tmp_tWaitPt := {stable};")
+        if s.next is not None or s.return_:
+            out.append("    #tmp_bHasNext := TRUE;")
+        if s.return_:
+            out.append("    #tmp_bReturn := TRUE;")
         if s.next is not None:
             out.append(f"    #tmp_iNext := {s.next};")
         if s.timeout_ms is not None and s.on_timeout is not None:
@@ -368,13 +385,26 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
     sc = Scope(ws, st, devices)
     real = [d for d in devices.values() if d.name != REQ_DEVICE]
     req = devices.get(REQ_DEVICE)
+    alarm_driver = ws.registry.drivers.get(ALARM_DRIVER)
+    has_alarm = alarm_driver is not None and alarm_driver.block == ALARM_BLOCK
     station_names = ws.cell.stations
     owned = _device_output_signals(devices)
+    for name in owned:
+        if name not in ws.cell.signals:
+            continue
+        signal = ws.cell.signals[name]
+        owner = signal.owner_station or next(iter(sorted(ws.stations)))
+        if owner != st.station:
+            raise SpecError(f"{st.station}: 驱动输出 {name} 的写入方是 {owner}", code="illegal_write", station=st.station)
 
     inputs = [_decl(f"i_h_{name}", "Bool", HOST_LABEL[name]) for name in HOST_EDGE]
     inputs += [_decl(f"i_h_{name}", typ, f"上位机：任务{name}") for name, typ in HOST_LEVEL.items()]
     inputs += [_decl(f"i_p_{name}", ps.type, ps.label or name) for name, ps in ws.cell.params.items()]
+    inputs += [_decl(f"i_port_{name}", port.type, port.label or name)
+               for name, port in st.ports.items() if port.direction == "in"]
     outputs: list[str] = []
+    outputs += [_decl(f"o_port_{name}", port.type, port.label or name)
+                for name, port in st.ports.items() if port.direction == "out"]
     for name, sg in ws.cell.signals.items():
         line = _decl(
             f"{'o' if sg.dir == 'Q' else 'i'}_s_{name}", sg.type,
@@ -382,7 +412,7 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
         )
         if sg.dir == "I":
             inputs.append(line)
-        elif name not in owned:
+        elif name not in owned and st.station == (sg.owner_station or next(iter(sorted(ws.stations)))):
             outputs.append(line)
     for device in real:
         label = device.spec.label or device.name
@@ -398,7 +428,12 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
         _decl("o_iState", "Int", "0 空闲，1 运行，2 故障"),
         _decl("o_wBlockCode", "Word", "首出故障的编码"),
     ]
-    outputs += [_decl(f"o_x_{name}", status.type, status.label or name) for name, status in ws.cell.host.status.items()]
+    default_host_owner = ws.cell.host.owner_station or next(iter(sorted(ws.stations)))
+    host_outputs = [
+        (name, status) for name, status in ws.cell.host.status.items()
+        if (status.owner_station or default_host_owner) == st.station
+    ]
+    outputs += [_decl(f"o_x_{name}", status.type, status.label or name) for name, status in host_outputs]
 
     statics = [
         _decl("stat_iStep", "Int", "当前步骤", str(st.initial_step)),
@@ -410,6 +445,8 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
     ]
     statics += [_decl(f"stat_h_{name}", "Bool", f"上一扫描周期的 {name}") for name in HOST_EDGE]
     statics += [_decl(f"stat_v_{name}", typ, f"变量 {name}") for name, typ in st.vars.items()]
+    statics += [_decl(f"stat_port_{name}", port.type, port.label or name)
+                for name, port in st.ports.items() if port.direction == "out"]
     for device in devices.values():
         label = "请求编号" if device.name == REQ_DEVICE else (device.spec.label or device.name)
         statics.append(_decl(
@@ -420,14 +457,16 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
             statics.append(f"stat_cmd{device.name} : {_array_type('Struct', device)}")
             statics += [f"    {pin} : {typ};" for pin, typ in cmd]
             statics.append("END_STRUCT;")
-    statics.append(_decl("stat_Alarm", f'"{ALARM_BLOCK}"', "报警管理"))
+    if has_alarm:
+        statics.append(_decl("stat_Alarm", f'"{ALARM_BLOCK}"', "报警管理"))
 
     temps = [
         _decl("tmp_h_Start", "Bool", "上位机启动的上升沿"), _decl("tmp_h_Cancel", "Bool", "取消的上升沿"),
         _decl("tmp_h_Reset", "Bool", "复位的上升沿"), _decl("tmp_i", "Int", "循环下标"),
         _decl("tmp_bEnter", "Bool", "本扫描周期刚进入当前步骤"), _decl("tmp_bJump", "Bool", "本扫描周期已经转移"),
         _decl("tmp_bWaitCond", "Bool", "当前步骤的等待条件"), _decl("tmp_tWaitPt", "Time", "等待条件的稳定时间"),
-        _decl("tmp_iNext", "Int", "等待满足后去的步骤"), _decl("tmp_bHasTimeout", "Bool", "当前步骤有超时"),
+        _decl("tmp_iNext", "Int", "等待满足后去的步骤"), _decl("tmp_bHasNext", "Bool", "当前步骤有后继或返回"),
+        _decl("tmp_bReturn", "Bool", "等待满足后返回调用方"), _decl("tmp_bHasTimeout", "Bool", "当前步骤有超时"),
         _decl("tmp_tTimeout", "Time", "当前步骤的超时时间"), _decl("tmp_iOnTimeout", "Int", "超时后去的步骤"),
         _decl("tmp_bAlmRaise", "Bool", "本扫描周期要产生的报警"), _decl("tmp_iAlmStation", "Int", "报警工位"),
         _decl("tmp_iAlmComponent", "Int", "报警执行元件"), _decl("tmp_iAlmProblem", "Int", "报警问题"),
@@ -448,8 +487,10 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
     add("")
     add("// ===== 3. 步序引擎 =====")
     for line in ("#tmp_bAlmRaise := FALSE;", "#tmp_bEnter := (#stat_iStep <> #stat_iPrevStep);",
+                 "#stat_iPrevStep := #stat_iStep;",
                  "#tmp_bJump := FALSE;", "#tmp_bWaitCond := FALSE;", "#tmp_tWaitPt := T#0ms;",
-                 "#tmp_iNext := 0;", "#tmp_bHasTimeout := FALSE;", "#tmp_tTimeout := T#24h;"):
+                 "#tmp_iNext := 0;", "#tmp_bHasNext := FALSE;", "#tmp_bReturn := FALSE;",
+                 "#tmp_bHasTimeout := FALSE;", "#tmp_tTimeout := T#24h;"):
         add(line)
     guarded = sorted({s.step for s in st.steps if s.no_guard} | {st.fault_step})
     if st.guards:
@@ -466,7 +507,7 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
     add("// 定时器：进入步骤的那个扫描周期复位")
     add("#stat_tonStep(IN := (NOT #tmp_bEnter) AND (NOT #tmp_bJump), PT := T#24h);")
     add("#stat_tonWait(IN := #tmp_bWaitCond AND (NOT #tmp_bEnter) AND (NOT #tmp_bJump), PT := #tmp_tWaitPt);")
-    add("IF (NOT #tmp_bJump) AND (#tmp_iNext <> 0) THEN")
+    add("IF (NOT #tmp_bJump) AND #tmp_bHasNext THEN")
     add("    IF #tmp_bWaitCond AND #stat_tonWait.Q THEN")
     then_steps = [s for s in st.steps if s.then]
     if then_steps:
@@ -475,8 +516,12 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
             add(f"        {s.step}:")
             body += _indent(_stmts(s.then, sc), 3)
         add("        END_CASE;")
-    add("        #stat_iStep := #tmp_iNext;")
-    add("        #tmp_bJump := TRUE;")
+    add("        IF #tmp_bReturn THEN")
+    body += _indent(_pop(), 3)
+    add("        ELSE")
+    add("            #stat_iStep := #tmp_iNext;")
+    add("            #tmp_bJump := TRUE;")
+    add("        END_IF;")
     add("    ELSIF #tmp_bHasTimeout AND (#stat_tonStep.ET >= #tmp_tTimeout) THEN")
     timed = sorted((s for s in st.steps if s.on_timeout is not None), key=lambda item: item.step)
     if timed:
@@ -490,15 +535,23 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
     add("    END_IF;")
     add("END_IF;")  # 结束外层的“没有转移且下一步非零”
     add("")
+    if sc.alarms and not has_alarm:
+        raise SpecError(
+            f"{st.station}: 工站使用了报警，但 af-driver-registry.yaml 缺少 {ALARM_DRIVER} ({ALARM_BLOCK})",
+            code="missing_alarm_driver",
+            file="af-driver-registry.yaml",
+            station=st.station,
+        )
     add("// ===== 4. 报警与请求编号 =====")
-    if task_var := st.task_var:
-        task_expr = _scl(task_var, sc)
-    else:
-        task_expr = "0"
-    request_expr = _scl(st.request_var, sc) if st.request_var else "0"
-    add("#stat_Alarm(i_bRaise := #tmp_bAlmRaise, i_iStation := #tmp_iAlmStation,")
-    add("    i_iComponent := #tmp_iAlmComponent, i_iProblem := #tmp_iAlmProblem, i_iExtra := #tmp_iAlmExtra,")
-    add(f"    i_diTaskNo := {task_expr}, i_diReqId := {request_expr}, i_bReset := #tmp_h_Reset);")
+    if has_alarm:
+        if task_var := st.task_var:
+            task_expr = _scl(task_var, sc)
+        else:
+            task_expr = "0"
+        request_expr = _scl(st.request_var, sc) if st.request_var else "0"
+        add("#stat_Alarm(i_bRaise := #tmp_bAlmRaise, i_iStation := #tmp_iAlmStation,")
+        add("    i_iComponent := #tmp_iAlmComponent, i_iProblem := #tmp_iAlmProblem, i_iExtra := #tmp_iAlmExtra,")
+        add(f"    i_diTaskNo := {task_expr}, i_diReqId := {request_expr}, i_bReset := #tmp_h_Reset);")
     if req is not None:
         cmd_pins = [pin for pin, ps in req.driver.pins_in.items() if ps.kind == "cmd"]
         add(f"#stat_{REQ_DEVICE}(" + ", ".join(f"{pin} := #stat_cmd{REQ_DEVICE}.{pin}" for pin in cmd_pins) + ");")
@@ -518,19 +571,23 @@ def _station_fb(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> tuple
     if st.tool is not None:
         allowed = sorted(s.step for s in st.steps if s.tool_on)
         if not allowed:
-            raise SpecError(f"{st.station}: 配了 tool，但没有任何步骤标记 tool_on")
+            raise SpecError(f"{st.station}: 配了 tool，但没有任何步骤标记 tool_on", code="unused_tool", station=st.station)
         condition = " OR ".join(f"(#stat_iStep = {n})" for n in allowed)
         if st.tool.allow:
             condition = f"({condition}) AND ({_scl(st.tool.allow, sc)})"
         add(f"#o_s_{st.tool.signal} := ({condition}) AND (#tmp_iState = 1);")
-    for name, status in ws.cell.host.status.items():
+    for name, port in st.ports.items():
+        if port.direction == "out":
+            add(f"#o_port_{name} := #stat_port_{name};")
+    for name, status in host_outputs:
         add(f"#o_x_{name} := {_scl(status.value, sc)};")
-    # 高 8 位是工位，中间 4 位是执行元件，低 4 位是问题。按位拼装，避免 16 位整数乘法溢出。
-    add("tmp_wStation := INT_TO_WORD(#stat_Alarm.o_First.Station);")
-    add("tmp_wComponent := INT_TO_WORD(#stat_Alarm.o_First.Component);")
-    add("#o_wBlockCode := (SHL(IN := #tmp_wStation, N := 8) OR SHL(IN := #tmp_wComponent, N := 4)) OR INT_TO_WORD(#stat_Alarm.o_First.Problem);")
-    add("#stat_iPrevStep := #stat_iStep;")
-
+    if has_alarm:
+        # 高 8 位是工位，中间 4 位是执行元件，低 4 位是问题。按位拼装，避免 16 位整数乘法溢出。
+        add("tmp_wStation := INT_TO_WORD(#stat_Alarm.o_First.Station);")
+        add("tmp_wComponent := INT_TO_WORD(#stat_Alarm.o_First.Component);")
+        add("#o_wBlockCode := (SHL(IN := #tmp_wStation, N := 8) OR SHL(IN := #tmp_wComponent, N := 4)) OR INT_TO_WORD(#stat_Alarm.o_First.Problem);")
+    else:
+        add("#o_wBlockCode := 16#0000;")
     text = _logic_block(f'FUNCTION_BLOCK "FB_{st.station}_Auto"', [
         ("VAR_INPUT", inputs), ("VAR_OUTPUT", outputs), ("VAR", statics), ("VAR_TEMP", temps),
     ], body, "END_FUNCTION_BLOCK")
@@ -591,6 +648,11 @@ def _main_fb(ws: Workspace, plans: dict[str, dict[str, DevUse]]) -> str:
         args += [f'i_h_{name} := "{HOST_DB}".Task.{name}' for name in HOST_LEVEL]
         args += [f'i_p_{name} := "{HOST_DB}".Par.{name}' for name in ws.cell.params]
         args += [f'i_s_{name} := "{iodb}".In.{name}' for name, sg in ws.cell.signals.items() if sg.dir == "I"]
+        for name, port in ws.stations[sid].ports.items():
+            if port.direction == "in":
+                source = next(link.source for link in ws.cell.links.values() if link.target == f"{sid}.{name}")
+                source_sid, source_port = source.split(".")
+                args.append(f'i_port_{name} := "DB_AF_Links".{source_sid}_{source_port}')
         after: list[str] = []
         before: list[str] = []
         for device in devices.values():
@@ -611,8 +673,16 @@ def _main_fb(ws: Workspace, plans: dict[str, dict[str, DevUse]]) -> str:
                         args.append(f"{formal} := {target}")
         owned = _device_output_signals(devices)
         after += [f'"{iodb}".Out.{name} := "{data}".o_s_{name};'
-                  for name, sg in ws.cell.signals.items() if sg.dir == "Q" and name not in owned]
-        after += [f'"{HOST_DB}".Sts.{name} := "{data}".o_x_{name};' for name in ws.cell.host.status]
+                  for name, sg in ws.cell.signals.items() if sg.dir == "Q" and name not in owned
+                  and sid == (sg.owner_station or next(iter(plans)))]
+        after += [f'"DB_AF_Links".{sid}_{name} := "{data}".o_port_{name};'
+                  for name, port in ws.stations[sid].ports.items() if port.direction == "out"]
+        default_host_owner = ws.cell.host.owner_station or next(iter(plans))
+        after += [
+            f'"{HOST_DB}".Sts.{name} := "{data}".o_x_{name};'
+            for name, status in ws.cell.host.status.items()
+            if sid == (status.owner_station or default_host_owner)
+        ]
         after += [
             f'"{DIAG_DB}".{sid}.iCurrentStep := "{data}".o_iStep;',
             f'"{DIAG_DB}".{sid}.iState := "{data}".o_iState;',
@@ -621,9 +691,10 @@ def _main_fb(ws: Workspace, plans: dict[str, dict[str, DevUse]]) -> str:
         ]
         body += before
         body += [f'"{data}"(', *[f"    {arg}," for arg in args[:-1]], f"    {args[-1]});"] + after + [""]
-    first = next(iter(plans))
+    first = ws.cell.host.step_station or next(iter(plans))
+    fault_op = " AND " if ws.cell.host.fault_rule == "all" else " OR "
     body.append("// ===== 汇总 =====")
-    body.append("#o_bFault := " + " OR ".join(f'("DB_{sid}_Data".o_iState = 2)' for sid in plans) + ";")
+    body.append("#o_bFault := " + fault_op.join(f'("DB_{sid}_Data".o_iState = 2)' for sid in plans) + ";")
     body.append(f'#o_iStep := "DB_{first}_Data".o_iStep;')
     return _logic_block('FUNCTION_BLOCK "FB_AF_Main"', [
         ("VAR_OUTPUT", [_decl("o_bFault", "Bool", "单元有故障"), _decl("o_iStep", "Int", "当前步骤")]),
@@ -679,35 +750,40 @@ def _library_order(sources: dict[str, str]) -> list[str]:
 
 
 def compile_workspace(ws: Workspace) -> CompileResult:
-    plans = {sid: plan_devices(ws, st) for sid, st in sorted(ws.stations.items())}
+    plans = ws.plans if getattr(ws, "plans", None) else {sid: plan_devices(ws, st) for sid, st in sorted(ws.stations.items())}
     for sid, st in sorted(ws.stations.items()):
         devices = plans[sid]
         for name in st.vars:
-            check_identifier(name, f"{sid} 变量 {name}")
+            check_identifier(name, f"{sid} 变量 {name}", station=sid)
         overlap = set(st.vars) & (set(devices) | RESERVED)
         if overlap:
-            raise SpecError(f"{sid}: 变量名与设备名或保留名冲突: {sorted(overlap)}")
+            raise SpecError(f"{sid}: 变量名与设备名或保留名冲突: {sorted(overlap)}", code="name_conflict", station=sid)
         bad = {name: typ for name, typ in st.vars.items() if typ not in SCL_TYPES}
         if bad:
-            raise SpecError(f"{sid}: 变量类型不支持: {bad}")
+            raise SpecError(f"{sid}: 变量类型不支持: {bad}", code="unsupported_type", station=sid)
         if st.tool is not None:
             signal = ws.cell.signals.get(st.tool.signal)
             if signal is None or signal.dir != "Q":
-                raise SpecError(f"{sid}: tool.signal {st.tool.signal} 必须是已定义的输出信号")
+                raise SpecError(f"{sid}: tool.signal {st.tool.signal} 必须是已定义的输出信号", code="dangling_ref", station=sid)
             if st.tool.signal in _device_output_signals(devices):
-                raise SpecError(f"{sid}: tool.signal {st.tool.signal} 已经由驱动块驱动，不能再当扳机信号")
+                raise SpecError(f"{sid}: tool.signal {st.tool.signal} 已经由驱动块驱动，不能再当扳机信号", code="multi_writer", station=sid)
         for name in (st.task_var, st.request_var):
             if name is not None and name not in st.vars:
-                raise SpecError(f"{sid}: {name} 必须是本工站定义的变量")
+                raise SpecError(f"{sid}: {name} 必须是本工站定义的变量", code="dangling_ref", station=sid)
 
     alarm = ws.registry.drivers.get(ALARM_DRIVER)
-    if alarm is None or alarm.block != ALARM_BLOCK:
-        raise SpecError(f"af-driver-registry.yaml 必须有 {ALARM_DRIVER} 驱动，块名是 {ALARM_BLOCK}")
+    if alarm is not None and alarm.block != ALARM_BLOCK:
+        raise SpecError(
+            f"af-driver-registry.yaml 中 {ALARM_DRIVER} 的块名必须是 {ALARM_BLOCK}",
+            code="invalid_alarm_driver",
+            file="af-driver-registry.yaml",
+        )
     used: dict[str, Any] = {}
     for devices in plans.values():
         for dev in devices.values():
             used[dev.driver.block] = dev.driver
-    used[alarm.block] = alarm
+    if alarm is not None:
+        used[alarm.block] = alarm
 
     files: dict[str, str] = {"generated/scl/00_UDT.scl": (ws.drivers_dir / UDT_FILE).read_text(encoding="utf-8")}
     sources = {block: (ws.drivers_dir / driver.source).read_text(encoding="utf-8") for block, driver in sorted(used.items())}
@@ -724,24 +800,39 @@ def compile_workspace(ws: Workspace) -> CompileResult:
         files[f"generated/scl/11_DB_{sid}_Data.scl"] = _instance_db(f"DB_{sid}_Data", f"FB_{sid}_Auto")
         files[f"generated/scl/20_FC_{sid}_IO.scl"] = _io_fc(sid)
         names = ws.cell.stations
-        files[f"generated/scl/21_DB_{sid}_IO.scl"] = _global_db(f"DB_{sid}_IO", [
-            *_struct("In", [_decl(n, sg.type, sg.label or f"{names.get(sg.station, sg.station)} {sg.component}")
-                            for n, sg in ws.cell.signals.items() if sg.dir == "I"]),
-            *_struct("Out", [_decl(n, sg.type, sg.label or f"{names.get(sg.station, sg.station)} {sg.component}")
-                             for n, sg in ws.cell.signals.items() if sg.dir == "Q"]),
-        ], optimized=False)
+        in_fields = [_decl(n, sg.type, sg.label or f"{names.get(sg.station, sg.station)} {sg.component}")
+                     for n, sg in ws.cell.signals.items() if sg.dir == "I"]
+        out_fields = [_decl(n, sg.type, sg.label or f"{names.get(sg.station, sg.station)} {sg.component}")
+                      for n, sg in ws.cell.signals.items() if sg.dir == "Q"]
+        io_members: list[str] = []
+        if in_fields:
+            io_members += _struct("In", in_fields)
+        if out_fields:
+            io_members += _struct("Out", out_fields)
+        if not io_members:
+            io_members = [_decl("bReserved", "Bool", "占位（无物理信号）")]
+        files[f"generated/scl/21_DB_{sid}_IO.scl"] = _global_db(f"DB_{sid}_IO", io_members, optimized=False)
         blocks += [f"FB_{sid}_Auto", f"DB_{sid}_Data", f"FC_{sid}_IO", f"DB_{sid}_IO"]
         alarms += [dict(item, station_id=sid) for item in sc.alarms]
 
     files["generated/scl/30_FB_AF_Main.scl"] = _main_fb(ws, plans) + _instance_db("FB_AF_Main_DB", "FB_AF_Main")
     blocks += ["FB_AF_Main", "FB_AF_Main_DB"]
-    files["generated/scl/40_DB_Host.scl"] = _global_db(HOST_DB, [
+    host_members = [
         *_struct("Cmd", [_decl(n, "Bool", HOST_LABEL[n]) for n in HOST_EDGE]),
         *_struct("Task", [_decl(n, t) for n, t in HOST_LEVEL.items()]),
-        *_struct("Par", [_decl(n, p.type, p.label or n, p.default) for n, p in ws.cell.params.items()]),
-        *_struct("Sts", [_decl(n, s.type, s.label or n) for n, s in ws.cell.host.status.items()]),
-    ], optimized=False)
+    ]
+    if ws.cell.params:
+        host_members += _struct("Par", [_decl(n, p.type, p.label or n, p.default) for n, p in ws.cell.params.items()])
+    if ws.cell.host.status:
+        host_members += _struct("Sts", [_decl(n, s.type, s.label or n) for n, s in ws.cell.host.status.items()])
+    files["generated/scl/40_DB_Host.scl"] = _global_db(HOST_DB, host_members, optimized=False)
     blocks.append(HOST_DB)
+    port_lines = [_decl(f"{sid}_{name}", port.type, port.label or name)
+                  for sid, station in sorted(ws.stations.items())
+                  for name, port in station.ports.items() if port.direction == "out"]
+    if port_lines:
+        files["generated/scl/40_DB_AF_Links.scl"] = _global_db("DB_AF_Links", port_lines)
+        blocks.append("DB_AF_Links")
     for root, members in sorted(_robot_dbs(plans).items()):
         files[f"generated/scl/41_DB_{root.removeprefix('DB_')}.scl"] = _global_db(root, members)
         blocks.append(root)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from threading import RLock
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -60,6 +61,7 @@ class GreenfieldSession:
     #: 对话流消息（chat 化主入口）。纯内存（Q1 口径），随草稿导出/导入。
     #: 结构：{id, role: user|assistant|event, kind, text, payload, ts}
     messages: list[dict[str, Any]] = field(default_factory=list)
+    mutation_lock: Any = field(default_factory=RLock, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.session_id:
@@ -104,6 +106,12 @@ class GreenfieldSession:
     # ------------------------------------------------------------------ 门禁
     def assert_gate(self, action: str, *, explicit: bool = False) -> None:
         """G1 唯一裁定入口；越阶段一律给解释性提示，禁止静默失败。"""
+        if self.ir is not None and self.ir.tool_cell is not None and action in {"confirm", "generate"}:
+            from plc_engine.af.tool_cell import ToolCell, FIELD_QUESTIONS
+            raise GateLockedError(
+                "工具单元仍需完成现场接口绑定与调度原生验证，当前可导出符号调度预览",
+                details={"questions": ToolCell.from_dict(self.ir.tool_cell).questions() + FIELD_QUESTIONS},
+            )
         if action in FORBIDDEN_PREGATE_ACTIONS and self.stage is not GreenfieldStage.FROZEN:
             raise GateLockedError(
                 f"{LOCKED_HINT}（拒绝动作 {action}）",

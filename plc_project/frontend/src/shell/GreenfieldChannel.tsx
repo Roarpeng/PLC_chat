@@ -41,7 +41,11 @@ import { GreenfieldChatFeed } from "./GreenfieldChatFeed";
 import { GreenfieldGateBar } from "./GreenfieldGateBar";
 import { GreenfieldLinkPanel } from "./GreenfieldLinkPanel";
 import { GreenfieldPanel, toGfEdge } from "./GreenfieldPanel";
+import { ToolCellCard } from "./ToolCellCard";
+import { AfWorkspace } from "./AfWorkspace";
+import { BlueprintWorkspace } from "./BlueprintWorkspace";
 import "./greenfield.css";
+import "./greenfield-studio.css";
 
 export interface GreenfieldChannelProps {
   onBack: () => void;
@@ -58,7 +62,14 @@ function downloadText(filename: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
-export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
+export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = (props) => {
+  const [legacy, setLegacy] = useState(false);
+  return legacy
+    ? <LegacyGreenfieldChannel {...props} onBack={() => setLegacy(false)} />
+    : <BlueprintWorkspace onBack={props.onBack} initialPrompt={props.initialPrompt} onLegacy={() => setLegacy(true)} />;
+};
+
+const LegacyGreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
   onBack,
   initialPrompt = "",
 }) => {
@@ -68,7 +79,10 @@ export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
   const [prompt, setPrompt] = useState(initialPrompt);
   const [selectedHwNodeId, setSelectedHwNodeId] = useState<string | null>(null);
   const [selectedTargetId, setSelectedTargetId] = useState<string>("");
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(false);
+  const [workspace, setWorkspace] = useState<"review" | "engineering" | "compiler">("review");
+  const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
+  const [reviewMessageId, setReviewMessageId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -149,8 +163,12 @@ export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
     );
   }
 
+  const reviews = (state.messages ?? []).filter(message => message.kind === "tool_cell" && message.payload?.cell);
+  const review = reviews.find(message => message.id === reviewMessageId) ?? reviews[reviews.length - 1];
+
   return (
-    <div className="gf-root gf-channel" data-stage={state.stage} data-ui="greenfield-channel">
+    <div className="gf-root gf-channel gf-studio" data-stage={state.stage} data-ui="greenfield-channel"
+      data-mobile-pane={mobilePane}>
       <GreenfieldGateBar
         state={state}
         onBack={onBack}
@@ -200,14 +218,33 @@ export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
         }}
       />
 
-      <div
-        className={
-          railOpen ? "gf-body gf-body--chat" : "gf-body gf-body--chat gf-body--chat--railoff"
-        }
-      >
+      <nav className="gf-workspace-nav" aria-label="工程视图">
+        <div className="gf-workspace-nav__project">
+          <span className="gf-status-dot" />
+          <strong>{review ? "KUKA 多工具作业单元" : "工艺工作台"}</strong>
+          <span>{state.has_ir ? "草案已就绪" : "等待工艺描述"}</span>
+        </div>
+        <div className="gf-workspace-tabs">
+          <button className="gf-mobile-chat-tab" aria-pressed={mobilePane === "chat"}
+            onClick={() => setMobilePane("chat")}>对话</button>
+          <button aria-pressed={workspace === "review"} onClick={() => {
+            setWorkspace("review"); setMobilePane("workspace");
+          }}>工艺审查</button>
+          <button aria-pressed={workspace === "engineering"} onClick={() => {
+            setWorkspace("engineering"); setMobilePane("workspace");
+          }}>工程工具</button>
+          <button aria-pressed={workspace === "compiler"} onClick={() => {
+            setWorkspace("compiler"); setMobilePane("workspace");
+          }}>工站编译</button>
+        </div>
+      </nav>
+      <main className="gf-studio-body">
         <GreenfieldChatFeed
           state={state}
           busy={busy}
+          onReview={(id) => {
+            setReviewMessageId(id); setWorkspace("review"); setMobilePane("workspace");
+          }}
           onSend={(text) =>
             void run(async (sid) => {
               await sendChat(sid, text);
@@ -226,12 +263,29 @@ export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
           }
         />
 
+        <section className="gf-workspace" aria-label={workspace === "review" ? "工艺审查区" : workspace === "compiler" ? "工站编译区" : "工程工具区"}>
+        {workspace === "compiler" && <AfWorkspace />}
+        {review && <div className="gf-review-host" hidden={workspace !== "review"}>
+          <ToolCellCard key={String(review.payload.hash)} sessionId={state.session_id}
+            cell={review.payload.cell as React.ComponentProps<typeof ToolCellCard>["cell"]}
+            hash={String(review.payload.hash)} />
+        </div>}
+        {workspace === "review" && !state.has_ir ? (
+          <div className="gf-workspace-empty">
+            <span className="gf-workspace-empty__symbol" aria-hidden="true">↗</span>
+            <h1>从一次工艺对话开始</h1>
+            <p>描述设备与作业过程，工艺草案会在这里展开。</p>
+            <p>你可以先上传 IO 表，再补充动作、互锁与异常处理。</p>
+          </div>
+        ) : (workspace === "engineering" || (workspace === "review" && !review)) && (
+        <div className={railOpen ? "gf-engineering gf-engineering--rail" : "gf-engineering"}>
         <div className="gf-center-wrap">
           <button
             type="button"
             className="gf-rail-toggle"
             onClick={() => setRailOpen((v) => !v)}
-            title={railOpen ? "收起右侧变量工作台" : "展开右侧变量工作台"}
+            aria-expanded={railOpen}
+            title={railOpen ? "收起变量工作台" : "展开变量工作台"}
           >
             {railOpen ? "收起变量台" : "变量台"}
           </button>
@@ -332,7 +386,10 @@ export const GreenfieldChannel: React.FC<GreenfieldChannelProps> = ({
             }
           />
         )}
-      </div>
+        </div>
+        )}
+        </section>
+      </main>
 
       {error && (
         <div className="gf-error" role="alert">

@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目蓝图工作台 · AF-PLC 开发需求与验收规范</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f8f7f2;
+      --surface: #fffefa;
+      --ink: #1b302c;
+      --muted: #52635c;
+      --accent: #135c4b;
+      --pale: #e8f1ea;
+      --rule: #cbd3c8;
+      --amber: #825221;
+      --warm: #f5ecd9;
+      --mono: "IBM Plex Mono", Consolas, monospace;
+      --sans: "Source Sans 3", "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1.5rem; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.75 var(--sans); }
+    a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: .22em; }
+    a:hover { text-decoration-thickness: 2px; }
+    a:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+    .skip { position: absolute; top: -5rem; left: 1rem; padding: .55rem 1rem; background: white; z-index: 2; }
+    .skip:focus { top: .5rem; }
+    .frame { max-width: 1290px; padding: 0 clamp(18px, 4vw, 65px); margin: auto; }
+    header { border-top: 5px solid var(--accent); border-bottom: 1px solid var(--rule); }
+    .mast { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .2rem 1rem; padding: 15px 0; }
+    .mast strong, time, .key { font: 600 .85rem/1.5 var(--mono); letter-spacing: .035em; }
+    .mast time { color: var(--muted); }
+    .layout { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: clamp(30px, 5vw, 76px); align-items: start; }
+    nav { position: sticky; top: 1.25rem; margin-top: 46px; align-self: start; padding-left: 13px; border-left: 2px solid var(--rule); }
+    nav strong { display: block; font-size: .9rem; margin: 0 0 9px; }
+    nav a { display: block; padding: 4px 0; text-decoration: none; color: var(--muted); font-size: .9rem; }
+    nav a:hover, nav a[aria-current] { color: var(--accent); text-decoration: underline; }
+    main { min-width: 0; }
+    .intro { padding: 47px 0 29px; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2.25rem, 4.8vw, 4.2rem); letter-spacing: -.055em; line-height: 1.16; }
+    h2 { font-size: clamp(1.45rem, 2.6vw, 2.15rem); letter-spacing: -.035em; line-height: 1.3; margin-bottom: 15px; }
+    h3 { font-size: 1.08rem; line-height: 1.55; }
+    .lead { max-width: 42em; margin-top: 18px; font-size: 1.12rem; }
+    .precedence { margin-top: 18px; padding-left: 13px; border-left: 3px solid var(--accent); color: var(--muted); font-size: .91rem; }
+    main > section { padding: 32px 0 38px; border-top: 1px solid var(--rule); }
+    section > p { margin-bottom: 14px; }
+    .rule { display: grid; grid-template-columns: 4.4rem minmax(0, 1fr); gap: .7rem; padding: 13px 0; border-top: 1px solid var(--rule); }
+    .rule p, .test p { margin-top: .28rem; }
+    .key { color: var(--accent); padding-top: .2rem; }
+    :target { scroll-margin-top: .6rem; }
+    .rule:target, .test:target { background: var(--pale); }
+    code { font: .9em var(--mono); overflow-wrap: anywhere; }
+    .matrix { width: 100%; border-collapse: collapse; margin: 13px 0 4px; font-size: .94rem; }
+    th, td { text-align: left; vertical-align: top; padding: 10px 11px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+    th { background: var(--pale); color: var(--accent); }
+    tbody th { background: transparent; color: var(--ink); }
+    .matrix th:first-child { width: 20%; }
+    .matrix caption { text-align: left; font-size: .9rem; font-weight: 600; padding-bottom: 6px; }
+    .trace { margin: 16px 0 0; padding: 17px 18px; background: var(--surface); border: 1px solid var(--rule); }
+    .trace figcaption { color: var(--muted); font-size: .92rem; margin-bottom: 8px; }
+    .lane { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; padding: 8px 0; }
+    .lane + .lane { border-top: 1px dashed var(--rule); }
+    .node { border: 1px solid var(--rule); padding: 3px 8px; }
+    .node.changed { border-color: var(--accent); background: var(--pale); }
+    .lane small { color: var(--muted); }
+    .case-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .test { border: 1px solid var(--rule); padding: 15px; background: var(--surface); }
+    .test h3 span { display: block; margin-bottom: 5px; }
+    .test p { font-size: .94rem; }
+    .refs { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 7px; }
+    .refs a { font: 600 .79rem/1.7 var(--mono); }
+    .notice { background: var(--warm); border-left: 3px solid var(--amber); padding: 10px 13px; margin-top: 16px; }
+    ul, ol { padding-left: 1.4em; margin: .45rem 0; }
+    li + li { margin-top: .4rem; }
+    footer { border-top: 1px solid var(--rule); padding: 18px 0 36px; }
+    @media (max-width: 840px) {
+      .layout { display: block; }
+      nav { position: static; display: flex; flex-wrap: wrap; gap: .15rem .85rem; margin: 16px 0 0; }
+      nav strong { width: 100%; margin: 0; }
+      .intro { padding-top: 31px; }
+    }
+    @media (max-width: 620px) {
+      .case-list { grid-template-columns: 1fr; }
+      .rule { grid-template-columns: 1fr; gap: .12rem; }
+      .matrix { font-size: .875rem; }
+      .matrix th, .matrix td { padding: 7px 5px; }
+      main > section { padding: 24px 0; }
+    }
+    @page { size: A4; margin: 15mm; }
+    @media print {
+      :root { --ink: #111; --muted: #333; --rule: #aaa; }
+      body { background: white; font-size: 10pt; }
+      .frame { max-width: none; padding: 0; }
+      nav, .skip, footer { display: none; }
+      .layout, .case-list { display: block; }
+      .intro, main > section { padding: 12pt 0; }
+      h1 { font-size: 27pt; }
+      h2 { font-size: 17pt; }
+      h2, h3, figcaption, caption { break-after: avoid-page; }
+      .rule, .test, tr, figure, .notice { break-inside: avoid-page; }
+      .test { margin: 5pt 0; padding: 7pt; }
+      .matrix { font-size: 9pt; }
+      p { orphans: 2; widows: 2; }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main" class="skip">跳至正文</a>
+  <header><div class="frame"><div class="mast"><strong>AF-PLC / 工程规范</strong><time datetime="2026-11-28">2026-11-28</time></div></div></header>
+  <div class="frame layout">
+    <nav aria-label="文档目录">
+      <strong>文档目录</strong>
+      <a href="#scope">适用范围</a>
+      <a href="#projects">项目与对话</a>
+      <a href="#blueprints">两层蓝图</a>
+      <a href="#dense">复杂画布</a>
+      <a href="#language">自然语言编排</a>
+      <a href="#backend">后端契约</a>
+      <a href="#delivery">实施顺序</a>
+      <a href="#acceptance">验收场景</a>
+    </nav>
+    <main id="main">
+      <div class="intro">
+        <h1>项目蓝图工作台</h1>
+        <p class="lead">开发需求与验收规范。工程师从项目出发，在总图查看工站协作，双击工站编辑执行逻辑，用自然语言或端口连线修改同一份可编译规格。</p>
+        <p class="precedence">本次确认的交互约定取代旧开发计划 D2 中“只读图、仅对话编辑”的设定。本文的需求编号供实现、评审与测试引用。现有能力和待开发部分列在<a href="#backend">后端契约</a>。</p>
+      </div>
+
+      <section id="scope">
+        <h2>适用范围</h2>
+        <p>本轮约束项目入口、多对话、可编辑蓝图、自然语言提案和版本交付。开发与验收以两条路径为准。</p>
+        <ul>
+          <li><strong>导入已有工程。</strong>打开 KUKA 工具单元，定位 ST60，修改换电后的续作条件，检查回放差异，保存并构建该版本的 V19 离线工程。</li>
+          <li><strong>新建工程。</strong>用一段工艺描述建出相互配合的上料站与加工站，查看握手端口，手工调整后继续用对话编排，并回放两个工站。</li>
+        </ul>
+        <p class="notice">本轮交付目标为可构建、可归档的离线工程。逻辑信号可保留待绑定状态，由用户后续绑定现场 IO。PLCSIM 与现场运行验收按后续条件安排。</p>
+      </section>
+
+      <section id="projects">
+        <h2>项目与对话</h2>
+        <article class="rule" id="P-01"><span class="key">P-01</span><div>
+          <h3>首页收敛为「新建项目」与「导入项目」</h3>
+          <p>最近项目按项目列出，点名称恢复工作区。新建项目先取得独立项目身份，允许从空白草稿输入第一段工艺。导入后进入同一工作区，显示导入来源、已识别的对象和有待确认的关系。只有已还原为可执行规格的部分才能作为可编译逻辑编辑。</p>
+        </div></article>
+        <article class="rule" id="P-02"><span class="key">P-02</span><div>
+          <h3>多个对话共用一个已保存版本</h3>
+          <p>对话隶属于项目，分别保存消息、目标范围和未应用提案。工程师可为“换电”和“故障恢复”各开一个对话。切换、关闭或恢复对话只更新当前视图；项目代码的变化必须来自明确应用的提案。再次打开项目能找回这些对话与草稿。</p>
+        </div></article>
+        <article class="rule" id="P-03"><span class="key">P-03</span><div>
+          <h3>两份草案同时修改时，展示版本冲突</h3>
+          <p>提案记录项目和基础版本。应用时由服务端原子核对项目当前版本。若另一个对话已经保存，保留旧草稿，展示新旧差异和重算入口；用户核对基于最新版本的提案后方可应用。提案失败或取消均可回到原对话继续编辑。</p>
+        </div></article>
+      </section>
+
+      <section id="blueprints">
+        <h2>两层蓝图</h2>
+        <article class="rule" id="B-01"><span class="key">B-01</span><div>
+          <h3>项目总图表达站间协作</h3>
+          <p>每个独立执行工站是一个可进入的节点，通过公开端口展示命令、反馈与数据。设备、物理位置和上位机接口有各自的节点类型。导入 KUKA 时，ST60 可进入步序；换电位首先作为提供完成反馈的接口呈现。只有具备独立执行规格的工位才展示为可执行工站。</p>
+        </div></article>
+        <article class="rule" id="B-02"><span class="key">B-02</span><div>
+          <h3>站内图忠实反映 PLC 扫描语义</h3>
+          <p>双击工站进入站内。节点明确区分进入时执行、每扫描检查的条件、满足条件后执行的动作。连线区分顺序、条件优先级、调用、返回和超时出口；持续确认显示时长，常驻监视显示生效范围。执行流与数据引用使用不同端口、线型和文字。单击端口可定位数据提供者。</p>
+        </div></article>
+        <article class="rule" id="B-03"><span class="key">B-03</span><div>
+          <h3>手工编辑和自然语言可接力</h3>
+          <p>选中对象查看属性，拖动兼容端口提出连接，双击节点深入，面包屑返回。连接前预示方向、数据类型与合法目标，服务端复核引用及写入归属；非法连接在原位置说明原因。手工形成的修改经过与 AI 相同的预览、校验、应用流程。键盘或菜单也能进入节点、查看对端和返回。</p>
+        </div></article>
+      </section>
+
+      <section id="dense">
+        <h2>复杂画布如何收线</h2>
+        <p>工程师在总图辨认业务关系，进入局部后才追踪端口。折叠的关系必须可以查到；调试时应能沿一个问题走到来源，再回到原处。</p>
+        <table class="matrix">
+          <caption>画布在不同操作下的显示约束</caption>
+          <thead><tr><th scope="col">操作</th><th scope="col">默认画面</th><th scope="col">可追溯信息</th></tr></thead>
+          <tbody>
+            <tr id="G-01"><th scope="row"><span class="key">G-01</span><br>打开总图</th><td>小项目直接展示工站。复杂项目按实际工艺区域折叠；用“工件交接”等业务名称表示已定义的交互。</td><td>展开业务关系可见请求、回执和数据各自的方向、端口与归属。归并需要共同的业务关系；同向或相邻的信号各自保留身份。</td></tr>
+            <tr id="G-02"><th scope="row"><span class="key">G-02</span><br>选站或端口</th><td>突出当前站的直接上下游。上位机和公共状态在使用点显示名称与引用数。站间关系表可按源站、目标站查找。</td><td>点引用列出提供者和所有使用者。选中关系表的单元格可定位具体端口；跨区时只展开涉及的区域。</td></tr>
+            <tr id="G-03"><th scope="row"><span class="key">G-03</span><br>进入站内</th><td>优先展示主路径。可把取工具、换电、复位等子流程折叠，保留入口、出口、调用和返回标记。</td><td>展开能看见原步号、分支优先级和异常去向。返回上层恢复视口、选择和折叠状态。</td></tr>
+            <tr id="G-04"><th scope="row"><span class="key">G-04</span><br>追踪阻塞</th><td>回放时，当前等待的节点标出具体条件、预期值和该扫描的观测值；阻塞或故障提示可透过折叠层显示。</td><td>点条件可追到提供者、源工站或外部接口。缺少观测值时显示“未知”。界面注明数据来自哪个回放场景和扫描点。</td></tr>
+            <tr id="G-05"><th scope="row"><span class="key">G-05</span><br>审查或布局</th><td>AI 批量修改只展开受影响部分。已有节点保留位置，新增节点在相关区域排布，用户可显式重新布局。</td><td>缩放、移动、分组、折叠写入视图配置。查看差异、保存布局前后，执行规格、工程版本与生成源码指纹相同。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="language">
+        <h2>自然语言生成与编排</h2>
+        <article class="rule" id="N-01"><span class="key">N-01</span><div>
+          <h3>支持从空白工艺到跨站修改</h3>
+          <p>项目范围可创建工站及握手关系。站内范围可插入、删除或重排步骤，设置等待、分支、异常路径和调用。选择节点、连线或子流程后，对话框显示项目、基础版本与当前范围；若请求影响其他站或共用端口，提案列出全部受影响的对象。</p>
+        </div></article>
+        <article class="rule" id="N-02"><span class="key">N-02</span><div>
+          <h3>先给出有把握的草案，再询问会改变行为的歧义</h3>
+          <p>用当前选择、对象身份、调用路径和工程术语解析目标。遇到同名步骤、未定义的回执、冲突的恢复策略等歧义时，列出候选路径和差别。能确定的部分保留为草案，未决项可点击定位。缺少生成能力或校验失败时展示具体状态。</p>
+        </div></article>
+        <article class="rule" id="N-03"><span class="key">N-03</span><div>
+          <h3>提案先投影到蓝图，确认后才进入工程版本</h3>
+          <p>在图上标记新增、删除、改线和参数前后值；旁列触及的工站、外部引用及校验结果。可用相同输入分别回放基础版本与候选版本，定位首个行为差异。确认操作显示目标项目和基础版本，保存后显示新版本；之后的手工编辑和其他对话读取这份规格。</p>
+        </div></article>
+        <figure class="trace">
+          <figcaption><strong>KUKA 判例。</strong>在 ST60 内提出“换电完成信号连续保持半秒才允许从断点续作”，候选提案应呈现以下两条路径的处理结果。</figcaption>
+          <div class="lane"><strong>作业中换电</strong><span class="node changed">53 · 等待换电完成</span><span aria-label="转到">→</span><span class="node">54 · 从断点续作</span><small>提案将 300 ms 改为 500 ms</small></div>
+          <div class="lane"><strong>换电子流程</strong><span class="node">61 · 等待换电完成</span><span aria-label="转到">→</span><span class="node">返回调用处</span><small>同信号引用，保留 300 ms</small></div>
+        </figure>
+      </section>
+
+      <section id="backend">
+        <h2>后端契约与当前差距</h2>
+        <p>下列条目约束数据的归属和行为。具体路径、持久化格式和组件库由实现选择。</p>
+        <article class="rule" id="D-01"><span class="key">D-01</span><div>
+          <h3>项目身份贯穿所有工程操作</h3>
+          <p>按项目标识读取和写入规格、版本、对话、草案、回放、构建任务及归档；从属对象的查询同时校验项目归属。重开、切换项目和刷新页面均能回到对应数据。两个项目使用相同步号、文件名或内容指纹时仍可独立交付。</p>
+        </div></article>
+        <article class="rule" id="D-02"><span class="key">D-02</span><div>
+          <h3>一份执行规格服务蓝图、回放与编译</h3>
+          <p>站内沿用编译器可读取的步骤、动作、条件和序列。站间关系补入可校验的规格，记录稳定的端点身份、方向、类型、业务关系及写入方；握手还需表达发起、接收、保持、复位和下一次接收条件。主程序明确各站状态的归属和整机汇总规则，回放与生成代码使用一致的扫描及握手顺序。</p>
+        </div></article>
+        <article class="rule" id="D-03"><span class="key">D-03</span><div>
+          <h3>一次确认应用一组完整变更</h3>
+          <p>AI 与手工操作均提交基于版本的候选修改。后端检查端口类型、引用、步序可达性和多写入冲突，复用确定性编译预览。跨站修改要么整体生成新版本，要么保留原版本并返回能定位到节点或连线的诊断；重复应用同一已处理提案不能生成第二份逻辑。</p>
+        </div></article>
+        <article class="rule" id="D-04"><span class="key">D-04</span><div>
+          <h3>回放证据和交付物可对应到版本</h3>
+          <p>回放记录项目、输入场景、扫描点和所用版本或候选规格指纹。构建面向指定的已保存快照；归档展示规格与源码指纹、原生编译、重开编译和文件校验结果。显示构建中、失败及历史版本状态。下载校验匹配的归档，未完成的阶段保留真实状态。</p>
+        </div></article>
+        <table class="matrix">
+          <caption>2026 年 11 月 28 日仓库对照</caption>
+          <thead><tr><th scope="col">模块</th><th scope="col">可复用</th><th scope="col">本轮需补齐</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">项目与导入</th><td>项目与对话已分开存储；已有 TIA 归档与 XML 导入入口。<a href="../plc_project/gateway/app/services/plc/project_store.py">项目存储</a> · <a href="../plc_project/frontend/src/shell/ImportDialog.tsx">导入入口</a></td><td>让导入对象、空白项目和工站规格共享项目身份，明确已恢复执行语义的对象。</td></tr>
+            <tr><th scope="row">工站工作区</th><td>可预览、校验、保存、回放及交付；服务当前指向固定工作区。<a href="../plc_project/gateway/app/services/plc/station_workspace.py">工作区服务</a></td><td>工作区按项目隔离，提案归属对话，持久化蓝图视图与稳定引用。</td></tr>
+            <tr><th scope="row">编译器</th><td>可读取多个工站规格；现有主程序逐站写入同组上位机状态字段。<a href="../plc_project/plc_engine/af/station/spec.py">规格模型</a> · <a href="../plc_project/plc_engine/af/station/emit.py">主程序生成</a></td><td>显式跨站契约、状态汇总、端口级溯源和多站回放；验收多站各自的状态可独立观察。</td></tr>
+            <tr><th scope="row">语言与图</th><td>当前工站入口支持单项时间和名称修改。Greenfield 可解析工艺草案，使用另一套模型。<a href="../plc_project/gateway/app/services/plc/station_review.py">步骤提案</a> · <a href="../plc_project/gateway/app/services/plc/greenfield_draft_llm.py">草案解析</a></td><td>将结构化意图变成同一执行规格的修改，并建立双向定位、可编辑端口、复杂图投影与差异审查。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="delivery">
+        <h2>建议实施顺序</h2>
+        <ol>
+          <li><strong>建立项目隔离。</strong>让空草稿和导入工程均有明确归属，将现有 KUKA 编辑与构建链迁入对应项目。先通过 <a href="#AC-01">AC-01</a>、<a href="#AC-02">AC-02</a>。</li>
+          <li><strong>从已有模型绘制蓝图。</strong>完成两层导航、分组和端点追踪。用当前 KUKA 规格校对站内图，再用大型测试工程检验折叠与布局。参照 <a href="#AC-04">AC-04</a>、<a href="#AC-05">AC-05</a>。</li>
+          <li><strong>贯通站间协议与编辑。</strong>实现端口、握手、主程序生成及双站回放，让手工和自然语言通过同一个提案接口。通过 <a href="#AC-03">AC-03</a>、<a href="#AC-06">AC-06</a>、<a href="#AC-07">AC-07</a>。</li>
+          <li><strong>验证交付身份。</strong>从项目入口跑通真实 KUKA 工程的导入、两轮对话、回放、保存、构建与下载。原生交付证据按 <a href="#AC-08">AC-08</a> 记录。</li>
+        </ol>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收场景</h2>
+        <p>以下均为待执行的产品验收。每项保留输入、操作、预期结果和实际证据；已有单站归档只能证明其对应版本的离线工程。场景中的工程规模为推荐测试样本。</p>
+        <div class="case-list">
+          <article class="test" id="AC-01"><h3><span class="key">AC-01</span>项目入口与数据隔离</h3>
+            <p>从首页新建 A，再用导入入口建立 B。两边各有一个同名对象，在 B 建两个对话。修改 B，刷新并重开 A、B。应各自恢复规格、对话及构建记录；导入中缺失语义的对象标明待确认。使用 A 的身份查询 B 的归档应失败。</p>
+            <div class="refs"><a href="#P-01">P-01</a><a href="#P-02">P-02</a><a href="#D-01">D-01</a></div></article>
+          <article class="test" id="AC-02"><h3><span class="key">AC-02</span>双对话编辑冲突</h3>
+            <p>两个对话基于同一版本修改同一步。先接受甲，再接受乙，服务端应返回过期状态并保留乙的草稿。乙查看甲的差异、重算并确认后才能写入。重复提交已应用提案，版本和逻辑数量应保持一致。</p>
+            <div class="refs"><a href="#P-02">P-02</a><a href="#P-03">P-03</a><a href="#D-03">D-03</a></div></article>
+          <article class="test" id="AC-03"><h3><span class="key">AC-03</span>同名步骤的自然语言修改</h3>
+            <p>使用 ST60 初始规格提出图示的“从断点续作”要求。核对仅步骤 53 提议 300 → 500 ms。在满足其余前提的同一组扫描里，400 ms 连续完成信号应使原版进入 54，提案仍停在 53。另开项目级对话说“换电确认改为半秒”，应列出 53 与 61 供选择。</p>
+            <div class="refs"><a href="#B-02">B-02</a><a href="#N-02">N-02</a><a href="#N-03">N-03</a><a href="#D-04">D-04</a></div></article>
+          <article class="test" id="AC-04"><h3><span class="key">AC-04</span>复杂工程中的跨区阻塞</h3>
+            <p>建议准备 3 个工艺区域、24 个执行站、一个多处引用的公共信号和一条跨区联锁。在回放中让加工站缺少许可。从折叠总图定位阻塞条件，跳到提供端再返回；无关区域始终折叠。验收记录包含条件名、两端身份、扫描值和返回后的视口。</p>
+            <div class="refs"><a href="#B-01">B-01</a><a href="#G-01">G-01</a><a href="#G-02">G-02</a><a href="#G-03">G-03</a><a href="#G-04">G-04</a></div></article>
+          <article class="test" id="AC-05"><h3><span class="key">AC-05</span>收线可逆，布局稳定</h3>
+            <p>展开“工件交接”，逐条核对请求、回执与数据的身份，再从关系表跳到同一端点。移动、折叠并保存布局，重开后比较规格指纹、版本和 SCL 指纹，三项均应一致。随后预览一项局部修改，未受影响的已有节点坐标应一致。</p>
+            <div class="refs"><a href="#G-01">G-01</a><a href="#G-02">G-02</a><a href="#G-05">G-05</a><a href="#D-02">D-02</a></div></article>
+          <article class="test" id="AC-06"><h3><span class="key">AC-06</span>从一句话建出双站握手</h3>
+            <p>新建项目，输入“上料站发出就绪后，加工站接收任务并回执”。确认握手保持与复位条件后生成两个独立工站。回放就绪持续多个扫描、回执、复位及第二次就绪；每次交接只启动一次加工，两个站的状态能分别观察。检查生成代码的端口写入方与图一致。</p>
+            <div class="refs"><a href="#B-01">B-01</a><a href="#N-01">N-01</a><a href="#D-02">D-02</a></div></article>
+          <article class="test" id="AC-07"><h3><span class="key">AC-07</span>手工与 AI 接力及失败回退</h3>
+            <p>手工连接兼容端口并应用，再让 AI 在这条关系上插入等待步骤。图、提案与编译预览应指向同一端点。尝试类型不符的连接，再提交含悬空引用的跨站提案；错误能定位到端点，重新加载后两站均保留最近一次成功版本。</p>
+            <div class="refs"><a href="#B-03">B-03</a><a href="#N-01">N-01</a><a href="#N-03">N-03</a><a href="#D-03">D-03</a></div></article>
+          <article class="test" id="AC-08"><h3><span class="key">AC-08</span>同一 KUKA 版本的离线交付</h3>
+            <p>导入可执行 KUKA 工作区，在一个对话提出续作时长修改，在另一对话查看同站。回放、应用并构建修改后的保存版本。核对构建回执、原生及重开编译结果、归档哈希；再保存另一版本，原归档应标为历史，下载仍对应原快照。记录现场 IO 待绑定状态。</p>
+            <div class="refs"><a href="#P-01">P-01</a><a href="#P-02">P-02</a><a href="#N-03">N-03</a><a href="#D-04">D-04</a></div></article>
+        </div>
+      </section>
+      <footer>工程依据　<a href="../af-workspace/stations/ST60.yaml">KUKA 工站规格</a> · <a href="af_plc_v3_0_next_steps.md">编译与离线交付进展</a> · <a href="af_plc_v3_0_dev_plan.md">v3.0 开发计划</a></footer>
+    </main>
+  </div>
+</body>
+</html>

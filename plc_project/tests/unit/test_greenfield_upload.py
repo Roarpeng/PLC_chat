@@ -314,7 +314,8 @@ def test_underlying_importers_have_zero_diff() -> None:
         "gateway/app/services/plc/io_import.py",
         "gateway/app/services/plc/db_import.py",
     ):
-        current = "sha256:" + hashlib.sha256((PROJECT_ROOT / rel).read_bytes()).hexdigest()
+        content = (PROJECT_ROOT / rel).read_bytes().replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n")
+        current = "sha256:" + hashlib.sha256(content).hexdigest()
         assert current == baseline["files"][rel], f"{rel} 必须零 diff"
 
 

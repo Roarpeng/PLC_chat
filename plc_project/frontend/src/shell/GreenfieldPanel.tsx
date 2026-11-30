@@ -47,10 +47,10 @@ export interface GreenfieldPanelProps {
 type ViewTab = "step_flow" | "flow" | "seq" | "state";
 
 const TABS: Array<{ key: ViewTab; label: string }> = [
-  { key: "step_flow", label: "步序流程图 (Mermaid)" },
-  { key: "flow", label: "AF 层级与手动连线" },
-  { key: "seq", label: "时序与异常联动" },
-  { key: "state", label: "PackML 模式与状态机" },
+  { key: "step_flow", label: "步序流程" },
+  { key: "flow", label: "AF 层级" },
+  { key: "seq", label: "时序" },
+  { key: "state", label: "模式与状态" },
 ];
 
 function asArray(value: unknown): Array<Record<string, unknown>> {
@@ -135,7 +135,7 @@ export const GreenfieldPanel: React.FC<GreenfieldPanelProps> = ({
   const [tab, setTab] = useState<ViewTab>("step_flow");
   const [kind, setKind] = useState<string>(legalKinds[0] ?? "E_MSG_STEP");
   const [showMermaidSource, setShowMermaidSource] = useState<boolean>(false);
-  const [hwCollapsed, setHwCollapsed] = useState<boolean>(false);
+  const [hwCollapsed, setHwCollapsed] = useState<boolean>(true);
   const [editingStepId, setEditingStepId] = useState<string>("");
   const [condDraft, setCondDraft] = useState<string>("");
   const [actionDraft, setActionDraft] = useState<string>("");
@@ -199,8 +199,8 @@ export const GreenfieldPanel: React.FC<GreenfieldPanelProps> = ({
       <section className="gf-hw-pane" data-ui="greenfield-hardware-pane">
         <div className="gf-pane-header">
           <div className="gf-pane-header__title">
-            <span className="gf-pane-step-tag">上区 · 硬件拓扑（逻辑级占位）</span>
-            <span>{hwCollapsed ? "已收起——具体物理组态在博途中完成" : "PLC 机架模块 / PROFINET 机器人 / TCP 上位机与 CM 驱动挂载"}</span>
+            <span className="gf-pane-step-tag">硬件拓扑</span>
+            <span>{hwCollapsed ? "按需展开与绑定" : "逻辑占位 · 物理组态在博途中完成"}</span>
           </div>
           <div className="gf-pane-header__meta">
             <button
@@ -349,7 +349,7 @@ export const GreenfieldPanel: React.FC<GreenfieldPanelProps> = ({
       {/* ==================== 下半区：对话生成 Mermaid 逻辑 ==================== */}
       <section className="gf-logic-pane" data-ui="greenfield-logic-pane">
         {/* 工艺对话输入条 */}
-        <div className="gf-prompt-bar" data-ui="greenfield-chat">
+        {!ir && <div className="gf-prompt-bar" data-ui="greenfield-chat">
           <span className="gf-pane-step-tag">下区 · 对话生成 Mermaid 逻辑</span>
           <input
             type="text"
@@ -372,7 +372,7 @@ export const GreenfieldPanel: React.FC<GreenfieldPanelProps> = ({
           >
             生成首版结构图
           </button>
-        </div>
+        </div>}
 
         {/* 视图切换栏 + Mermaid 源码开关 */}
         <div className="gf-tabs">
@@ -430,7 +430,8 @@ export const GreenfieldPanel: React.FC<GreenfieldPanelProps> = ({
 
               {/* 步序流程图交互编辑栏（修改步序条件/动作或从右侧绑定变量后实时重绘 Mermaid） */}
               {tab === "step_flow" && stepNodes.length > 0 && (
-                <div className="gf-step-inspector">
+                <details className="gf-step-inspector">
+                  <summary className="gf-step-inspector-summary">步序条件与变量绑定</summary>
                   <div className="gf-step-pills">
                     <span className="gf-muted">点击步序设为右侧变量绑定目标：</span>
                     {stepNodes.map((st) => {
@@ -508,7 +509,7 @@ export const GreenfieldPanel: React.FC<GreenfieldPanelProps> = ({
                       </div>
                     </div>
                   )}
-                </div>
+                </details>
               )}
             </div>
           )}

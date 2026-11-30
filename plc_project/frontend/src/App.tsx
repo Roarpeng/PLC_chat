@@ -290,8 +290,18 @@ const ChangeLogIcon: React.FC = () => (
 );
 
 const App: React.FC = () => {
-  /* Greenfield 独立通道（与既有工作台互不触发） */
-  const [channel, setChannel] = useState<"workbench" | "greenfield">("workbench");
+  /* Greenfield 独立通道（默认进入项目蓝图工作台；显式 ?workspace=legacy 切回旧版工作台） */
+  const [channel, setChannel] = useState<"workbench" | "greenfield">(() =>
+    new URLSearchParams(window.location.search).get("workspace") === "legacy" ? "workbench" : "greenfield");
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (channel === "greenfield") {
+      if (url.searchParams.get("workspace") === "legacy") url.searchParams.delete("workspace");
+    } else {
+      url.searchParams.set("workspace", "legacy");
+    }
+    window.history.replaceState(null, "", url);
+  }, [channel]);
   const [greenfieldPrompt, setGreenfieldPrompt] = useState<string>("");
   /* 画布与会话 */
   const [canvas, setCanvas] = useState<CanvasStateData>(() => blankCanvas(""));
@@ -2713,10 +2723,10 @@ const App: React.FC = () => {
         <button
           className="topbar__toggle"
           onClick={() => setChannel("greenfield")}
-          aria-label="新建工程画布"
-          title="打开三区域新建工程画布（上区硬件拓扑 · 下区工艺 Mermaid 逻辑 · 右区绑定变量）"
+          aria-label="工站工程工作台"
+          title="打开工站步骤、变更提案、场景回放与 V19 工程交付"
         >
-          + 新建工程
+          工站工程
         </button>
 
         {/* 工程进度看板:单一数据源作业/进度视图(/jobs + /brief + /export) */}

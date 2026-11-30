@@ -340,6 +340,12 @@ def chat_turn(session: Any, message: str) -> dict[str, Any]:
         raise GreenfieldError("消息内容为空", code="GF_CHAT_EMPTY")
     session.add_message("user", "text", text)
 
+    from plc_engine.af.tool_cell import recognizes
+    if (session.ir is None and recognizes(text)) or (session.ir is not None and session.ir.tool_cell is not None):
+        from gateway.app.services.plc import tool_cell_service
+        msg = tool_cell_service.update(session, text)
+        return {"state": svc.state_payload(session), "reply": msg["text"], "message": msg}
+
     # 分支一：尚无首版规格 —— 短问句/问候按使用引导回复；否则消息即工艺描述，
     # 优先 LLM 结构化解析出丰富首版；未配置/失败则回退确定性 planner（零 LLM 依赖）。
     if session.ir is None:

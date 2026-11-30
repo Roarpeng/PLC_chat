@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -472,30 +473,47 @@ def _payload_from_stdio(stdout: str, stderr: str, returncode: int) -> dict[str, 
     return payload
 
 
+def _run_openness_command(cmd: list[str], cwd: str, timeout_s: int) -> subprocess.CompletedProcess:
+    # TIA descendants can retain inherited stdout pipes after the CLI times out.
+    # File-backed capture lets timeout handling finish without waiting for those descendants.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        process = subprocess.Popen(cmd, stdout=stdout, stderr=stderr, cwd=cwd)
+        try:
+            process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            if os.name == "nt":
+                try:
+                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
+            stdout.seek(0)
+            stderr.seek(0)
+            exc.output = stdout.read().decode("utf-8", errors="replace")
+            exc.stderr = stderr.read().decode("utf-8", errors="replace")
+            raise
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(
+            process.args, process.returncode,
+            stdout.read().decode("utf-8", errors="replace"),
+            stderr.read().decode("utf-8", errors="replace"),
+        )
+
+
 def openness_cli(
     *cli_args: str,
     timeout_s: int = 600,
 ) -> dict[str, Any]:
     """Run `TiaOpenness.Server --cli ...` and parse JSON stdout."""
     cmd, cwd, may_retry_build = _openness_command(*cli_args)
-    completed = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-        cwd=cwd,
-    )
+    completed = _run_openness_command(cmd, cwd, timeout_s)
     if completed.returncode != 0 and may_retry_build and "--no-build" in cmd:
         cmd = [a for a in cmd if a != "--no-build"]
-        completed = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-            cwd=cwd,
-        )
+        completed = _run_openness_command(cmd, cwd, timeout_s)
     return _payload_from_stdio(completed.stdout or "", completed.stderr or "", completed.returncode)
 
 

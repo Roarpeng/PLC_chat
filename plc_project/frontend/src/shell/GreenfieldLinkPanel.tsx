@@ -150,7 +150,7 @@ export const GreenfieldLinkPanel: React.FC<GreenfieldLinkPanelProps> = ({
       {/* 顶部：外部文档解析与锁定状态 */}
       <div className="gf-var-header">
         <div className="gf-var-header__top">
-          <span className="gf-pane-step-tag">右区 · 绑定变量</span>
+          <span className="gf-pane-step-tag">变量绑定</span>
           <label className="gf-btn gf-btn--xs gf-btn--primary">
             + 上传外部文档 (PDF/XLSX/CSV/SCL)
             <input
@@ -231,7 +231,7 @@ export const GreenfieldLinkPanel: React.FC<GreenfieldLinkPanelProps> = ({
           </div>
         ) : (
           <div className="gf-muted">
-            可上传外部 PDF/Excel IO 表与 DB 文档，或点击顶栏「载入参考实例」
+            上传外部 IO 表与 DB 文档，或从「工程文件」载入参考实例。
           </div>
         )}
       </div>
@@ -290,7 +290,7 @@ export const GreenfieldLinkPanel: React.FC<GreenfieldLinkPanelProps> = ({
           className={activeTab === "rules" ? "gf-var-tab gf-var-tab--active" : "gf-var-tab"}
           onClick={() => setActiveTab("rules")}
         >
-          校验 {report?.ok ? "通过" : `(${violations.length})`}
+          校验 {report?.open_questions.length ? `待确认 ${report.open_questions.length}` : report?.ok ? "通过" : `(${violations.length})`}
         </button>
       </div>
 
@@ -300,7 +300,7 @@ export const GreenfieldLinkPanel: React.FC<GreenfieldLinkPanelProps> = ({
           <>
             {filteredIo.length === 0 ? (
               <div className="gf-muted gf-var-empty">
-                暂无匹配的外部 IO 变量（上传 PLC_IO.pdf / CSV 或点击顶栏「载入参考实例」）
+                暂无匹配变量。上传 IO 表，或从「工程文件」载入参考实例。
               </div>
             ) : (
               filteredIo.map((item) => {
@@ -385,7 +385,7 @@ export const GreenfieldLinkPanel: React.FC<GreenfieldLinkPanelProps> = ({
 
             {filteredDbs.length === 0 ? (
               <div className="gf-muted gf-var-empty">
-                暂无外部冻结 DB（上传 KUKA_DATA.pdf / PC_DATA.pdf / SCL 或点击顶栏「载入参考实例」）
+                暂无外部冻结 DB。上传 DB 资料，或从「工程文件」载入参考实例。
               </div>
             ) : (
               filteredDbs.map((db) => (
@@ -493,7 +493,7 @@ export const GreenfieldLinkPanel: React.FC<GreenfieldLinkPanelProps> = ({
                 重新校验
               </button>
               {!report && <div className="gf-muted">尚未生成规格</div>}
-              {report?.ok && <div className="gf-ok">全部通过，可以继续确认并生成标准 AF 工程</div>}
+              {report?.ok && !report.open_questions.length && <div className="gf-ok">结构校验通过，可以查看工程摘要。</div>}
               {violations.map((item, index) => (
                 <div className="gf-bad" key={`${item.code}-${index}`}>
                   <span className="gf-bad__code">{item.code}</span>

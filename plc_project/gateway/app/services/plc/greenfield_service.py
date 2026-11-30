@@ -153,6 +153,11 @@ def draft_from_prompt(
     prompt 为空时用 ``build_sample_ir()`` 产出与 ``03-first-mermaid.md``
     完全一致的基准首版，供用户直接手动连线。
     """
+    from plc_engine.af.tool_cell import recognizes
+    if (session.ir is None and recognizes(prompt)) or (session.ir and session.ir.tool_cell is not None):
+        from gateway.app.services.plc import tool_cell_service
+        tool_cell_service.update(session, prompt)
+        return state_payload(session)
     if session.stage is GreenfieldStage.LINKABLE:
         session.transition_stage(GreenfieldStage.DRAFT)
     session.assert_gate("draft")

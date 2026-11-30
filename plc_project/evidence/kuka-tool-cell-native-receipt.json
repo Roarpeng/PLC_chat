@@ -1,0 +1,185 @@
+{
+  "scope": "Symbolic offline dispatcher and assertion harness",
+  "tia_version": "V19",
+  "cpu": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5",
+  "spec_hash": "0985232145ec51f53b2c23096fe51c040a88faeac00b94284902a75cf0679573",
+  "hardware_bindings": "pending",
+  "runtime_assertions": "not_executed",
+  "ok": true,
+  "source_sha256": "94981321169e23e682ddeecca1a0c82da124743366d27c2b38500302e426b32a",
+  "ob_sha256": "327eb7605b432243a1891bbb5966ed0e1e433d5978eb42a350d87ec632d6a470",
+  "native": {
+    "ok": true,
+    "stages": [
+      {
+        "stage": "create",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Cell\\KUKA_AI_Cell.ap19",
+          "projectName": "KUKA_AI_Cell",
+          "api": "Projects.Create(DirectoryInfo, String)",
+          "message": "Created via Projects.Create(DirectoryInfo, String)"
+        }
+      },
+      {
+        "stage": "device",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "api": "Devices.CreateWithItem(typeIdentifier, name, deviceName)",
+          "deviceName": "AcceptancePLC",
+          "typeIdentifier": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5",
+          "orderNumber": "6ES7 511-1AK01-0AB0",
+          "version": "V2.5",
+          "message": "Device 'AcceptancePLC' (OrderNumber:6ES7 511-1AK01-0AB0/V2.5) created successfully."
+        }
+      },
+      {
+        "stage": "source",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "sclPath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Acceptance.scl",
+          "sourceName": "KUKA_AI_Acceptance.scl",
+          "overwrite": true,
+          "generatedNames": [],
+          "api": "ExternalSourceGroup.ExternalSources.CreateFromFile + GenerateBlocksFromSource",
+          "message": "Generated blocks from KUKA_AI_Acceptance.scl (GenerateBlocksFromSource)."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\OB1.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "Main"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): Main."
+        }
+      },
+      {
+        "stage": "compile",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "apiAvailable": true,
+          "state": "Warning",
+          "errorCount": 0,
+          "warningCount": 74,
+          "inconsistentBlocks": [
+            "Compiling finished (errors: 0; warnings: 74)"
+          ],
+          "message": "Compile State=Warning errors=0 warnings=74"
+        }
+      },
+      {
+        "stage": "save",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Cell\\KUKA_AI_Cell.ap19",
+          "projectName": "KUKA_AI_Cell",
+          "message": "Project saved."
+        }
+      },
+      {
+        "stage": "archive",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Cell\\KUKA_AI_Cell.ap19",
+          "archivePath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\archive\\KUKA_AI_Cell.zap19",
+          "message": "Project archived to C:\\Users\\vboxuser\\Desktop\\01\\Validated\\archive\\KUKA_AI_Cell.zap19"
+        }
+      },
+      {
+        "stage": "close",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "api": "Project.Close()",
+          "message": "Project closed."
+        }
+      },
+      {
+        "stage": "reopen",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Cell\\KUKA_AI_Cell.ap19",
+          "projectName": "KUKA_AI_Cell",
+          "plcName": "AcceptancePLC",
+          "deviceName": "AcceptancePLC",
+          "message": "Project opened via TIA Openness."
+        }
+      },
+      {
+        "stage": "blocks",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "plcName": "AcceptancePLC",
+          "count": 5,
+          "blocks": [
+            {
+              "name": "Main",
+              "type": "OB",
+              "path": "Main",
+              "programmingLanguage": "LAD",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Main",
+              "type": "FB",
+              "path": "FB_AF_Main",
+              "programmingLanguage": "SCL",
+              "number": 2,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_ST60_Auto",
+              "type": "FB",
+              "path": "FB_ST60_Auto",
+              "programmingLanguage": "SCL",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_ST60_Data",
+              "type": "DB",
+              "path": "DB_ST60_Data",
+              "programmingLanguage": "DB",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Main_DB",
+              "type": "DB",
+              "path": "FB_AF_Main_DB",
+              "programmingLanguage": "DB",
+              "number": 2,
+              "knowHowProtected": false
+            }
+          ],
+          "byType": {
+            "FB": 2,
+            "DB": 2,
+            "OB": 1
+          }
+        }
+      }
+    ],
+    "project": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Cell\\KUKA_AI_Cell.ap19",
+    "_exit_code": 0
+  },
+  "project": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\KUKA_AI_Cell\\KUKA_AI_Cell.ap19",
+  "archive": "C:\\Users\\vboxuser\\Desktop\\01\\Validated\\archive\\KUKA_AI_Cell.zap19",
+  "archive_sha256": "4dedd2c2c95a34f58c42ae71e2951871dd45a11dac509179a9cb49a1e7108945"
+}

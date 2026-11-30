@@ -17,6 +17,7 @@ from plc_engine.af import (
     AfProject,
     AfUnit,
     generate_af_project_blocks,
+    get_startup_zip,
     lint_af_canvas,
     plan_af_project_from_spec,
 )
@@ -286,6 +287,10 @@ def test_api_generate_af_from_requirement_e2e(client: TestClient):
 
 def test_api_new_project_with_af_template(client: TestClient):
     """Test creating a new project initialized with official AF V1.2 template."""
+    try:
+        get_startup_zip()
+    except FileNotFoundError:
+        pytest.skip("official AF V1.2 startup archive is not installed")
     resp = client.post(
         "/api/v1/plc/canvas/projects/new",
         json={"project_name": "AfAutoProject", "template": "af_v1_2"},

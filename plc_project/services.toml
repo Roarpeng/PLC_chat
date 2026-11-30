@@ -11,7 +11,7 @@
 # - openness 桥不需要登记——网关每次操作自行 spawn、干完退出（spawn-per-call）。
 
 [services.gateway]
-start = "uv run --no-project --with fastapi --with uvicorn --with pydantic-settings --with python-multipart --with httpx -- python -m uvicorn gateway.app.main:app --host 127.0.0.1 --port 8000 --log-level warning"
+start = "uv run --no-project --with fastapi --with uvicorn --with pydantic-settings --with python-multipart --with httpx --with pyyaml --with openpyxl -- python -m uvicorn gateway.app.main:app --host 127.0.0.1 --port 8000 --log-level warning"
 cwd = "."
 health = "http://127.0.0.1:8000/health"
 health_timeout = 120
@@ -52,6 +52,6 @@ health_timeout = 90
 idle_timeout = 3600
 
 [services.gateway_test]
-start = "uv run --no-project --with pytest --with fastapi --with pydantic-settings --with python-multipart --with httpx --with uvicorn -- python -m pytest tests/unit -q"
+start = "uv run --no-project --with pytest --with fastapi --with pydantic-settings --with python-multipart --with httpx --with uvicorn --with pyyaml --with openpyxl -- python -m pytest tests/unit -q"
 cwd = "."
 once = true

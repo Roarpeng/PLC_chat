@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -60,6 +61,11 @@ def native_source(files: dict[str, str]) -> str:
     return "\n".join(text.rstrip("\n") + "\n" for name, text in sorted(files.items()) if "/scl/" in name)
 
 
+def native_source_bytes(files: dict[str, str]) -> bytes:
+    """Use the same BOM and platform newline bytes for previews and native receipts."""
+    return native_source(files).replace("\n", os.linesep).encode("utf-8-sig")
+
+
 def ob1_xml(title: str, tia_version: str) -> str:
     xml = _render_ob_xml(
         ob_name="Main", ob_number=1, secondary_type="ProgramCycle",
@@ -84,7 +90,7 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
 
     output.mkdir(parents=True, exist_ok=True)
     source = output / f"{name}.scl"
-    source.write_text(native_source(compiled["files"]), encoding="utf-8-sig")
+    source.write_bytes(native_source_bytes(compiled["files"]))
     ob = output / "OB1.xml"
     ob.write_text(ob1_xml(ws.cell.title or ws.cell.name, profile["tia_version"]), encoding="utf-8")
 
@@ -112,14 +118,20 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
         receipt["ok"] = bool(result.get("ok"))
         stages = {stage["stage"]: stage.get("result") or {} for stage in result.get("stages", [])}
         compile_stage = stages.get("compile", {})
-        receipt["compile"] = {key: compile_stage.get(key) for key in ("state", "errorCount", "warningCount")}
-        listing = stages.get("blocks", {})
-        actual = sorted(block["name"] for block in listing.get("blocks", []))
+        receipt["compile"] = {key: compile_stage.get(key) for key in
+                              ("state", "errorCount", "warningCount", "messages")}
         # 列块命令只列 OB、FB、FC、DB，不列 PLC 数据类型，所以数据类型不进这份清单
         program_blocks = sorted(set(compiled["manifest"]["blocks"]) - set(UDT_BLOCKS) | {"Main"})
         receipt["expected_program_blocks"] = program_blocks
-        receipt["missing_blocks"] = sorted(set(program_blocks) - set(actual))
-        if receipt["missing_blocks"]:
+        if not receipt["ok"]:
+            failed = next((stage for stage in result.get("stages", []) if not stage.get("ok")), {})
+            failure = (failed.get("result") or {}).get("error") or {}
+            receipt["error"] = f"{failed.get('stage', '原生构建')}阶段失败：{failure.get('message') or result.get('error') or failure}"
+        else:
+            listing = stages.get("blocks", {})
+            actual = sorted(block["name"] for block in listing.get("blocks", []))
+            receipt["missing_blocks"] = sorted(set(program_blocks) - set(actual))
+        if receipt.get("missing_blocks"):
             receipt["ok"] = False
             receipt["error"] = f"重开工程缺少预期的块：{receipt['missing_blocks']}"
         archive = output / "archive" / f"{name}.zap19"
@@ -134,7 +146,8 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
             # 数据类型不出现在块清单里。重开后再编译一次，0 错才能证明它们确实随归档保存了
             again = openness_cli("compile-plc", "--project", receipt["project"], timeout_s=timeout_s)
             after = again.get("compile") or {}
-            receipt["compile_after_reopen"] = {key: after.get(key) for key in ("state", "errorCount", "warningCount")}
+            receipt["compile_after_reopen"] = {key: after.get(key) for key in
+                                               ("state", "errorCount", "warningCount", "messages")}
             if after.get("errorCount") != 0:
                 receipt["ok"] = False
                 receipt["error"] = f"重开后再次编译有错误，PLC 数据类型可能没有随归档保存：{receipt['compile_after_reopen']}"

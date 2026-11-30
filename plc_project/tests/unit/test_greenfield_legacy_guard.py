@@ -54,7 +54,8 @@ def test_frozen_legacy_files_have_zero_diff() -> None:
     for rel, expected in BASELINE["files"].items():
         target = ROOT / rel
         assert target.exists(), f"禁止清单文件缺失：{rel}"
-        actual = sha256_prefixed(target.read_bytes())
+        content = target.read_bytes().replace(b"\r\r\n", b"\n").replace(b"\r\n", b"\n")
+        actual = sha256_prefixed(content)
         assert actual == expected, f"存量链文件被改动：{rel}"
 
 

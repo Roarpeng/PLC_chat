@@ -61,6 +61,39 @@ def test_workspace_compiles_twice_with_identical_output(workspace: Workspace) ->
     assert first.alarms == second.alarms
 
 
+def test_source_map_resolves_step_and_combined_source_lines(workspace: Workspace) -> None:
+    import json
+
+    compiled = build.compile_workspace(workspace)
+    mapping = json.loads(compiled["files"]["generated/source-map.json"])
+    assert mapping["spec_hash"] == workspace.spec_hash()
+    source = compiled["files"]["generated/scl/10_FB_ST60_Auto.scl"]
+    line_no = next(i for i, line in enumerate(source.splitlines(), 1)
+                   if "#tmp_bReturn := TRUE;" in line)
+    entry = next(item for item in mapping["entries"] if
+                 item["scl_file"] == "generated/scl/10_FB_ST60_Auto.scl"
+                 and item["scl_line"] == line_no)
+    assert (entry["yaml_file"], entry["step"], entry["field"]) == (
+        "stations/ST60.yaml", 61, "wait",
+    )
+    assert entry["yaml_line"] > 0
+    assert mapping["entries"][0]["native_line"] == 1
+    assert all(a["native_line"] < b["native_line"] for a, b in
+               zip(mapping["entries"], mapping["entries"][1:]))
+
+
+def test_source_map_uses_station_yaml_filename_not_station_id(tmp_path: Path) -> None:
+    import json
+
+    shutil.copytree(WORKSPACE, tmp_path / "workspace", ignore=shutil.ignore_patterns("generated"))
+    renamed = tmp_path / "workspace" / "stations" / "tool_cell.yaml"
+    (tmp_path / "workspace" / "stations" / "ST60.yaml").rename(renamed)
+    compiled = build.compile_workspace(Workspace(tmp_path / "workspace"))
+    mapping = json.loads(compiled["files"]["generated/source-map.json"])
+    assert any(row.get("step") == 61 and row["yaml_file"] == "stations/tool_cell.yaml"
+               for row in mapping["entries"])
+
+
 def test_block_order_respects_dependencies(workspace: Workspace) -> None:
     blocks = compile_workspace(workspace).blocks
     assert blocks[:3] == ["UDT_RobotCmd", "UDT_RobotSts", "UDT_AF_Alarm"]
@@ -102,6 +135,26 @@ def test_station_block_contains_the_engine_skeleton(workspace: Workspace) -> Non
         'i_Robot_i_Sts : "UDT_RobotSts"', "#o_x_FaultStation := #stat_Alarm.o_First.Station;",
     ):
         assert needle in text, needle
+
+
+def test_return_steps_wait_before_popping_and_idle_zero_is_reachable(workspace: Workspace) -> None:
+    text = compile_workspace(workspace).files["generated/scl/10_FB_ST60_Auto.scl"]
+    battery_return = text.split("          61:", 1)[1].split("          100:", 1)[0]
+    assert "#tmp_bWaitCond := #i_s_BattSt_SwapDone;" in battery_return
+    assert "#tmp_tWaitPt := T#300ms;" in battery_return
+    assert "#tmp_bReturn := TRUE;" in battery_return
+    assert "#stat_iStep := #stat_iRet" not in battery_return
+    assert "IF (NOT #tmp_bJump) AND #tmp_bHasNext THEN" in text
+    assert "IF #tmp_bReturn THEN" in text
+    assert "#stat_iStep := #stat_iRet[#stat_iRetSp];" in text
+    idle_return = text.split("          130:", 1)[1].split("          200:", 1)[0]
+    assert "#tmp_bHasNext := TRUE;" in idle_return
+    assert "#tmp_iNext := 0;" in idle_return
+    enter = text.index("#tmp_bEnter := (#stat_iStep <> #stat_iPrevStep);")
+    remember = text.index("#stat_iPrevStep := #stat_iStep;")
+    dispatch = text.index("CASE #stat_iStep OF")
+    assert enter < remember < dispatch
+    assert text.count("#stat_iPrevStep := #stat_iStep;") == 1
 
 
 def test_spec_hash_tracks_content(tmp_path: Path) -> None:
@@ -243,3 +296,313 @@ def test_cli_check_mode_reports_blocks(capsys: pytest.CaptureFixture[str]) -> No
     assert build.main([str(WORKSPACE), "--check"]) == 0
     reported = capsys.readouterr().out
     assert '"FB_ST60_Auto"' in reported and '"DB_AF_OPC_Diag"' in reported
+
+
+def _two_station_files(
+    *,
+    registry: str | None = None,
+    st01_steps: list[dict] | None = None,
+    st02_steps: list[dict] | None = None,
+    links: dict | None = None,
+    handshakes: dict | None = None,
+    host: dict | None = None,
+    st01_ports: dict | None = None,
+    st02_ports: dict | None = None,
+    st01_guards: list[dict] | None = None,
+    st01_devices: dict | None = None,
+    st02_devices: dict | None = None,
+    signals: dict | None = None,
+) -> dict[str, str]:
+    reg = registry if registry is not None else (WORKSPACE / "af-driver-registry.yaml").read_text(encoding="utf-8")
+    cell = {
+        "schema": "cell/1",
+        "af_version": "3.0",
+        "name": "TwoStationCell",
+        "title": "双站测试单元",
+        "profile": {"tia_version": "V19"},
+        "stations": {1: "上料站", 2: "加工站", 5: "外部供料", 9: "上位机接口"},
+        "components": {"供料位": {"station": 5, "number": 1}},
+        "problems": {"超时": 1},
+        "signals": signals if signals is not None else {},
+        "host": host if host is not None else {"status": {}, "step_station": "ST01", "fault_rule": "any"},
+        "links": links if links is not None else {
+            "Ready": {"source": "ST01.Ready", "target": "ST02.ReadyIn", "relation": "工件交接", "role": "request"},
+            "Ack": {"source": "ST02.Ack", "target": "ST01.AckIn", "relation": "工件交接", "role": "ack"},
+        },
+        "handshakes": handshakes if handshakes is not None else {
+            "Transfer": {
+                "relation": "工件交接",
+                "request": "Ready",
+                "ack": "Ack",
+                "request_hold": "until_ack",
+                "request_reset": "after_ack",
+                "ack_reset": "after_request_low",
+                "next_accept": "after_ack_low",
+            }
+        },
+    }
+    st01 = {
+        "schema": "station/1",
+        "station": "ST01",
+        "number": 1,
+        "name": "上料站",
+        "region": "ZoneA",
+        "devices": st01_devices or {},
+        "ports": st01_ports if st01_ports is not None else {
+            "Ready": {"direction": "out", "type": "Bool", "category": "command", "label": "就绪"},
+            "AckIn": {"direction": "in", "type": "Bool", "category": "feedback", "label": "回执"},
+        },
+        "guards": st01_guards or [],
+        "steps": st01_steps if st01_steps is not None else [
+            {"step": 0, "name": "空闲", "when": [{"if": "Host.Start", "goto": 10}]},
+            {"step": 10, "name": "发出就绪", "do": [{"set": "Port.Ready", "value": True}], "next": 20},
+            {"step": 20, "name": "等回执", "wait": "Port.AckIn", "next": 30},
+            {"step": 30, "name": "撤回就绪", "do": [{"set": "Port.Ready", "value": False}], "wait": "NOT Port.AckIn", "next": 0},
+        ],
+    }
+    st02 = {
+        "schema": "station/1",
+        "station": "ST02",
+        "number": 2,
+        "name": "加工站",
+        "region": "ZoneB",
+        "devices": st02_devices or {},
+        "ports": st02_ports if st02_ports is not None else {
+            "ReadyIn": {"direction": "in", "type": "Bool", "category": "command", "label": "就绪输入"},
+            "Ack": {"direction": "out", "type": "Bool", "category": "feedback", "label": "回执输出"},
+        },
+        "steps": st02_steps if st02_steps is not None else [
+            {"step": 0, "name": "等就绪", "when": [{"if": "Port.ReadyIn", "goto": 10}]},
+            {"step": 10, "name": "发回执", "do": [{"set": "Port.Ack", "value": True}], "next": 20},
+            {"step": 20, "name": "等请求复位", "wait": "NOT Port.ReadyIn", "next": 30},
+            {"step": 30, "name": "复位回执", "do": [{"set": "Port.Ack", "value": False}], "next": 0},
+        ],
+    }
+    return {
+        "af-driver-registry.yaml": reg,
+        "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
+        "stations/ST01.yaml": yaml.safe_dump(st01, allow_unicode=True, sort_keys=False),
+        "stations/ST02.yaml": yaml.safe_dump(st02, allow_unicode=True, sort_keys=False),
+    }
+
+
+def test_from_files_validates_two_station_handshake_and_optional_alarm_req() -> None:
+    minimal_reg = yaml.safe_dump({"version": 1, "archetypes": ["discrete"], "drivers": {}}, sort_keys=False)
+    files = _two_station_files(
+        registry=minimal_reg,
+        host={
+            "status": {
+                "St1Step": {"type": "Int", "value": "Step", "owner_station": "ST01"},
+                "St2Step": {"type": "Int", "value": "Step", "owner_station": "ST02"},
+            },
+            "step_station": "ST01",
+            "fault_rule": "any",
+        },
+    )
+    ws = Workspace.from_files(files)
+    assert ws.stations["ST01"].ports["Ready"].id == "ST01.Ready"
+    assert ws.stations["ST01"].ports["Ready"].category == "command"
+    assert ws.cell.links["Ready"].id == "Ready"
+    compiled = build.compile_workspace(ws)
+    main_scl = compiled["files"]["generated/scl/30_FB_AF_Main.scl"]
+    assert '"DB_AF_Links".ST01_Ready := "DB_ST01_Data".o_port_Ready;' in main_scl
+    assert '"DB_AF_OPC_Diag".ST01.iCurrentStep' in main_scl
+    assert '"DB_AF_OPC_Diag".ST02.iCurrentStep' in main_scl
+    assert '"DB_Host".Sts.St1Step := "DB_ST01_Data".o_x_St1Step;' in main_scl
+    assert '"DB_Host".Sts.St2Step := "DB_ST02_Data".o_x_St2Step;' in main_scl
+    assert "FB_AF_Alarm" not in compiled["manifest"]["blocks"]
+
+
+def test_cells_json_and_manifest_metadata(workspace: Workspace, tmp_path: Path) -> None:
+    import json
+
+    compiled = build.compile_workspace(workspace)
+    cells = json.loads(compiled["files"]["generated/cells.json"])
+    assert "ST60" in cells["executable_stations"]
+    assert cells["executable_stations"]["ST60"]["executable"] is True
+    assert cells["interfaces"]["5"]["node_type"] == "external_interface"
+    assert cells["interfaces"]["9"]["node_type"] == "host"
+    assert cells["interfaces"]["7"]["node_type"] == "device"
+    assert cells["interfaces"]["1"]["node_type"] == "location"
+    assert compiled["manifest"]["io_binding"] == "pending"
+    assert len(compiled["manifest"]["source_sha256"]) == 64
+
+    # When all signals carry physical addresses, io_binding becomes "bound"
+    root = _copy(tmp_path)
+    cell_path = root / "cell.yaml"
+    cell_data = yaml.safe_load(cell_path.read_text(encoding="utf-8"))
+    for idx, sg in enumerate(cell_data["signals"].values()):
+        sg["address"] = f"%{'I' if sg['dir'] == 'I' else 'Q'}{idx}.0"
+    cell_path.write_text(yaml.safe_dump(cell_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    bound_compiled = build.compile_workspace(Workspace(root))
+    assert bound_compiled["manifest"]["io_binding"] == "bound"
+
+
+def test_source_map_covers_guards_devices_and_main_links(workspace: Workspace) -> None:
+    import json
+
+    compiled = build.compile_workspace(workspace)
+    mapping = json.loads(compiled["files"]["generated/source-map.json"])
+    entries = mapping["entries"]
+    assert any(e.get("field") == "guards" and e["yaml_file"] == "stations/ST60.yaml" for e in entries)
+    assert any(e.get("field") == "device" and e.get("device") == "Robot" for e in entries)
+    assert any(e.get("step") == 53 and e.get("field") == "stable_ms" for e in entries)
+    assert any(e.get("step") == 53 and e.get("field") == "timeout_ms" for e in entries)
+    assert any(e.get("step") == 53 and e.get("field") == "then" for e in entries)
+
+    two = build.compile_workspace(Workspace.from_files(_two_station_files()))
+    two_map = json.loads(two["files"]["generated/source-map.json"])["entries"]
+    assert any(
+        e["scl_file"] == "generated/scl/30_FB_AF_Main.scl"
+        and e.get("field") == "links"
+        and e.get("link_id") == "Ready"
+        and e["yaml_file"] == "cell.yaml"
+        for e in two_map
+    )
+
+
+def test_structured_diagnostics_on_errors(tmp_path: Path) -> None:
+    # 1. Port type mismatch on link
+    bad_type = _two_station_files(
+        st02_ports={
+            "ReadyIn": {"direction": "in", "type": "Int"},
+            "Ack": {"direction": "out", "type": "Bool"},
+        },
+        st02_steps=[
+            {"step": 0, "when": [{"if": "Port.ReadyIn = 1", "goto": 10}]},
+            {"step": 10, "do": [{"set": "Port.Ack", "value": True}], "next": 20},
+            {"step": 20, "wait": "Port.ReadyIn = 0", "next": 30},
+            {"step": 30, "do": [{"set": "Port.Ack", "value": False}], "next": 0},
+        ],
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(bad_type)
+    diag = exc_info.value.diagnostics[0]
+    assert diag["code"] == "port_type_mismatch"
+    assert diag["link_id"] == "Ready"
+    assert diag["station"] == "ST02"
+    assert diag["port"] == "ReadyIn"
+
+    # 2. Dangling ref on link
+    dangling = _two_station_files(
+        links={
+            "Ready": {"source": "ST01.Ready", "target": "ST02.NoSuchPort", "relation": "工件交接", "role": "request"},
+            "Ack": {"source": "ST02.Ack", "target": "ST01.AckIn", "relation": "工件交接", "role": "ack"},
+        }
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(dangling)
+    assert exc_info.value.diagnostics[0]["code"] == "dangling_ref"
+    assert exc_info.value.diagnostics[0]["link_id"] == "Ready"
+    assert exc_info.value.diagnostics[0]["port"] == "NoSuchPort"
+
+    # 3. Illegal write to input port + step diagnostic
+    illegal_write = _two_station_files(
+        st02_steps=[
+            {"step": 0, "when": [{"if": "Port.ReadyIn", "goto": 10}]},
+            {"step": 10, "do": [{"set": "Port.ReadyIn", "value": False}, {"set": "Port.Ack", "value": True}], "next": 20},
+            {"step": 20, "wait": "NOT Port.ReadyIn", "next": 30},
+            {"step": 30, "do": [{"set": "Port.Ack", "value": False}], "next": 0},
+        ]
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(illegal_write)
+    d = exc_info.value.diagnostics[0]
+    assert d["code"] == "illegal_write"
+    assert d["station"] == "ST02"
+    assert d["step"] == 10
+    assert d["port"] == "ReadyIn"
+
+    # 4. Assignment RHS/LHS type mismatch & non-Bool wait
+    rhs_mismatch = _two_station_files(
+        st01_steps=[
+            {"step": 0, "when": [{"if": "Host.Start", "goto": 10}]},
+            {"step": 10, "do": [{"set": "Port.Ready", "value": 123}], "next": 20},
+            {"step": 20, "wait": "Port.AckIn", "next": 30},
+            {"step": 30, "do": [{"set": "Port.Ready", "value": False}], "wait": "NOT Port.AckIn", "next": 0},
+        ]
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(rhs_mismatch)
+    assert exc_info.value.diagnostics[0]["code"] == "type_mismatch"
+    assert exc_info.value.diagnostics[0]["step"] == 10
+
+    non_bool_wait = _two_station_files(
+        st01_steps=[
+            {"step": 0, "when": [{"if": "Host.Start", "goto": 10}]},
+            {"step": 10, "do": [{"set": "Port.Ready", "value": True}], "next": 20},
+            {"step": 20, "wait": "Host.JobNo", "next": 30},
+            {"step": 30, "do": [{"set": "Port.Ready", "value": False}], "wait": "NOT Port.AckIn", "next": 0},
+        ]
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(non_bool_wait)
+    assert exc_info.value.diagnostics[0]["code"] == "type_mismatch"
+    assert exc_info.value.diagnostics[0]["step"] == 20
+
+    # 5. Unreachable step diagnostic
+    root = _copy(tmp_path)
+    _edit_station(
+        root,
+        "  # ============ 取消 ============",
+        "  - { step: 777, name: 孤立步骤, next: 0 }\n\n  # ============ 取消 ============",
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace(root)
+    assert exc_info.value.diagnostics[0]["code"] == "unreachable_step"
+    assert exc_info.value.diagnostics[0]["step"] == 777
+
+    # 6. @DB.Member multi-writer conflict across stations
+    multi_db = _two_station_files(
+        st01_devices={"R1": {"driver": "robot_job", "io": {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"}}},
+        st02_devices={"R2": {"driver": "robot_job", "io": {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"}}},
+    )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(multi_db)
+    assert exc_info.value.diagnostics[0]["code"] == "multi_writer"
+    assert exc_info.value.diagnostics[0]["port"] == "@DB_Robot.Cmd"
+
+    # 7. Guard call without return_
+    guard_no_ret = _two_station_files(
+        st01_guards=[{"if": "Host.Cancel", "call": "ABORT"}],
+    )
+    # Add ABORT sequence to ST01
+    st01_data = yaml.safe_load(guard_no_ret["stations/ST01.yaml"])
+    st01_data["sequences"] = {"ABORT": 40}
+    st01_data["steps"].append({"step": 40, "return": True})
+    guard_no_ret["stations/ST01.yaml"] = yaml.safe_dump(st01_data, allow_unicode=True, sort_keys=False)
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(guard_no_ret)
+    assert exc_info.value.diagnostics[0]["code"] == "guard_call_missing_return"
+
+
+@pytest.mark.parametrize("case", ["drop_before_ack", "missing_ack_low", "ack_reset_before_req_low"])
+def test_handshake_behavioral_invariants_reject_violations(case: str) -> None:
+    if case == "drop_before_ack":
+        files = _two_station_files(
+            st01_steps=[
+                {"step": 0, "when": [{"if": "Host.Start", "goto": 10}]},
+                {"step": 10, "do": [{"set": "Port.Ready", "value": True}], "next": 30},
+                {"step": 30, "do": [{"set": "Port.Ready", "value": False}], "wait": "NOT Port.AckIn", "next": 0},
+            ]
+        )
+    elif case == "missing_ack_low":
+        files = _two_station_files(
+            st01_steps=[
+                {"step": 0, "when": [{"if": "Host.Start", "goto": 10}]},
+                {"step": 10, "do": [{"set": "Port.Ready", "value": True}], "next": 20},
+                {"step": 20, "wait": "Port.AckIn", "next": 30},
+                {"step": 30, "do": [{"set": "Port.Ready", "value": False}], "next": 0},
+            ]
+        )
+    else:
+        files = _two_station_files(
+            st02_steps=[
+                {"step": 0, "when": [{"if": "Port.ReadyIn", "goto": 10}]},
+                {"step": 10, "do": [{"set": "Port.Ack", "value": True}], "next": 30},
+                {"step": 30, "do": [{"set": "Port.Ack", "value": False}], "next": 0},
+            ]
+        )
+    with pytest.raises(SpecError) as exc_info:
+        Workspace.from_files(files)
+    assert exc_info.value.diagnostics[0]["code"] == "handshake_violation"

@@ -713,16 +713,23 @@ class GreenfieldIR(_GFEntity):
     edges: list[GFEdge] = field(default_factory=list)
     views: GFViews = field(default_factory=GFViews)
     spec_meta: GFSpecMeta = field(default_factory=GFSpecMeta)
+    tool_cell: dict[str, Any] | None = None
 
     # ---------- 序列化 ----------
 
     def to_dict(self) -> dict[str, Any]:
         """输出完整纯 JSON 结构（含 views / spec_meta / edges）。"""
-        return {f.name: _to_plain(getattr(self, f.name)) for f in fields(self)}
+        payload = {f.name: _to_plain(getattr(self, f.name)) for f in fields(self)}
+        if self.tool_cell is None:
+            payload.pop("tool_cell", None)
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "GreenfieldIR":
         """从 ``to_dict()`` 结果无损还原（往返无损）。"""
+        from dataclasses import asdict
+        from plc_engine.af.tool_cell import ToolCell
+        tool_cell = asdict(ToolCell.from_dict(data["tool_cell"])) if data.get("tool_cell") is not None else None
         return cls(
             project=_entity_of(data, "project", GFProject, GFProject()),
             ir_version=str(data.get("ir_version") or IR_VERSION),
@@ -739,6 +746,7 @@ class GreenfieldIR(_GFEntity):
             edges=_list_of(data, "edges", GFEdge),
             views=_entity_of(data, "views", GFViews, GFViews()),
             spec_meta=_entity_of(data, "spec_meta", GFSpecMeta, GFSpecMeta()),
+            tool_cell=tool_cell,
         )
 
     def _canonical_payload(self) -> dict[str, Any]:

@@ -1120,6 +1120,7 @@ public sealed class BlockService
                 State = state,
                 ErrorCount = errCount,
                 WarningCount = warnCount,
+                Messages = invoked.Messages,
                 InconsistentBlocks = failed ? CollectInconsistentBlockNames() : invoked.Inconsistent,
                 Message = message,
                 Error = failed
@@ -1178,8 +1179,47 @@ public sealed class BlockService
         string? ErrorCount,
         string? WarningCount,
         List<string> Inconsistent,
-        List<string>? ErrorEntries);
-
+        List<string>? ErrorEntries,
+        List<CompileMessageItem> Messages);
+
+    /// <summary>Recursively collect compiler warning and error messages with source locations.</summary>
+    internal static List<CompileMessageItem> ExtractCompilerMessages(object? result)
+    {
+        var found = new List<CompileMessageItem>();
+        if (result is null) return found;
+        var roots = GetProp(result, "Messages") ?? GetProp(result, "CompilerMessages") ?? GetProp(result, "Errors");
+        if (roots is IEnumerable items && roots is not string) Walk(items, 0);
+        return found;
+
+        void Walk(IEnumerable messages, int depth)
+        {
+            if (depth > 16) return;
+            foreach (var item in messages)
+            {
+                if (item is null || found.Count >= 200) break;
+                var state = StringProp(item, "State") ?? "";
+                var description = StringProp(item, "Description")
+                    ?? StringProp(item, "Message") ?? StringProp(item, "Text") ?? "";
+                if ((state.IndexOf("Warning", StringComparison.OrdinalIgnoreCase) >= 0
+                     || state.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0)
+                    && !string.IsNullOrWhiteSpace(description)
+                    && !description.TrimStart().StartsWith("Compiling finished", StringComparison.OrdinalIgnoreCase))
+                {
+                    found.Add(new CompileMessageItem
+                    {
+                        State = state,
+                        Path = StringProp(item, "Path") ?? "",
+                        Line = StringProp(item, "LineNumber") ?? StringProp(item, "Line") ?? "",
+                        Description = description,
+                    });
+                }
+                var nested = GetProp(item, "Messages") ?? GetProp(item, "CompilerMessages")
+                    ?? GetProp(item, "ChildMessages");
+                if (nested is IEnumerable children && nested is not string) Walk(children, depth + 1);
+            }
+        }
+    }
+
     /// <summary>
     /// 编译结果逐条错误(反射读 CompilerResult.Errors 集合,每条 Path/LineNumber/Text)。
     /// 只有序号没有条目时,69 个错误无从修起(真机 V16 案例:inconsistentBlocks
@@ -1230,7 +1270,7 @@ public sealed class BlockService
         }
         if (getService is null)
         {
-            return new CompileInvoke(false, "Compile skipped: GetService not found.", null, null, null, new(), null);
+            return new CompileInvoke(false, "Compile skipped: GetService not found.", null, null, null, new(), null, new());
         }
 
         Type? iCompilable = plc.GetType().Assembly.GetType("Siemens.Engineering.Compiler.ICompilable");
@@ -1244,19 +1284,19 @@ public sealed class BlockService
         }
         if (iCompilable is null)
         {
-            return new CompileInvoke(false, "Compile skipped: ICompilable type not found.", null, null, null, new(), null);
+            return new CompileInvoke(false, "Compile skipped: ICompilable type not found.", null, null, null, new(), null, new());
         }
 
         var service = getService.MakeGenericMethod(iCompilable).Invoke(plc, null);
         if (service is null)
         {
-            return new CompileInvoke(false, "Compile skipped: ICompilable service null.", null, null, null, new(), null);
+            return new CompileInvoke(false, "Compile skipped: ICompilable service null.", null, null, null, new(), null, new());
         }
 
         var compile = service.GetType().GetMethod("Compile", Type.EmptyTypes);
         if (compile is null)
         {
-            return new CompileInvoke(false, "Compile skipped: Compile() not found.", null, null, null, new(), null);
+            return new CompileInvoke(false, "Compile skipped: Compile() not found.", null, null, null, new(), null, new());
         }
 
         var result = compile.Invoke(service, null);
@@ -1271,7 +1311,8 @@ public sealed class BlockService
             errCount,
             warnCount,
             inconsistent,
-            ExtractCompilerErrorEntries(result));
+            ExtractCompilerErrorEntries(result),
+            ExtractCompilerMessages(result));
     }
 
     /// <summary>

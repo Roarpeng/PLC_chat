@@ -144,6 +144,8 @@ VERSION : 1.0
       tmp_bWaitCond : Bool;                             // 当前步骤的等待条件
       tmp_tWaitPt : Time;                               // 等待条件的稳定时间
       tmp_iNext : Int;                                  // 等待满足后去的步骤
+      tmp_bHasNext : Bool;                              // 当前步骤有后继或返回
+      tmp_bReturn : Bool;                               // 等待满足后返回调用方
       tmp_bHasTimeout : Bool;                           // 当前步骤有超时
       tmp_tTimeout : Time;                              // 当前步骤的超时时间
       tmp_iOnTimeout : Int;                             // 超时后去的步骤
@@ -240,10 +242,13 @@ VERSION : 1.0
       // ===== 3. 步序引擎 =====
       #tmp_bAlmRaise := FALSE;
       #tmp_bEnter := (#stat_iStep <> #stat_iPrevStep);
+      #stat_iPrevStep := #stat_iStep;
       #tmp_bJump := FALSE;
       #tmp_bWaitCond := FALSE;
       #tmp_tWaitPt := T#0ms;
       #tmp_iNext := 0;
+      #tmp_bHasNext := FALSE;
+      #tmp_bReturn := FALSE;
       #tmp_bHasTimeout := FALSE;
       #tmp_tTimeout := T#24h;
       IF (#stat_iStep <> 997) AND (#stat_iStep <> 998) AND (#stat_iStep <> 999) THEN
@@ -328,6 +333,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 11;
           11:
               // 校验任务
@@ -375,6 +381,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 12;
           12:
               // 判断末端工具
@@ -400,6 +407,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 20;
           20:
               // 取任务工具
@@ -423,6 +431,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 31;
           31:
               // 作业启动中
@@ -434,6 +443,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bRunning;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 32;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#60000ms;
@@ -451,6 +461,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bDone;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 100;
           40:
               // 生成换电请求
@@ -461,6 +472,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 41;
           41:
               // 记录请求编号
@@ -469,6 +481,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 42;
           42:
               // 决定是否受理
@@ -493,6 +506,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 50;
           50:
               // 中断作业
@@ -508,6 +522,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bSuspended;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 51;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#30000ms;
@@ -520,6 +535,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 52;
           52:
               // 去换电位
@@ -531,6 +547,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bInPos;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 53;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#120000ms;
@@ -539,6 +556,7 @@ VERSION : 1.0
               // 等待换电完成
               #tmp_bWaitCond := #i_s_BattSt_SwapDone;
               #tmp_tWaitPt := T#300ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 54;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#3600000ms;
@@ -553,6 +571,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 31;
           60:
               // 去换电位
@@ -564,19 +583,20 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bInPos;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 61;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#120000ms;
               #tmp_iOnTimeout := 999;
           61:
               // 等待换电完成
-              IF #tmp_bEnter THEN
-                  IF (#stat_iRetSp > 0) THEN
-                      #stat_iStep := #stat_iRet[#stat_iRetSp];
-                      #stat_iRetSp := #stat_iRetSp - 1;
-                      #tmp_bJump := TRUE;
-                  END_IF;
-              END_IF;
+              #tmp_bWaitCond := #i_s_BattSt_SwapDone;
+              #tmp_tWaitPt := T#300ms;
+              #tmp_bHasNext := TRUE;
+              #tmp_bReturn := TRUE;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#3600000ms;
+              #tmp_iOnTimeout := 999;
           100:
               // 作业完成
               IF #tmp_bEnter THEN
@@ -594,6 +614,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 110;
           110:
               // 等待下一单
@@ -605,6 +626,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := #i_p_NextTaskWait;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 120;
           120:
               // 放回工具前检查
@@ -624,6 +646,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 121;
           121:
               // 放回工具
@@ -645,6 +668,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bDone;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 0;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#120000ms;
@@ -657,6 +681,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bOpened;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 201;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#5000ms;
@@ -671,6 +696,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bWaitClamp;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 202;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#60000ms;
@@ -683,6 +709,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Clamp.o_bAtA;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 203;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#3000ms;
@@ -702,6 +729,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_ToolId.o_bValid;
               #tmp_tWaitPt := T#100ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 204;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#1000ms;
@@ -710,6 +738,7 @@ VERSION : 1.0
               // 机器人带工具离开
               #tmp_bWaitCond := #stat_Robot.o_bDone;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 205;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#60000ms;
@@ -718,6 +747,7 @@ VERSION : 1.0
               // 确认工具已取走
               #tmp_bWaitCond := NOT (#stat_Dock[#stat_v_DockNo].o_bToolPresent);
               #tmp_tWaitPt := T#300ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 206;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#3000ms;
@@ -727,12 +757,14 @@ VERSION : 1.0
               IF #tmp_bEnter THEN
                   #stat_cmdDock[#stat_v_DockNo].i_bOpen := FALSE;
                   #stat_cmdDock[#stat_v_DockNo].i_bClose := TRUE;
-                  IF (#stat_iRetSp > 0) THEN
-                      #stat_iStep := #stat_iRet[#stat_iRetSp];
-                      #stat_iRetSp := #stat_iRetSp - 1;
-                      #tmp_bJump := TRUE;
-                  END_IF;
               END_IF;
+              #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bClosed;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
+              #tmp_bReturn := TRUE;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#5000ms;
+              #tmp_iOnTimeout := 999;
           220:
               // 打开工具位
               IF #tmp_bEnter THEN
@@ -741,6 +773,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bOpened;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 221;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#5000ms;
@@ -755,6 +788,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bWaitRelease;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 222;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#60000ms;
@@ -763,6 +797,7 @@ VERSION : 1.0
               // 确认工具放到位
               #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bToolPresent;
               #tmp_tWaitPt := T#300ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 223;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#3000ms;
@@ -775,6 +810,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Clamp.o_bAtB;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 224;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#3000ms;
@@ -783,6 +819,7 @@ VERSION : 1.0
               // 机器人离开
               #tmp_bWaitCond := #stat_Robot.o_bDone;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 225;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#60000ms;
@@ -792,12 +829,14 @@ VERSION : 1.0
               IF #tmp_bEnter THEN
                   #stat_cmdDock[#stat_v_DockNo].i_bOpen := FALSE;
                   #stat_cmdDock[#stat_v_DockNo].i_bClose := TRUE;
-                  IF (#stat_iRetSp > 0) THEN
-                      #stat_iStep := #stat_iRet[#stat_iRetSp];
-                      #stat_iRetSp := #stat_iRetSp - 1;
-                      #tmp_bJump := TRUE;
-                  END_IF;
               END_IF;
+              #tmp_bWaitCond := #stat_Dock[#stat_v_DockNo].o_bClosed;
+              #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
+              #tmp_bReturn := TRUE;
+              #tmp_bHasTimeout := TRUE;
+              #tmp_tTimeout := T#5000ms;
+              #tmp_iOnTimeout := 999;
           950:
               // 取消任务
               IF #tmp_bEnter THEN
@@ -805,6 +844,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bReady;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 951;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#120000ms;
@@ -818,6 +858,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := TRUE;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 0;
           997:
               // 复位后回作业等待点
@@ -829,6 +870,7 @@ VERSION : 1.0
               END_IF;
               #tmp_bWaitCond := #stat_Robot.o_bDone;
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 0;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#120000ms;
@@ -837,6 +879,7 @@ VERSION : 1.0
               // 复位中
               #tmp_bWaitCond := NOT (#stat_Robot.o_bFault);
               #tmp_tWaitPt := T#0ms;
+              #tmp_bHasNext := TRUE;
               #tmp_iNext := 997;
               #tmp_bHasTimeout := TRUE;
               #tmp_tTimeout := T#5000ms;
@@ -861,7 +904,7 @@ VERSION : 1.0
       // 定时器：进入步骤的那个扫描周期复位
       #stat_tonStep(IN := (NOT #tmp_bEnter) AND (NOT #tmp_bJump), PT := T#24h);
       #stat_tonWait(IN := #tmp_bWaitCond AND (NOT #tmp_bEnter) AND (NOT #tmp_bJump), PT := #tmp_tWaitPt);
-      IF (NOT #tmp_bJump) AND (#tmp_iNext <> 0) THEN
+      IF (NOT #tmp_bJump) AND #tmp_bHasNext THEN
           IF #tmp_bWaitCond AND #stat_tonWait.Q THEN
               CASE #stat_iStep OF
               53:
@@ -879,8 +922,16 @@ VERSION : 1.0
               224:
                   #stat_v_HandTool := 0;
               END_CASE;
-              #stat_iStep := #tmp_iNext;
-              #tmp_bJump := TRUE;
+              IF #tmp_bReturn THEN
+                  IF (#stat_iRetSp > 0) THEN
+                      #stat_iStep := #stat_iRet[#stat_iRetSp];
+                      #stat_iRetSp := #stat_iRetSp - 1;
+                      #tmp_bJump := TRUE;
+                  END_IF;
+              ELSE
+                  #stat_iStep := #tmp_iNext;
+                  #tmp_bJump := TRUE;
+              END_IF;
           ELSIF #tmp_bHasTimeout AND (#stat_tonStep.ET >= #tmp_tTimeout) THEN
               CASE #stat_iStep OF
               31:
@@ -1072,5 +1123,4 @@ VERSION : 1.0
       tmp_wStation := INT_TO_WORD(#stat_Alarm.o_First.Station);
       tmp_wComponent := INT_TO_WORD(#stat_Alarm.o_First.Component);
       #o_wBlockCode := (SHL(IN := #tmp_wStation, N := 8) OR SHL(IN := #tmp_wComponent, N := 4)) OR INT_TO_WORD(#stat_Alarm.o_First.Problem);
-      #stat_iPrevStep := #stat_iStep;
    END_FUNCTION_BLOCK

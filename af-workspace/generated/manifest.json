@@ -35,7 +35,7 @@
     "generated/scl/01_lib_04_FB_AF_RobotJob.scl": "429c9d8fd13a25dfabf2c04148b1181257bf3dd5714ad223022d2bb83efff960",
     "generated/scl/01_lib_05_FB_AF_ToolId.scl": "b0e1f21f602bbd0981ca15a645f349fc967ce31ce90c67af340d2ad98529d9ea",
     "generated/scl/01_lib_06_FB_AF_Dock.scl": "3c33893750bd56aba26adcf049347d1d868534841fb7ab895785d77c2d27e2c2",
-    "generated/scl/10_FB_ST60_Auto.scl": "ebbc754e89035762dffbbe51e6c68a1870bf6a140d13d3a65e1a458ec4ad7d6a",
+    "generated/scl/10_FB_ST60_Auto.scl": "f7dd8ff36c43236330bb48084a422eff31b4aad64fcd44abf7457f94b19eb98b",
     "generated/scl/11_DB_ST60_Data.scl": "3c26efefd4ff6cef4754bdb2bee0886e9ad01060915987a75306e546091738bf",
     "generated/scl/20_FC_ST60_IO.scl": "bdcd300abc3703fc3e543f0d8557e9d4205a6b096008cba905f76af91fe0bda2",
     "generated/scl/21_DB_ST60_IO.scl": "c1d33b448ded6abf906d18fc92afc78cb855a4f8403074867bd673296f6b7362",
@@ -43,6 +43,7 @@
     "generated/scl/40_DB_Host.scl": "71ae0094c607350f9db56d046213f9d07edb2ce7c3668219d474a94690aa1280",
     "generated/scl/41_DB_Robot.scl": "67db29b06250233f0c57049d74fd09ed8d300f2c3e3b4f2ed5bf54dd1a08b4f3",
     "generated/scl/42_DB_AF_OPC_Diag.scl": "b343d2c49a7dc93483f23110406694291a7fd32d187d9ae2e9d504dcd71a37e7",
-    "generated/signals.csv": "4786f977bdbc480058b3c544a143d4cec66c6e56b91fcfe5db28bb3c440eff53"
+    "generated/signals.csv": "4786f977bdbc480058b3c544a143d4cec66c6e56b91fcfe5db28bb3c440eff53",
+    "generated/source-map.json": "4cbc1470a08b1aecca6602f92ae34b12770ff945f436ce4f421cd84782ac0cad"
   }
 }

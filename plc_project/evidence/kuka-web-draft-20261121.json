@@ -1,0 +1,526 @@
+{
+  "format": "greenfield-draft-v1",
+  "session_id": "e720d337f566",
+  "source_stage": "LINKABLE",
+  "engineering_summary_shown": false,
+  "ir": {
+    "project": {
+      "name": "KukaToolCell",
+      "business_label": "KUKA 多工具作业单元",
+      "af_profile": "SIEMENS_AF_BASIC_FOLDER_V19",
+      "namespace_prefix": "GF",
+      "tia_version": "V19"
+    },
+    "ir_version": "gf-ir-1.0",
+    "units": [
+      {
+        "id": "U1",
+        "unit_idx": 1,
+        "name": "KukaToolCell",
+        "business_label": "KUKA 作业单元",
+        "namespace_prefix": "U1_",
+        "parent_id": null,
+        "ob_numbers": {}
+      }
+    ],
+    "ems": [
+      {
+        "id": "U1EM1",
+        "em_idx": 1,
+        "unit_id": "U1",
+        "name": "robot",
+        "business_label": "KUKA",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM2",
+        "em_idx": 2,
+        "unit_id": "U1",
+        "name": "dock_A",
+        "business_label": "工具休息位 A",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM3",
+        "em_idx": 3,
+        "unit_id": "U1",
+        "name": "dock_B",
+        "business_label": "工具休息位 B",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM4",
+        "em_idx": 4,
+        "unit_id": "U1",
+        "name": "dock_C",
+        "business_label": "工具休息位 C",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM5",
+        "em_idx": 5,
+        "unit_id": "U1",
+        "name": "work",
+        "business_label": "作业位",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM6",
+        "em_idx": 6,
+        "unit_id": "U1",
+        "name": "battery",
+        "business_label": "换电位",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM7",
+        "em_idx": 7,
+        "unit_id": "U1",
+        "name": "attachment",
+        "business_label": "附件位",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      },
+      {
+        "id": "U1EM8",
+        "em_idx": 8,
+        "unit_id": "U1",
+        "name": "host",
+        "business_label": "上位机",
+        "namespace_prefix": "U1EM1_",
+        "control_node_id": "U1EM1_CN",
+        "job_ids": [],
+        "initial_step_id": 10,
+        "ob_numbers": {},
+        "sc_policy": "SC_ON_COMPLETE"
+      }
+    ],
+    "cms": [],
+    "control_nodes": [],
+    "jobs": [],
+    "steps": [
+      {
+        "id": "U1EM1_S10",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 10,
+        "name": "受理单工具任务",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 20,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S20",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 20,
+        "name": "取工具并确认身份",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 30,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S30",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 30,
+        "name": "进入作业位",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 40,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S40",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 40,
+        "name": "执行并监测",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 50,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S50",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 50,
+        "name": "等待允许暂停",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 60,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S60",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 60,
+        "name": "服务仲裁",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 70,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S70",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 70,
+        "name": "换电并确认",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 80,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S80",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 80,
+        "name": "换附件并确认",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 90,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S90",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 90,
+        "name": "等待上位机恢复点",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 100,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S100",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 100,
+        "name": "返回并确认恢复",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 110,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      },
+      {
+        "id": "U1EM1_S110",
+        "em_id": "U1EM1",
+        "job_id": "U1EM1_J1",
+        "step_id": 110,
+        "name": "作业完成及上位机应答",
+        "actions": [],
+        "transition_condition": "FALSE",
+        "next_step_id": 0,
+        "error_step_id": 999,
+        "timeout_ms": 5000,
+        "branch": {}
+      }
+    ],
+    "modes": [],
+    "interlocks": [],
+    "io_bindings": [],
+    "compat_refs": [],
+    "edges": [],
+    "views": {
+      "flow": {
+        "mermaid": "",
+        "node_ids": [],
+        "edge_ids": []
+      },
+      "seq": {
+        "mermaid": "",
+        "node_ids": [],
+        "edge_ids": []
+      },
+      "state": {
+        "mermaid": "",
+        "node_ids": [],
+        "edge_ids": []
+      },
+      "shared_id_namespace": true,
+      "projection_version": "gf-view-1.0",
+      "layout": {}
+    },
+    "spec_meta": {
+      "spec_version": "v0",
+      "spec_hash": "",
+      "prev_spec_hash": null,
+      "stage": "DRAFT",
+      "frozen_at": null,
+      "frozen_by": null,
+      "contract_hashes": [],
+      "receipt_id": "",
+      "open_questions": []
+    },
+    "tool_cell": {
+      "version": 2,
+      "schema": "tool-cell-1",
+      "resources": {
+        "robot": "KUKA",
+        "dock_A": "工具休息位 A",
+        "dock_B": "工具休息位 B",
+        "dock_C": "工具休息位 C",
+        "work": "作业位",
+        "battery": "换电位",
+        "attachment": "附件位",
+        "host": "上位机"
+      },
+      "decisions": {
+        "battery_on_tool": true,
+        "service_order": [
+          "battery",
+          "attachment"
+        ],
+        "dispatch": "per_tool",
+        "resume_owner": "host"
+      },
+      "evidence": [
+        {
+          "version": 1,
+          "source": "user",
+          "text": "项目构成：1个kuka机器臂，3个工具休息工位，1个附件工位，1个电池更换工位，1个上位机。上位机下发作业信息，机器臂去拿去工具，去作业工位作业，作业过程中监控附件和电池状态。及时更换。完成作业后，换下一把工具继续作业。",
+          "changes": {},
+          "profile": "kuka-three-docks"
+        },
+        {
+          "version": 2,
+          "source": "user",
+          "text": "电池在工具上，机器人带当前工具去换电。到允许暂停点，先换电再换附件。上位机逐把下发工具任务，恢复点也由上位机指定。",
+          "changes": {
+            "battery_on_tool": {
+              "before": null,
+              "after": true
+            },
+            "service_order": {
+              "before": null,
+              "after": [
+                "battery",
+                "attachment"
+              ]
+            },
+            "dispatch": {
+              "before": null,
+              "after": "per_tool"
+            },
+            "resume_owner": {
+              "before": null,
+              "after": "host"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "receipt": null,
+  "contract": null,
+  "custom_hw": {},
+  "counters": {
+    "ops": 0,
+    "disk_writes": 0,
+    "writebacks": 0,
+    "generations": 0
+  },
+  "messages": [
+    {
+      "id": "eb0482d65343",
+      "role": "user",
+      "kind": "text",
+      "text": "项目构成：1个kuka机器臂，3个工具休息工位，1个附件工位，1个电池更换工位，1个上位机。上位机下发作业信息，机器臂去拿去工具，去作业工位作业，作业过程中监控附件和电池状态。及时更换。完成作业后，换下一把工具继续作业。",
+      "payload": {},
+      "ts": "2026-11-21T01:01:26Z"
+    },
+    {
+      "id": "9e07760c2d64",
+      "role": "assistant",
+      "kind": "tool_cell",
+      "text": "已建立 KUKA 工艺草案 v1，包含机器人、三个工具泊位、作业位、换电位、附件位和上位机。本轮更新 0 项决定。\n待决定\n- 电池是否在工具上，换电时是否携当前工具到站？\n- 双请求到允许暂停点后，先换电还是先换附件？\n- 上位机逐把派工还是整单下发？\n- 更换完成后的恢复点由谁指定？\n现场绑定待确认\n- 请提供暂停允许及暂停完成反馈、工具身份与锁紧反馈对应的接口。\n- 请提供换电及附件更换的动作顺序、完成反馈和超时处置。\n- 请提供上位机任务及恢复点报文、机器人有效恢复点清单。\n- 请确认取消、断线重启、临界低电以及末单工具停放策略。",
+      "payload": {
+        "cell": {
+          "version": 1,
+          "schema": "tool-cell-1",
+          "resources": {
+            "robot": "KUKA",
+            "dock_A": "工具休息位 A",
+            "dock_B": "工具休息位 B",
+            "dock_C": "工具休息位 C",
+            "work": "作业位",
+            "battery": "换电位",
+            "attachment": "附件位",
+            "host": "上位机"
+          },
+          "decisions": {},
+          "evidence": [
+            {
+              "version": 1,
+              "source": "user",
+              "text": "项目构成：1个kuka机器臂，3个工具休息工位，1个附件工位，1个电池更换工位，1个上位机。上位机下发作业信息，机器臂去拿去工具，去作业工位作业，作业过程中监控附件和电池状态。及时更换。完成作业后，换下一把工具继续作业。",
+              "changes": {},
+              "profile": "kuka-three-docks"
+            }
+          ]
+        },
+        "hash": "9943e0bd4382ace6928f289a090e4b49cb051f9dcaae6771c6c2693ab02526df",
+        "changes": {}
+      },
+      "ts": "2026-11-21T01:01:26Z"
+    },
+    {
+      "id": "67e281a99a66",
+      "role": "user",
+      "kind": "text",
+      "text": "电池在工具上，机器人带当前工具去换电。到允许暂停点，先换电再换附件。上位机逐把下发工具任务，恢复点也由上位机指定。",
+      "payload": {},
+      "ts": "2026-11-21T01:01:35Z"
+    },
+    {
+      "id": "47fb6fb52e7a",
+      "role": "assistant",
+      "kind": "tool_cell",
+      "text": "已建立 KUKA 工艺草案 v2，包含机器人、三个工具泊位、作业位、换电位、附件位和上位机。本轮更新 4 项决定。\n调度决定已齐备，可以回放 J07 双请求场景。\n现场绑定待确认\n- 请提供暂停允许及暂停完成反馈、工具身份与锁紧反馈对应的接口。\n- 请提供换电及附件更换的动作顺序、完成反馈和超时处置。\n- 请提供上位机任务及恢复点报文、机器人有效恢复点清单。\n- 请确认取消、断线重启、临界低电以及末单工具停放策略。",
+      "payload": {
+        "cell": {
+          "version": 2,
+          "schema": "tool-cell-1",
+          "resources": {
+            "robot": "KUKA",
+            "dock_A": "工具休息位 A",
+            "dock_B": "工具休息位 B",
+            "dock_C": "工具休息位 C",
+            "work": "作业位",
+            "battery": "换电位",
+            "attachment": "附件位",
+            "host": "上位机"
+          },
+          "decisions": {
+            "battery_on_tool": true,
+            "service_order": [
+              "battery",
+              "attachment"
+            ],
+            "dispatch": "per_tool",
+            "resume_owner": "host"
+          },
+          "evidence": [
+            {
+              "version": 1,
+              "source": "user",
+              "text": "项目构成：1个kuka机器臂，3个工具休息工位，1个附件工位，1个电池更换工位，1个上位机。上位机下发作业信息，机器臂去拿去工具，去作业工位作业，作业过程中监控附件和电池状态。及时更换。完成作业后，换下一把工具继续作业。",
+              "changes": {},
+              "profile": "kuka-three-docks"
+            },
+            {
+              "version": 2,
+              "source": "user",
+              "text": "电池在工具上，机器人带当前工具去换电。到允许暂停点，先换电再换附件。上位机逐把下发工具任务，恢复点也由上位机指定。",
+              "changes": {
+                "battery_on_tool": {
+                  "before": null,
+                  "after": true
+                },
+                "service_order": {
+                  "before": null,
+                  "after": [
+                    "battery",
+                    "attachment"
+                  ]
+                },
+                "dispatch": {
+                  "before": null,
+                  "after": "per_tool"
+                },
+                "resume_owner": {
+                  "before": null,
+                  "after": "host"
+                }
+              }
+            }
+          ]
+        },
+        "hash": "42561a4c6af477642c59a9a04dd91a60e4d98850d2512b75eae6e5e8447140ac",
+        "changes": {
+          "battery_on_tool": {
+            "before": null,
+            "after": true
+          },
+          "service_order": {
+            "before": null,
+            "after": [
+              "battery",
+              "attachment"
+            ]
+          },
+          "dispatch": {
+            "before": null,
+            "after": "per_tool"
+          },
+          "resume_owner": {
+            "before": null,
+            "after": "host"
+          }
+        }
+      },
+      "ts": "2026-11-21T01:01:35Z"
+    }
+  ]
+}
