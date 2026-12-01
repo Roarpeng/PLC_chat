@@ -23,3 +23,7 @@ __pycache__/
 # AF 参考归档(docs/17-18 引用的下载件,大文件按需本地下载,不入库)
 plc_project/docs/*.zip
 plc_project/docs/*.pdf
+
+# 本地快照与一次性备份(不入库)
+backup/
+
