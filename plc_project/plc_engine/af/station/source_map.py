@@ -8,15 +8,21 @@ from typing import Any
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
+from .scope import DIAG_DB, HOST_DB, IO_DB, RELATIONS_DB, SIGNAL_PREFIX
 from .spec import Workspace
 
 _STEP_LABEL = re.compile(r"^(\d+):$")
-_LINKS_REF_RE = re.compile(r'"DB_AF_Links"\.([A-Za-z_]\w*)')
-_HOST_STS_RE = re.compile(r'"DB_Host"\.Sts\.([A-Za-z_]\w*)')
-_HOST_PAR_RE = re.compile(r'"DB_Host"\.Par\.([A-Za-z_]\w*)')
-_STATION_DATA_RE = re.compile(r'"(?:DB_([A-Za-z_]\w*)_Data|FC_([A-Za-z_]\w*)_IO|DB_AF_OPC_Diag\.([A-Za-z_]\w*))"')
-_STATION_DIAG_RE = re.compile(r'"DB_AF_OPC_Diag"\.([A-Za-z_]\w*)')
-_DEV_CALL_RE = re.compile(r"#stat_([A-Za-z_]\w*)(?:\[[^\]]+\])?\(")
+_SECTION_RE = re.compile(r"^// ===== (\d+)\. ")
+_LINKS_REF_RE = re.compile(rf'"{RELATIONS_DB}"\.([A-Za-z_]\w*)')
+_HOST_STS_RE = re.compile(rf'"{HOST_DB}"\.Sts\.([A-Za-z_]\w*)')
+_HOST_PAR_RE = re.compile(rf'"{HOST_DB}"\.Par\.([A-Za-z_]\w*)')
+_STATION_DIAG_RE = re.compile(rf'"{DIAG_DB}"\.([A-Za-z_]\w*)')
+_IO_RE = re.compile(rf'"{IO_DB}"\.(?:In|Out)\.([A-Za-z_]\w*)')
+_DEV_CALL_RE = re.compile(r"#inst([A-Za-z_]\w*)(?:\[[^\]]+\])?\(")
+_NODE_RE = re.compile(r'"[A-Za-z_]\w*_(?:ControlNodes|Config|HmiInterface)"\.([A-Za-z_]\w*)')
+_DECL_RE = re.compile(r"^([A-Za-z_]\w*) : ")
+# 步序块里的分节：3 是步序引擎，4 是报警请求，5 是输出，其余是和 Unit 的接线
+_SEQUENCE_SECTIONS = {3: "engine", 4: "alarm", 5: "output"}
 
 
 def _mapping_children(node: MappingNode) -> dict[str, tuple[int, Any]]:
@@ -143,15 +149,18 @@ def build_source_map(ws: Workspace, files: dict[str, str]) -> dict[str, Any]:
     for name, source in sorted(files.items()):
         if not name.endswith(".scl") or "/scl/" not in name:
             continue
+        stem = Path(name).stem
         sid = next(
-            (candidate for candidate in sorted(ws.stations, key=len, reverse=True) if f"_{candidate}_" in Path(name).stem),
+            (candidate for candidate in sorted(ws.stations, key=len, reverse=True) if f"_{candidate}_" in stem),
             None,
         )
+        # 00 是驱动库的数据类型，01 是按驱动生成的 CM 类型，02 是驱动库的块，来源都是注册表
         yaml_file = (
             station_files[sid]
             if sid
-            else ("af-driver-registry.yaml" if "/01_lib_" in name or name.endswith("00_UDT.scl") else "cell.yaml")
+            else ("af-driver-registry.yaml" if stem.startswith(("00_", "01_", "02_")) else "cell.yaml")
         )
+        is_sequence = bool(sid) and stem.endswith("_Sequence")
         smeta = station_meta.get(sid or "", {})
         steps_loc: dict[int, dict[str, int]] = smeta.get("steps", {})
         devices_loc: dict[str, int] = smeta.get("devices", {})
@@ -164,6 +173,7 @@ def build_source_map(ws: Workspace, files: dict[str, str]) -> dict[str, Any]:
         current_step: int | None = None
         current_field: str | None = None
         current_device: str | None = None
+        structs: list[str] = []
         in_guards = False
         guard_index = -1
         in_timeout_branch = False
@@ -178,29 +188,13 @@ def build_source_map(ws: Workspace, files: dict[str, str]) -> dict[str, Any]:
             line_link_id: str | None = None
             line_station: str | None = sid
 
-            if sid and name.endswith(f"10_FB_{sid}_Auto.scl"):
-                if stripped == "// ===== 2. 设备调用 =====":
-                    section = "devices"
-                    current_device = None
-                elif stripped == "// ===== 3. 步序引擎 =====":
-                    section = "engine"
-                    current_device = None
-                elif stripped == "// ===== 4. 报警与请求编号 =====":
-                    section = "alarm"
-                    in_guards = False
-                elif stripped == "// ===== 5. 输出 =====":
-                    section = "output"
+            if is_sequence:
+                m_section = _SECTION_RE.match(stripped)
+                if m_section:
+                    section = _SEQUENCE_SECTIONS.get(int(m_section.group(1)), "frame")
                     in_guards = False
 
-                if section == "devices":
-                    m_dev = _DEV_CALL_RE.search(stripped)
-                    if m_dev and m_dev.group(1) in devices_loc:
-                        current_device = m_dev.group(1)
-                    if current_device and current_device in devices_loc:
-                        line_device = current_device
-                        line_field = "device"
-                        line_yaml_line = devices_loc[current_device]
-                elif section == "engine":
+                if section == "engine":
                     if not in_step_case and stripped.startswith("IF ") and "#stat_iStep <>" in stripped:
                         in_guards = True
                         guard_index = -1
@@ -274,69 +268,94 @@ def build_source_map(ws: Workspace, files: dict[str, str]) -> dict[str, Any]:
                         if current_step is not None:
                             line_field = current_field
                 elif section == "output":
-                    if stripped.startswith("#o_s_"):
+                    if stripped.startswith('"') and f".{SIGNAL_PREFIX}" in stripped and ".commands.signal :=" in stripped:
                         line_field = "tool"
                         line_yaml_line = smeta.get("tool_line", 1)
-                    elif stripped.startswith("#o_x_"):
-                        host_field = stripped[5:].split(" ", 1)[0]
-                        line_yaml_file = "cell.yaml"
-                        line_yaml_line = cell_meta["host_status"].get(host_field, cell_meta["host_line"])
-                        line_field = "host"
                     elif stripped.startswith("#o_port_"):
                         port_name = stripped[8:].split(" ", 1)[0]
                         if port_name in ports_loc:
                             line_field = "port"
                             line_yaml_line = ports_loc[port_name]
                 elif section == "":
-                    # Interface declaration lines before body
-                    for dev_name, dev_line in devices_loc.items():
-                        if re.search(rf"\b(?:i|o)_{re.escape(dev_name)}_|stat_(?:cmd)?{re.escape(dev_name)}\b", stripped):
-                            line_field = "device"
-                            line_device = dev_name
-                            line_yaml_line = dev_line
-                            break
-            elif name.endswith("30_FB_AF_Main.scl") or name.endswith("40_DB_AF_Links.scl") or name.endswith("40_DB_Host.scl"):
+                    # 接口声明：端口和参数能对回 YAML
+                    m_decl = _DECL_RE.match(stripped)
+                    token = m_decl.group(1) if m_decl else ""
+                    if token.startswith(("i_port_", "o_port_", "stat_port_")) and token.split("port_", 1)[1] in ports_loc:
+                        line_field = "port"
+                        line_yaml_line = ports_loc[token.split("port_", 1)[1]]
+                    elif token.startswith("i_p_") and token[4:] in cell_meta["params"]:
+                        line_yaml_file = "cell.yaml"
+                        line_yaml_line = cell_meta["params"][token[4:]]
+                        line_field = "params"
+            else:
+                # 数据块里的结构体：成员属于哪个设备、哪组上位机字段，看它在哪个结构体里
+                m_decl = _DECL_RE.match(stripped)
+                token = m_decl.group(1) if m_decl else ""
+                opens = bool(m_decl) and stripped.endswith("Struct")
+                group = structs[0] if structs else (token if opens else "")
+                if opens:
+                    structs.append(token)
+                elif stripped == "END_STRUCT;" and structs:
+                    structs.pop()
+
+                # 驱动调用占多行：从实例名那一行到下一条语句之前都属于这个设备
+                m_call = _DEV_CALL_RE.match(stripped)
+                if m_call and m_call.group(1) in devices_loc:
+                    current_device = m_call.group(1)
+                elif not stripped or stripped.startswith(('"', "#", "//", "IF ", "ELSE", "END_")):
+                    current_device = None
+
                 m_link = _LINKS_REF_RE.search(stripped)
                 m_sts = _HOST_STS_RE.search(stripped)
                 m_par = _HOST_PAR_RE.search(stripped)
+                m_node = _NODE_RE.search(stripped)
+                m_io = _IO_RE.search(stripped)
                 m_diag = _STATION_DIAG_RE.search(stripped)
-                if m_link:
-                    token = m_link.group(1)
-                    lid = link_by_port_token.get(token, "")
+                node = m_node.group(1) if m_node else ""
+                device = next(
+                    (candidate for candidate in (current_device, node, group, token.removeprefix("inst"))
+                     if candidate and candidate in devices_loc),
+                    None,
+                )
+                signal = next(
+                    (candidate for candidate in (
+                        node.removeprefix(SIGNAL_PREFIX), group.removeprefix(SIGNAL_PREFIX),
+                        token.removeprefix(SIGNAL_PREFIX) if token.startswith(SIGNAL_PREFIX) else "",
+                        m_io.group(1) if m_io else "", token if stem.endswith(f"_{IO_DB}") else "",
+                    ) if candidate and candidate in cell_meta["signals"]),
+                    None,
+                )
+                if current_device is not None and device is not None:
+                    line_device, line_field, line_yaml_line = device, "device", devices_loc[device]
+                elif m_link or (stem.endswith(f"_{RELATIONS_DB}") and token in link_by_port_token):
+                    lid = link_by_port_token.get(m_link.group(1) if m_link else token, "")
                     line_yaml_file = "cell.yaml"
                     line_yaml_line = cell_meta["links"].get(lid, cell_meta["links_line"])
                     line_field = "links"
                     line_link_id = lid or None
-                elif m_sts:
-                    hfield = m_sts.group(1)
+                elif m_sts or (stem.endswith(f"_{HOST_DB}") and group == "Sts"):
                     line_yaml_file = "cell.yaml"
-                    line_yaml_line = cell_meta["host_status"].get(hfield, cell_meta["host_line"])
+                    line_yaml_line = cell_meta["host_status"].get(m_sts.group(1) if m_sts else token, cell_meta["host_line"])
                     line_field = "host"
-                elif m_par:
-                    pname = m_par.group(1)
+                elif m_par or (stem.endswith(f"_{HOST_DB}") and group == "Par"):
                     line_yaml_file = "cell.yaml"
-                    line_yaml_line = cell_meta["params"].get(pname, 1)
+                    line_yaml_line = cell_meta["params"].get(m_par.group(1) if m_par else token, 1)
                     line_field = "params"
-                elif '"DB_Host".' in stripped or stripped.startswith(("#o_bFault", "#o_iStep")):
+                elif device is not None:
+                    line_device, line_field, line_yaml_line = device, "device", devices_loc[device]
+                elif signal is not None:
+                    line_yaml_file = "cell.yaml"
+                    line_yaml_line = cell_meta["signals"][signal]
+                    line_field = "signals"
+                elif f'"{HOST_DB}".' in stripped or stripped.startswith(("#o_bFault", "#o_iStep")):
                     line_yaml_file = "cell.yaml"
                     line_yaml_line = cell_meta["host_line"]
                     line_field = "host"
-                elif m_diag:
-                    target_sid = m_diag.group(1)
-                    if target_sid in station_files:
-                        line_yaml_file = station_files[target_sid]
-                        line_station = target_sid
-                        line_yaml_line = 1
-                        line_field = "station"
-                else:
-                    m_st = _STATION_DATA_RE.search(stripped)
-                    if m_st:
-                        target_sid = next((g for g in m_st.groups() if g), None)
-                        if target_sid and target_sid in station_files:
-                            line_yaml_file = station_files[target_sid]
-                            line_station = target_sid
-                            line_yaml_line = 1
-                            line_field = "station"
+                elif m_diag and m_diag.group(1) in station_files:
+                    line_yaml_file = station_files[m_diag.group(1)]
+                    line_station = m_diag.group(1)
+                    line_yaml_line = 1
+                    line_field = "station"
 
             location = steps_loc.get(current_step or -1, {})
             if line_yaml_line is None:

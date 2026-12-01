@@ -1,0 +1,14 @@
+DATA_BLOCK "U1_ST60_Alarms"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      active : Bool;                                    // 有 EM 报了首出故障
+      abortRequest : Bool;                              // 有 EM 要求中止
+      stopRequest : Bool;                               // 有 EM 要求停止
+      holdRequest : Bool;                               // 有 EM 要求保持
+      blockCode : Word;                                 // 首出故障的编码
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

@@ -1,0 +1,35 @@
+FUNCTION "U1Em1_ST60_CollectAlarms" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      i_bRaise : Bool;                                  // 步序本扫描周期要产生一条报警
+      i_iStation : Int;                                 // 工位
+      i_iComponent : Int;                               // 执行元件
+      i_iProblem : Int;                                 // 问题
+      i_iExtra : Int;                                   // 附加码
+      i_iReaction : Int;                                // Unit 的反应：0 步序自己处理，1 中止，2 停止，3 保持
+      i_diTaskNo : DInt;                                // 关联任务号
+      i_diReqId : DInt;                                 // 关联请求编号
+      i_bReset : Bool;                                  // 上位机复位的上升沿
+   END_VAR
+   VAR_OUTPUT
+      o_bAbort : Bool;                                  // 要求 Unit 中止
+      o_bStop : Bool;                                   // 要求 Unit 停止
+      o_bHold : Bool;                                   // 要求 Unit 保持
+   END_VAR
+   BEGIN
+      // 登记报警。第一条触发的报警锁存为首出故障，后面的只进历史
+      "U1Em1_ST60_Alarms"(
+          i_bRaise := #i_bRaise,
+          i_iStation := #i_iStation,
+          i_iComponent := #i_iComponent,
+          i_iProblem := #i_iProblem,
+          i_iExtra := #i_iExtra,
+          i_diTaskNo := #i_diTaskNo,
+          i_diReqId := #i_diReqId,
+          i_bReset := #i_bReset);
+      // 按反应类别汇总成对 Unit 的命令
+      #o_bAbort := #i_bRaise AND (#i_iReaction = 1);
+      #o_bStop := #i_bRaise AND (#i_iReaction = 2);
+      #o_bHold := #i_bRaise AND (#i_iReaction = 3);
+   END_FUNCTION

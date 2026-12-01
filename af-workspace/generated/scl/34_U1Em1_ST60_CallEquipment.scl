@@ -1,0 +1,353 @@
+FUNCTION_BLOCK "U1Em1_ST60_CallEquipment"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR
+      instRobot : "FB_AF_RobotJob";                     // KUKA 机器人
+      instDock : Array[1..3] of "FB_AF_Dock";           // 工具休息工位
+      instClamp : "FB_AF_Actuator2Pos";                 // 快换盘
+      instToolId : "FB_AF_ToolId";                      // 工具识别
+      instBatt : "FB_AF_BatteryMon";                    // 电池监控
+      instReq : "FB_AF_ReqId";                          // 请求编号
+   END_VAR
+   VAR_TEMP
+      tmp_iMode : Int;                                  // Unit 的模式
+      tmp_iState : Int;                                 // Unit 的状态
+      tmp_bEnable : Bool;                               // 步序可以运行
+      tmp_bAbort : Bool;                                // 把步序带到中止的落点
+      tmp_bAlmAbort : Bool;                             // 报警要求中止
+      tmp_bAlmStop : Bool;                              // 报警要求停止
+      tmp_bAlmHold : Bool;                              // 报警要求保持
+      tmp_wStation : Word;                              // 首出故障的工位码
+      tmp_wComponent : Word;                            // 首出故障的元件码
+   END_VAR
+   BEGIN
+      // ===== 1. Unit 的模式与状态 =====
+      #tmp_iMode := "Units".U1_ST60.unitMode;
+      #tmp_iState := "Units".U1_ST60.unitState;
+
+      // ===== 2. 传感器类 CM =====
+      #instToolId(
+          i_bPin1 := "IoImage".In.EE_ToolPin1,
+          i_bPin2 := "IoImage".In.EE_ToolPin2,
+          i_bClamped := "IoImage".In.EE_Locked,
+          i_tSettle := "U1Em1_ST60_Config".ToolId.i_tSettle,
+          o_iToolNo => "U1Em1_ST60_ControlNodes".ToolId.status.ToolNo,
+          o_bValid => "U1Em1_ST60_ControlNodes".ToolId.status.Valid);
+      #instBatt(
+          i_rVoltage := "IoImage".In.Batt_Voltage,
+          i_rCurrent := "IoImage".In.Batt_Current,
+          i_bToolRunning := ("U1Em1_ST60_ControlNodes".Robot.status.ToolRun AND "U1Em1_ST60_ControlNodes".Robot.status.Running),
+          i_rJobVmin := "DB_Host".Par.JobVmin,
+          i_rJobImin := "DB_Host".Par.JobImin,
+          i_rLowCurrent := "DB_Host".Par.LowCurrent,
+          i_tLowDelay := "DB_Host".Par.LowDelay,
+          i_tPlanJobTime := "DB_Host".Par.PlanJobTime,
+          i_bJobStart := "U1Em1_ST60_ControlNodes".Batt.commands.i_bJobStart,
+          i_bSwapDone := "U1Em1_ST60_ControlNodes".Batt.commands.i_bSwapDone,
+          i_bResetLow := "U1Em1_ST60_ControlNodes".Batt.commands.i_bResetLow,
+          o_bCounting => "U1Em1_ST60_ControlNodes".Batt.status.Counting,
+          o_tEffJobTime => "U1Em1_ST60_ControlNodes".Batt.status.EffJobTime,
+          o_tRemaining => "U1Em1_ST60_ControlNodes".Batt.status.Remaining,
+          o_bLowBattery => "U1Em1_ST60_ControlNodes".Batt.status.LowBattery,
+          o_bLowPulse => "U1Em1_ST60_ControlNodes".Batt.status.LowPulse,
+          o_tSinceSwap => "U1Em1_ST60_ControlNodes".Batt.status.SinceLastSwap,
+          o_diSwapCount => "U1Em1_ST60_ControlNodes".Batt.status.SwapCount,
+          o_bParamError => "U1Em1_ST60_ControlNodes".Batt.status.ParamError);
+      "U1Em1_ST60_ControlNodes".Batt.commands.i_bJobStart := FALSE;
+      "U1Em1_ST60_ControlNodes".Batt.commands.i_bResetLow := FALSE;
+      "U1Em1_ST60_ControlNodes".Batt.commands.i_bSwapDone := FALSE;
+      #instReq(
+          i_bNew := "U1Em1_ST60_ControlNodes".Req.commands.i_bNew,
+          i_iType := "U1Em1_ST60_ControlNodes".Req.commands.i_iType,
+          i_iTool := "U1Em1_ST60_ControlNodes".Req.commands.i_iTool,
+          o_diReqId => "U1Em1_ST60_ControlNodes".Req.status.Id,
+          o_bValid => "U1Em1_ST60_ControlNodes".Req.status.Valid);
+      "U1Em1_ST60_ControlNodes".Req.commands.i_bNew := FALSE;
+      "U1Em1_ST60_ControlNodes".Sig_Batt_Voltage.status.signal := "IoImage".In.Batt_Voltage;
+      "U1Em1_ST60_ControlNodes".Sig_Batt_Current.status.signal := "IoImage".In.Batt_Current;
+      "U1Em1_ST60_ControlNodes".Sig_BattSt_SwapDone.status.signal := "IoImage".In.BattSt_SwapDone;
+
+      // ===== 3. 步序许可 =====
+      #tmp_bEnable := (#tmp_iMode = 1) AND ((#tmp_iState = 6) OR (((#tmp_iState = 9) OR (#tmp_iState = 1)) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 0)));
+      #tmp_bAbort := (#tmp_iState = 8) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 999);
+
+      // ===== 4. 步序 =====
+      "U1Em1_ST60_Sequence_DB"(
+          i_bEnable := #tmp_bEnable,
+          i_bAbort := #tmp_bAbort,
+          i_h_Start := "Units".U1_ST60.hostStart,
+          i_h_Cancel := "Units".U1_ST60.hostCancel,
+          i_h_Reset := "Units".U1_ST60.hostReset,
+          i_h_TaskNo := "DB_Host".Task.TaskNo,
+          i_h_ToolNo := "DB_Host".Task.ToolNo,
+          i_h_JobNo := "DB_Host".Task.JobNo,
+          i_p_PlanJobTime := "DB_Host".Par.PlanJobTime,
+          i_p_JobVmin := "DB_Host".Par.JobVmin,
+          i_p_JobImin := "DB_Host".Par.JobImin,
+          i_p_LowCurrent := "DB_Host".Par.LowCurrent,
+          i_p_LowDelay := "DB_Host".Par.LowDelay,
+          i_p_MinSwapInterval := "DB_Host".Par.MinSwapInterval,
+          i_p_IgnoreWindow := "DB_Host".Par.IgnoreWindow,
+          i_p_NextTaskWait := "DB_Host".Par.NextTaskWait);
+
+      // ===== 5. 手动模式：CM 的命令改由 HMI 给 =====
+      IF (#tmp_iMode = 3) THEN
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_iProgNo := "U1Em1_ST60_HmiInterface".Robot.i_iProgNo;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_iParam1 := "U1Em1_ST60_HmiInterface".Robot.i_iParam1;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_iParam2 := "U1Em1_ST60_HmiInterface".Robot.i_iParam2;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_bStart := "U1Em1_ST60_HmiInterface".Robot.i_bStart;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_bHold := "U1Em1_ST60_HmiInterface".Robot.i_bHold;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_bCancel := "U1Em1_ST60_HmiInterface".Robot.i_bCancel;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_bAckErr := "U1Em1_ST60_HmiInterface".Robot.i_bAckErr;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_bToolClamped := "U1Em1_ST60_HmiInterface".Robot.i_bToolClamped;
+          "U1Em1_ST60_ControlNodes".Robot.commands.i_bToolReleased := "U1Em1_ST60_HmiInterface".Robot.i_bToolReleased;
+          "U1Em1_ST60_HmiInterface".Robot.i_bAckErr := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bCancel := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bHold := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bStart := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bToolClamped := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bToolReleased := FALSE;
+          "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bOpen := "U1Em1_ST60_HmiInterface".Dock[1].i_bOpen;
+          "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bClose := "U1Em1_ST60_HmiInterface".Dock[1].i_bClose;
+          "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bReset := "U1Em1_ST60_HmiInterface".Dock[1].i_bReset;
+          "U1Em1_ST60_HmiInterface".Dock[1].i_bReset := FALSE;
+          "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bOpen := "U1Em1_ST60_HmiInterface".Dock[2].i_bOpen;
+          "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bClose := "U1Em1_ST60_HmiInterface".Dock[2].i_bClose;
+          "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bReset := "U1Em1_ST60_HmiInterface".Dock[2].i_bReset;
+          "U1Em1_ST60_HmiInterface".Dock[2].i_bReset := FALSE;
+          "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bOpen := "U1Em1_ST60_HmiInterface".Dock[3].i_bOpen;
+          "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bClose := "U1Em1_ST60_HmiInterface".Dock[3].i_bClose;
+          "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bReset := "U1Em1_ST60_HmiInterface".Dock[3].i_bReset;
+          "U1Em1_ST60_HmiInterface".Dock[3].i_bReset := FALSE;
+          "U1Em1_ST60_ControlNodes".Clamp.commands.i_bCmdA := "U1Em1_ST60_HmiInterface".Clamp.i_bCmdA;
+          "U1Em1_ST60_ControlNodes".Clamp.commands.i_bCmdB := "U1Em1_ST60_HmiInterface".Clamp.i_bCmdB;
+          "U1Em1_ST60_ControlNodes".Clamp.commands.i_bReset := "U1Em1_ST60_HmiInterface".Clamp.i_bReset;
+          "U1Em1_ST60_HmiInterface".Clamp.i_bReset := FALSE;
+          "U1Em1_ST60_ControlNodes".Batt.commands.i_bJobStart := "U1Em1_ST60_HmiInterface".Batt.i_bJobStart;
+          "U1Em1_ST60_ControlNodes".Batt.commands.i_bSwapDone := "U1Em1_ST60_HmiInterface".Batt.i_bSwapDone;
+          "U1Em1_ST60_ControlNodes".Batt.commands.i_bResetLow := "U1Em1_ST60_HmiInterface".Batt.i_bResetLow;
+          "U1Em1_ST60_HmiInterface".Batt.i_bJobStart := FALSE;
+          "U1Em1_ST60_HmiInterface".Batt.i_bResetLow := FALSE;
+          "U1Em1_ST60_HmiInterface".Batt.i_bSwapDone := FALSE;
+          "U1Em1_ST60_ControlNodes".Req.commands.i_bNew := "U1Em1_ST60_HmiInterface".Req.i_bNew;
+          "U1Em1_ST60_ControlNodes".Req.commands.i_iType := "U1Em1_ST60_HmiInterface".Req.i_iType;
+          "U1Em1_ST60_ControlNodes".Req.commands.i_iTool := "U1Em1_ST60_HmiInterface".Req.i_iTool;
+          "U1Em1_ST60_HmiInterface".Req.i_bNew := FALSE;
+      ELSE
+          // 其它模式下 HMI 接口跟随当前命令，切到手动的那一刻设备不动
+          "U1Em1_ST60_HmiInterface".Robot.i_iProgNo := "U1Em1_ST60_ControlNodes".Robot.commands.i_iProgNo;
+          "U1Em1_ST60_HmiInterface".Robot.i_iParam1 := "U1Em1_ST60_ControlNodes".Robot.commands.i_iParam1;
+          "U1Em1_ST60_HmiInterface".Robot.i_iParam2 := "U1Em1_ST60_ControlNodes".Robot.commands.i_iParam2;
+          "U1Em1_ST60_HmiInterface".Robot.i_bStart := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bHold := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bCancel := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bAckErr := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bToolClamped := FALSE;
+          "U1Em1_ST60_HmiInterface".Robot.i_bToolReleased := FALSE;
+          "U1Em1_ST60_HmiInterface".Dock[1].i_bOpen := "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bOpen;
+          "U1Em1_ST60_HmiInterface".Dock[1].i_bClose := "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bClose;
+          "U1Em1_ST60_HmiInterface".Dock[1].i_bReset := FALSE;
+          "U1Em1_ST60_HmiInterface".Dock[2].i_bOpen := "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bOpen;
+          "U1Em1_ST60_HmiInterface".Dock[2].i_bClose := "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bClose;
+          "U1Em1_ST60_HmiInterface".Dock[2].i_bReset := FALSE;
+          "U1Em1_ST60_HmiInterface".Dock[3].i_bOpen := "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bOpen;
+          "U1Em1_ST60_HmiInterface".Dock[3].i_bClose := "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bClose;
+          "U1Em1_ST60_HmiInterface".Dock[3].i_bReset := FALSE;
+          "U1Em1_ST60_HmiInterface".Clamp.i_bCmdA := "U1Em1_ST60_ControlNodes".Clamp.commands.i_bCmdA;
+          "U1Em1_ST60_HmiInterface".Clamp.i_bCmdB := "U1Em1_ST60_ControlNodes".Clamp.commands.i_bCmdB;
+          "U1Em1_ST60_HmiInterface".Clamp.i_bReset := FALSE;
+          "U1Em1_ST60_HmiInterface".Batt.i_bJobStart := FALSE;
+          "U1Em1_ST60_HmiInterface".Batt.i_bSwapDone := FALSE;
+          "U1Em1_ST60_HmiInterface".Batt.i_bResetLow := FALSE;
+          "U1Em1_ST60_HmiInterface".Req.i_bNew := FALSE;
+          "U1Em1_ST60_HmiInterface".Req.i_iType := "U1Em1_ST60_ControlNodes".Req.commands.i_iType;
+          "U1Em1_ST60_HmiInterface".Req.i_iTool := "U1Em1_ST60_ControlNodes".Req.commands.i_iTool;
+      END_IF;
+
+      // ===== 6. 执行器类 CM =====
+      #instRobot(
+          i_Sts := "DB_Robot".Sts,
+          i_bEnable := "U1Em1_ST60_Config".Robot.i_bEnable,
+          i_iProgNo := "U1Em1_ST60_ControlNodes".Robot.commands.i_iProgNo,
+          i_iParam1 := "U1Em1_ST60_ControlNodes".Robot.commands.i_iParam1,
+          i_iParam2 := "U1Em1_ST60_ControlNodes".Robot.commands.i_iParam2,
+          i_bStart := "U1Em1_ST60_ControlNodes".Robot.commands.i_bStart,
+          i_bHold := "U1Em1_ST60_ControlNodes".Robot.commands.i_bHold,
+          i_bCancel := "U1Em1_ST60_ControlNodes".Robot.commands.i_bCancel,
+          i_bAckErr := "U1Em1_ST60_ControlNodes".Robot.commands.i_bAckErr,
+          i_bToolClamped := "U1Em1_ST60_ControlNodes".Robot.commands.i_bToolClamped,
+          i_bToolReleased := "U1Em1_ST60_ControlNodes".Robot.commands.i_bToolReleased,
+          i_tAcceptTimeout := "U1Em1_ST60_Config".Robot.i_tAcceptTimeout,
+          i_tMaxMoveTime := "U1Em1_ST60_Config".Robot.i_tMaxMoveTime,
+          i_tMaxJobTime := "U1Em1_ST60_Config".Robot.i_tMaxJobTime,
+          i_tHeartbeatTimeout := "U1Em1_ST60_Config".Robot.i_tHeartbeatTimeout,
+          o_Cmd => "DB_Robot".Cmd,
+          o_bReady => "U1Em1_ST60_ControlNodes".Robot.status.Ready,
+          o_bCanAccept => "U1Em1_ST60_ControlNodes".Robot.status.CanAccept,
+          o_bBusy => "U1Em1_ST60_ControlNodes".Robot.status.Busy,
+          o_bWaitClamp => "U1Em1_ST60_ControlNodes".Robot.status.WaitClamp,
+          o_bWaitRelease => "U1Em1_ST60_ControlNodes".Robot.status.WaitRelease,
+          o_bInPos => "U1Em1_ST60_ControlNodes".Robot.status.InPos,
+          o_bRunning => "U1Em1_ST60_ControlNodes".Robot.status.Running,
+          o_bSuspended => "U1Em1_ST60_ControlNodes".Robot.status.Suspended,
+          o_bDone => "U1Em1_ST60_ControlNodes".Robot.status.Done,
+          o_bFault => "U1Em1_ST60_ControlNodes".Robot.status.Fault,
+          o_bTimeout => "U1Em1_ST60_ControlNodes".Robot.status.Timeout,
+          o_bHeartbeatLost => "U1Em1_ST60_ControlNodes".Robot.status.HeartbeatLost,
+          o_bToolRun => "U1Em1_ST60_ControlNodes".Robot.status.ToolRun,
+          o_iSegment => "U1Em1_ST60_ControlNodes".Robot.status.Segment,
+          o_iErrorCode => "U1Em1_ST60_ControlNodes".Robot.status.ErrorCode,
+          o_iState => "U1Em1_ST60_ControlNodes".Robot.status.State);
+      "U1Em1_ST60_ControlNodes".Robot.commands.i_bAckErr := FALSE;
+      "U1Em1_ST60_ControlNodes".Robot.commands.i_bCancel := FALSE;
+      "U1Em1_ST60_ControlNodes".Robot.commands.i_bHold := FALSE;
+      "U1Em1_ST60_ControlNodes".Robot.commands.i_bStart := FALSE;
+      "U1Em1_ST60_ControlNodes".Robot.commands.i_bToolClamped := FALSE;
+      "U1Em1_ST60_ControlNodes".Robot.commands.i_bToolReleased := FALSE;
+      #instDock[1](
+          i_bOpen := "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bOpen,
+          i_bClose := "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bClose,
+          i_bProtExtPos := FALSE,
+          i_bProtHasFeedback := "U1Em1_ST60_Config".Dock.i_bProtHasFeedback,
+          i_tProtTravelTime := "U1Em1_ST60_Config".Dock.i_tProtTravelTime,
+          i_bToolPosA := "IoImage".In.Dock1_ToolPosA,
+          i_bToolPosB := "IoImage".In.Dock1_ToolPosB,
+          i_tMismatchTime := "U1Em1_ST60_Config".Dock.i_tMismatchTime,
+          i_tTimeout := "U1Em1_ST60_Config".Dock.i_tTimeout,
+          i_bReset := "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bReset,
+          o_qProtExt => "IoImage".Out.Dock1_ProtExt,
+          o_qProtRet => "IoImage".Out.Dock1_ProtRet,
+          o_bToolPresent => "U1Em1_ST60_ControlNodes".Dock[1].status.ToolPresent,
+          o_bOpened => "U1Em1_ST60_ControlNodes".Dock[1].status.Opened,
+          o_bClosed => "U1Em1_ST60_ControlNodes".Dock[1].status.Closed,
+          o_bBusy => "U1Em1_ST60_ControlNodes".Dock[1].status.Busy,
+          o_bMismatch => "U1Em1_ST60_ControlNodes".Dock[1].status.Mismatch,
+          o_bError => "U1Em1_ST60_ControlNodes".Dock[1].status.Error,
+          o_bTimeout => "U1Em1_ST60_ControlNodes".Dock[1].status.Timeout);
+      "U1Em1_ST60_ControlNodes".Dock[1].commands.i_bReset := FALSE;
+      #instDock[2](
+          i_bOpen := "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bOpen,
+          i_bClose := "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bClose,
+          i_bProtExtPos := FALSE,
+          i_bProtHasFeedback := "U1Em1_ST60_Config".Dock.i_bProtHasFeedback,
+          i_tProtTravelTime := "U1Em1_ST60_Config".Dock.i_tProtTravelTime,
+          i_bToolPosA := "IoImage".In.Dock2_ToolPosA,
+          i_bToolPosB := "IoImage".In.Dock2_ToolPosB,
+          i_tMismatchTime := "U1Em1_ST60_Config".Dock.i_tMismatchTime,
+          i_tTimeout := "U1Em1_ST60_Config".Dock.i_tTimeout,
+          i_bReset := "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bReset,
+          o_qProtExt => "IoImage".Out.Dock2_ProtExt,
+          o_qProtRet => "IoImage".Out.Dock2_ProtRet,
+          o_bToolPresent => "U1Em1_ST60_ControlNodes".Dock[2].status.ToolPresent,
+          o_bOpened => "U1Em1_ST60_ControlNodes".Dock[2].status.Opened,
+          o_bClosed => "U1Em1_ST60_ControlNodes".Dock[2].status.Closed,
+          o_bBusy => "U1Em1_ST60_ControlNodes".Dock[2].status.Busy,
+          o_bMismatch => "U1Em1_ST60_ControlNodes".Dock[2].status.Mismatch,
+          o_bError => "U1Em1_ST60_ControlNodes".Dock[2].status.Error,
+          o_bTimeout => "U1Em1_ST60_ControlNodes".Dock[2].status.Timeout);
+      "U1Em1_ST60_ControlNodes".Dock[2].commands.i_bReset := FALSE;
+      #instDock[3](
+          i_bOpen := "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bOpen,
+          i_bClose := "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bClose,
+          i_bProtExtPos := FALSE,
+          i_bProtHasFeedback := "U1Em1_ST60_Config".Dock.i_bProtHasFeedback,
+          i_tProtTravelTime := "U1Em1_ST60_Config".Dock.i_tProtTravelTime,
+          i_bToolPosA := "IoImage".In.Dock3_ToolPosA,
+          i_bToolPosB := "IoImage".In.Dock3_ToolPosB,
+          i_tMismatchTime := "U1Em1_ST60_Config".Dock.i_tMismatchTime,
+          i_tTimeout := "U1Em1_ST60_Config".Dock.i_tTimeout,
+          i_bReset := "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bReset,
+          o_qProtExt => "IoImage".Out.Dock3_ProtExt,
+          o_qProtRet => "IoImage".Out.Dock3_ProtRet,
+          o_bToolPresent => "U1Em1_ST60_ControlNodes".Dock[3].status.ToolPresent,
+          o_bOpened => "U1Em1_ST60_ControlNodes".Dock[3].status.Opened,
+          o_bClosed => "U1Em1_ST60_ControlNodes".Dock[3].status.Closed,
+          o_bBusy => "U1Em1_ST60_ControlNodes".Dock[3].status.Busy,
+          o_bMismatch => "U1Em1_ST60_ControlNodes".Dock[3].status.Mismatch,
+          o_bError => "U1Em1_ST60_ControlNodes".Dock[3].status.Error,
+          o_bTimeout => "U1Em1_ST60_ControlNodes".Dock[3].status.Timeout);
+      "U1Em1_ST60_ControlNodes".Dock[3].commands.i_bReset := FALSE;
+      #instClamp(
+          i_bCmdA := "U1Em1_ST60_ControlNodes".Clamp.commands.i_bCmdA,
+          i_bCmdB := "U1Em1_ST60_ControlNodes".Clamp.commands.i_bCmdB,
+          i_bAtA := "IoImage".In.EE_Locked,
+          i_bAtB := FALSE,
+          i_bSingleFeedback := "U1Em1_ST60_Config".Clamp.i_bSingleFeedback,
+          i_tTimeout := "U1Em1_ST60_Config".Clamp.i_tTimeout,
+          i_bReset := "U1Em1_ST60_ControlNodes".Clamp.commands.i_bReset,
+          o_qA => "IoImage".Out.EE_Clamp,
+          o_qB => "IoImage".Out.EE_Unclamp,
+          o_bAtA => "U1Em1_ST60_ControlNodes".Clamp.status.AtA,
+          o_bAtB => "U1Em1_ST60_ControlNodes".Clamp.status.AtB,
+          o_bBusy => "U1Em1_ST60_ControlNodes".Clamp.status.Busy,
+          o_bDone => "U1Em1_ST60_ControlNodes".Clamp.status.Done,
+          o_bError => "U1Em1_ST60_ControlNodes".Clamp.status.Error,
+          o_bTimeout => "U1Em1_ST60_ControlNodes".Clamp.status.Timeout,
+          o_bImpossible => "U1Em1_ST60_ControlNodes".Clamp.status.Impossible);
+      "U1Em1_ST60_ControlNodes".Clamp.commands.i_bReset := FALSE;
+      "IoImage".Out.EE_Trigger := "U1Em1_ST60_ControlNodes".Sig_EE_Trigger.commands.signal AND (#tmp_iMode = 1) AND (#tmp_iState = 6);
+
+      // ===== 7. 报警 =====
+      "U1Em1_ST60_CollectAlarms"(
+          i_bRaise := "U1Em1_ST60_Sequence_DB".o_bAlmRaise,
+          i_iStation := "U1Em1_ST60_Sequence_DB".o_iAlmStation,
+          i_iComponent := "U1Em1_ST60_Sequence_DB".o_iAlmComponent,
+          i_iProblem := "U1Em1_ST60_Sequence_DB".o_iAlmProblem,
+          i_iExtra := "U1Em1_ST60_Sequence_DB".o_iAlmExtra,
+          i_iReaction := "U1Em1_ST60_Sequence_DB".o_iAlmReaction,
+          i_diTaskNo := "U1Em1_ST60_Sequence_DB".o_diAlmTaskNo,
+          i_diReqId := "U1Em1_ST60_Sequence_DB".o_diAlmReqId,
+          i_bReset := "Units".U1_ST60.hostReset,
+          o_bAbort => #tmp_bAlmAbort,
+          o_bStop => #tmp_bAlmStop,
+          o_bHold => #tmp_bAlmHold);
+
+      // ===== 8. 上报 =====
+      "Unit1Ems".Em1.cmdAbort := #tmp_bAlmAbort OR (("U1Em1_ST60_Sequence_DB".o_iStep = 999) AND (#tmp_iState <> 8) AND (#tmp_iState <> 9));
+      "Unit1Ems".Em1.cmdStop := #tmp_bAlmStop;
+      "Unit1Ems".Em1.cmdHold := #tmp_bAlmHold;
+      "Unit1Ems".Em1.cmdClear := (#tmp_iState = 9) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 999);
+      "Unit1Ems".Em1.atInitial := ("U1Em1_ST60_Sequence_DB".o_iStep = 0);
+      "Unit1Ems".Em1.atAbortStep := ("U1Em1_ST60_Sequence_DB".o_iStep = 999);
+      "Unit1Ems".Em1.alarmActive := "U1Em1_ST60_Alarms".o_bActive;
+      "Unit1Ems".Em1.stepNo := "U1Em1_ST60_Sequence_DB".o_iStep;
+      "Unit1Ems".Em1.stepState := "U1Em1_ST60_Sequence_DB".o_iState;
+      "Unit1Ems".Em1.jobNo := "U1Em1_ST60_Sequence_DB".o_iJob;
+      #tmp_wStation := INT_TO_WORD("U1Em1_ST60_Alarms".o_First.Station);
+      #tmp_wComponent := INT_TO_WORD("U1Em1_ST60_Alarms".o_First.Component);
+      "Unit1Ems".Em1.blockCode := (SHL(IN := #tmp_wStation, N := 8) OR SHL(IN := #tmp_wComponent, N := 4)) OR INT_TO_WORD("U1Em1_ST60_Alarms".o_First.Problem);
+      "DB_Host".Sts.State := "U1Em1_ST60_Sequence_DB".o_iState;
+      "DB_Host".Sts.Step := "U1Em1_ST60_Sequence_DB".o_iStep;
+      "DB_Host".Sts.TaskNo := "U1Em1_ST60_Sequence_DB".stat_v_TaskNo;
+      "DB_Host".Sts.ToolNo := "U1Em1_ST60_Sequence_DB".stat_v_ToolNo;
+      "DB_Host".Sts.JobNo := "U1Em1_ST60_Sequence_DB".stat_v_JobNo;
+      "DB_Host".Sts.ToolInHand := "U1Em1_ST60_Sequence_DB".stat_v_HandTool;
+      "DB_Host".Sts.Segment := "U1Em1_ST60_ControlNodes".Robot.status.Segment;
+      "DB_Host".Sts.BreakSeg := "U1Em1_ST60_Sequence_DB".stat_v_BreakSeg;
+      "DB_Host".Sts.RobotState := "U1Em1_ST60_ControlNodes".Robot.status.State;
+      "DB_Host".Sts.RobotError := "U1Em1_ST60_ControlNodes".Robot.status.ErrorCode;
+      "DB_Host".Sts.EffJobTime := "U1Em1_ST60_ControlNodes".Batt.status.EffJobTime;
+      "DB_Host".Sts.RemainingJobTime := "U1Em1_ST60_ControlNodes".Batt.status.Remaining;
+      "DB_Host".Sts.Voltage := "U1Em1_ST60_ControlNodes".Sig_Batt_Voltage.status.signal;
+      "DB_Host".Sts.Current := "U1Em1_ST60_ControlNodes".Sig_Batt_Current.status.signal;
+      "DB_Host".Sts.SwapCount := "U1Em1_ST60_ControlNodes".Batt.status.SwapCount;
+      "DB_Host".Sts.SinceLastSwap := "U1Em1_ST60_ControlNodes".Batt.status.SinceLastSwap;
+      "DB_Host".Sts.ReqId := "U1Em1_ST60_Sequence_DB".stat_v_ReqNo;
+      "DB_Host".Sts.ReqState := "U1Em1_ST60_Sequence_DB".stat_v_ReqState;
+      "DB_Host".Sts.Fault := "U1Em1_ST60_Alarms".o_bActive;
+      "DB_Host".Sts.FaultStation := "U1Em1_ST60_Alarms".o_First.Station;
+      "DB_Host".Sts.FaultComponent := "U1Em1_ST60_Alarms".o_First.Component;
+      "DB_Host".Sts.FaultProblem := "U1Em1_ST60_Alarms".o_First.Problem;
+      "DB_Host".Sts.FaultExtra := "U1Em1_ST60_Alarms".o_First.Extra;
+      "DB_Host".Sts.LastFinishedTask := "U1Em1_ST60_Sequence_DB".stat_v_LastTask;
+      "U1Em1_ST60_HmiInterface".status.stepNo := "U1Em1_ST60_Sequence_DB".o_iStep;
+      "U1Em1_ST60_HmiInterface".status.stepName := "U1Em1_ST60_StepToString"(i_iStep := "U1Em1_ST60_Sequence_DB".o_iStep);
+      "U1Em1_ST60_HmiInterface".status.stepState := "U1Em1_ST60_Sequence_DB".o_iState;
+      "U1Em1_ST60_HmiInterface".status.jobNo := "U1Em1_ST60_Sequence_DB".o_iJob;
+      "U1Em1_ST60_HmiInterface".status.alarmActive := "Unit1Ems".Em1.alarmActive;
+   END_FUNCTION_BLOCK
+DATA_BLOCK "U1Em1_ST60_CallEquipment_DB"
+{ S7_Optimized_Access := 'TRUE' }
+"U1Em1_ST60_CallEquipment"
+BEGIN
+END_DATA_BLOCK

@@ -1,0 +1,28 @@
+FUNCTION_BLOCK "CentralFunctions"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_OUTPUT
+      o_bFault : Bool;                                  // 单元有故障
+      o_iStep : Int;                                    // 当前步骤
+   END_VAR
+   BEGIN
+      // ===== IO 映射。地址只出现在 IoMapping 里 =====
+      "IoMapping"();
+
+      // ===== 诊断：各 Unit 的步骤、状态和首出故障码 =====
+      "DB_AF_OPC_Diag".ST60.iCurrentStep := "Unit1Ems".Em1.stepNo;
+      "DB_AF_OPC_Diag".ST60.iState := "Unit1Ems".Em1.stepState;
+      "DB_AF_OPC_Diag".ST60.bFault := ("Unit1Ems".Em1.stepState = 2);
+      "DB_AF_OPC_Diag".ST60.wBlockCode := "Unit1Ems".Em1.blockCode;
+      "DB_AF_OPC_Diag".ST60.iUnitMode := "Units".U1_ST60.unitMode;
+      "DB_AF_OPC_Diag".ST60.iUnitState := "Units".U1_ST60.unitState;
+
+      // ===== 汇总 =====
+      #o_bFault := ("Unit1Ems".Em1.stepState = 2);
+      #o_iStep := "Unit1Ems".Em1.stepNo;
+   END_FUNCTION_BLOCK
+DATA_BLOCK "CentralFunctions_DB"
+{ S7_Optimized_Access := 'TRUE' }
+"CentralFunctions"
+BEGIN
+END_DATA_BLOCK

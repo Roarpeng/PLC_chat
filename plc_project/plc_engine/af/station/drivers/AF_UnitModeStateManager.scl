@@ -1,0 +1,211 @@
+FUNCTION_BLOCK "AF_UnitModeStateManager"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_iModeRequest : Int;            // 请求的模式：1 生产，3 手动，0 不切换
+      i_bCmdReset : Bool;              // 命令：复位
+      i_bCmdStart : Bool;              // 命令：启动
+      i_bCmdStop : Bool;               // 命令：停止
+      i_bCmdHold : Bool;               // 命令：保持
+      i_bCmdUnhold : Bool;             // 命令：解除保持
+      i_bCmdSuspend : Bool;            // 命令：挂起
+      i_bCmdUnsuspend : Bool;          // 命令：解除挂起
+      i_bCmdAbort : Bool;              // 命令：中止
+      i_bCmdClear : Bool;              // 命令：清除
+      i_bScClearing : Bool;            // Clearing 的动作已完成
+      i_bScStopping : Bool;            // Stopping 的动作已完成
+      i_bScAborting : Bool;            // Aborting 的动作已完成
+      i_bScResetting : Bool;           // Resetting 的动作已完成
+      i_bScStarting : Bool;            // Starting 的动作已完成
+      i_bScHolding : Bool;             // Holding 的动作已完成
+      i_bScUnholding : Bool;           // Unholding 的动作已完成
+      i_bScSuspending : Bool;          // Suspending 的动作已完成
+      i_bScUnsuspending : Bool;        // Unsuspending 的动作已完成
+      i_bScExecute : Bool;             // Execute 的动作已完成
+      i_bScCompleting : Bool;          // Completing 的动作已完成
+   END_VAR
+   VAR_OUTPUT
+      o_iMode : Int;                   // 当前模式：1 生产，3 手动
+      o_iState : Int;                  // 当前状态，PackML 编号
+      o_bChanged : Bool;               // 本扫描周期状态变过
+   END_VAR
+   VAR
+      stat_iMode : Int := 1;           // 上电是生产模式
+      stat_iState : Int := 2;          // 上电是 Stopped
+   END_VAR
+   VAR_TEMP
+      tmp_i : Int;
+      tmp_iBefore : Int;
+      tmp_iAtCall : Int;
+      tmp_bReset : Bool;
+      tmp_bStart : Bool;
+      tmp_bStop : Bool;
+      tmp_bHold : Bool;
+      tmp_bUnhold : Bool;
+      tmp_bSuspend : Bool;
+      tmp_bUnsuspend : Bool;
+      tmp_bAbort : Bool;
+      tmp_bClear : Bool;
+      tmp_bScClearing : Bool;
+      tmp_bScStopping : Bool;
+      tmp_bScAborting : Bool;
+      tmp_bScResetting : Bool;
+      tmp_bScStarting : Bool;
+      tmp_bScHolding : Bool;
+      tmp_bScUnholding : Bool;
+      tmp_bScSuspending : Bool;
+      tmp_bScUnsuspending : Bool;
+      tmp_bScExecute : Bool;
+      tmp_bScCompleting : Bool;
+   END_VAR
+   BEGIN
+      // 自举实现，不是西门子官方库。状态编号和转移按 OMAC PackML：
+      // 1 Clearing，2 Stopped，3 Starting，4 Idle，5 Suspended，6 Execute，7 Stopping，8 Aborting，9 Aborted，
+      // 10 Holding，11 Held，12 Unholding，13 Suspending，14 Unsuspending，15 Resetting，16 Completing，17 Complete
+      #tmp_bReset := #i_bCmdReset;
+      #tmp_bStart := #i_bCmdStart;
+      #tmp_bStop := #i_bCmdStop;
+      #tmp_bHold := #i_bCmdHold;
+      #tmp_bUnhold := #i_bCmdUnhold;
+      #tmp_bSuspend := #i_bCmdSuspend;
+      #tmp_bUnsuspend := #i_bCmdUnsuspend;
+      #tmp_bAbort := #i_bCmdAbort;
+      #tmp_bClear := #i_bCmdClear;
+      #tmp_bScClearing := #i_bScClearing;
+      #tmp_bScStopping := #i_bScStopping;
+      #tmp_bScAborting := #i_bScAborting;
+      #tmp_bScResetting := #i_bScResetting;
+      #tmp_bScStarting := #i_bScStarting;
+      #tmp_bScHolding := #i_bScHolding;
+      #tmp_bScUnholding := #i_bScUnholding;
+      #tmp_bScSuspending := #i_bScSuspending;
+      #tmp_bScUnsuspending := #i_bScUnsuspending;
+      #tmp_bScExecute := #i_bScExecute;
+      #tmp_bScCompleting := #i_bScCompleting;
+      #tmp_iAtCall := #stat_iState;
+
+      // 模式只在 Stopped、Idle、Aborted 里切换
+      IF ((#i_iModeRequest = 1) OR (#i_iModeRequest = 3)) AND (#i_iModeRequest <> #stat_iMode) THEN
+         IF (#stat_iState = 2) OR (#stat_iState = 4) OR (#stat_iState = 9) THEN
+            #stat_iMode := #i_iModeRequest;
+         END_IF;
+      END_IF;
+
+      // 一个扫描周期里最多连续走 8 次转移。每条命令和每个完成信号只用一次，所以不会原地打转。
+      // 这样报警到 Aborted、复位后回到 Execute 都在一个周期内完成，步序不会因为状态机多等几个周期。
+      FOR #tmp_i := 1 TO 8 DO
+         #tmp_iBefore := #stat_iState;
+         IF #tmp_bAbort AND (#stat_iState <> 8) AND (#stat_iState <> 9) THEN
+            // 中止优先于其它所有命令
+            #stat_iState := 8;
+            #tmp_bAbort := FALSE;
+         ELSIF #tmp_bStop AND (#stat_iState <> 7) AND (#stat_iState <> 2) AND (#stat_iState <> 8) AND (#stat_iState <> 9) AND (#stat_iState <> 1) THEN
+            #stat_iState := 7;
+            #tmp_bStop := FALSE;
+         ELSE
+            CASE #stat_iState OF
+               1:
+                  IF #tmp_bScClearing THEN
+                     #stat_iState := 2;
+                     #tmp_bScClearing := FALSE;
+                  END_IF;
+               2:
+                  IF #tmp_bReset THEN
+                     #stat_iState := 15;
+                     #tmp_bReset := FALSE;
+                  END_IF;
+               3:
+                  IF #tmp_bScStarting THEN
+                     #stat_iState := 6;
+                     #tmp_bScStarting := FALSE;
+                  END_IF;
+               4:
+                  IF #tmp_bStart THEN
+                     #stat_iState := 3;
+                     #tmp_bStart := FALSE;
+                  END_IF;
+               5:
+                  IF #tmp_bUnsuspend THEN
+                     #stat_iState := 14;
+                     #tmp_bUnsuspend := FALSE;
+                  END_IF;
+               6:
+                  IF #tmp_bHold THEN
+                     #stat_iState := 10;
+                     #tmp_bHold := FALSE;
+                  ELSIF #tmp_bSuspend THEN
+                     #stat_iState := 13;
+                     #tmp_bSuspend := FALSE;
+                  ELSIF #tmp_bScExecute THEN
+                     #stat_iState := 16;
+                     #tmp_bScExecute := FALSE;
+                  END_IF;
+               7:
+                  IF #tmp_bScStopping THEN
+                     #stat_iState := 2;
+                     #tmp_bScStopping := FALSE;
+                  END_IF;
+               8:
+                  IF #tmp_bScAborting THEN
+                     #stat_iState := 9;
+                     #tmp_bScAborting := FALSE;
+                  END_IF;
+               9:
+                  IF #tmp_bClear THEN
+                     #stat_iState := 1;
+                     #tmp_bClear := FALSE;
+                  END_IF;
+               10:
+                  IF #tmp_bScHolding THEN
+                     #stat_iState := 11;
+                     #tmp_bScHolding := FALSE;
+                  END_IF;
+               11:
+                  IF #tmp_bUnhold THEN
+                     #stat_iState := 12;
+                     #tmp_bUnhold := FALSE;
+                  END_IF;
+               12:
+                  IF #tmp_bScUnholding THEN
+                     #stat_iState := 6;
+                     #tmp_bScUnholding := FALSE;
+                  END_IF;
+               13:
+                  IF #tmp_bScSuspending THEN
+                     #stat_iState := 5;
+                     #tmp_bScSuspending := FALSE;
+                  END_IF;
+               14:
+                  IF #tmp_bScUnsuspending THEN
+                     #stat_iState := 6;
+                     #tmp_bScUnsuspending := FALSE;
+                  END_IF;
+               15:
+                  IF #tmp_bScResetting THEN
+                     #stat_iState := 4;
+                     #tmp_bScResetting := FALSE;
+                  END_IF;
+               16:
+                  IF #tmp_bScCompleting THEN
+                     #stat_iState := 17;
+                     #tmp_bScCompleting := FALSE;
+                  END_IF;
+               17:
+                  IF #tmp_bReset THEN
+                     #stat_iState := 15;
+                     #tmp_bReset := FALSE;
+                  END_IF;
+               ELSE
+                  // 状态值不在表里，回到 Stopped
+                  #stat_iState := 2;
+            END_CASE;
+         END_IF;
+         IF #stat_iState = #tmp_iBefore THEN
+            EXIT;
+         END_IF;
+      END_FOR;
+
+      #o_iMode := #stat_iMode;
+      #o_iState := #stat_iState;
+      #o_bChanged := (#stat_iState <> #tmp_iAtCall);
+   END_FUNCTION_BLOCK

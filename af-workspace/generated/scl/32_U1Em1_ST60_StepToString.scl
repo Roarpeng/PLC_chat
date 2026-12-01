@@ -1,0 +1,94 @@
+FUNCTION "U1Em1_ST60_StepToString" : WString
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      i_iStep : Int;                                    // 步骤号
+   END_VAR
+   BEGIN
+      CASE #i_iStep OF
+          0:
+              #U1Em1_ST60_StepToString := WSTRING#'空闲';
+          10:
+              #U1Em1_ST60_StepToString := WSTRING#'读取任务';
+          11:
+              #U1Em1_ST60_StepToString := WSTRING#'校验任务';
+          12:
+              #U1Em1_ST60_StepToString := WSTRING#'判断末端工具';
+          20:
+              #U1Em1_ST60_StepToString := WSTRING#'取任务工具';
+          30:
+              #U1Em1_ST60_StepToString := WSTRING#'启动作业';
+          31:
+              #U1Em1_ST60_StepToString := WSTRING#'作业启动中';
+          32:
+              #U1Em1_ST60_StepToString := WSTRING#'作业中';
+          40:
+              #U1Em1_ST60_StepToString := WSTRING#'生成换电请求';
+          41:
+              #U1Em1_ST60_StepToString := WSTRING#'记录请求编号';
+          42:
+              #U1Em1_ST60_StepToString := WSTRING#'决定是否受理';
+          50:
+              #U1Em1_ST60_StepToString := WSTRING#'中断作业';
+          51:
+              #U1Em1_ST60_StepToString := WSTRING#'记录断点';
+          52:
+              #U1Em1_ST60_StepToString := WSTRING#'去换电位';
+          53:
+              #U1Em1_ST60_StepToString := WSTRING#'等待换电完成';
+          54:
+              #U1Em1_ST60_StepToString := WSTRING#'从断点续作';
+          60:
+              #U1Em1_ST60_StepToString := WSTRING#'去换电位';
+          61:
+              #U1Em1_ST60_StepToString := WSTRING#'等待换电完成';
+          100:
+              #U1Em1_ST60_StepToString := WSTRING#'作业完成';
+          110:
+              #U1Em1_ST60_StepToString := WSTRING#'等待下一单';
+          120:
+              #U1Em1_ST60_StepToString := WSTRING#'放回工具前检查';
+          121:
+              #U1Em1_ST60_StepToString := WSTRING#'放回工具';
+          130:
+              #U1Em1_ST60_StepToString := WSTRING#'回作业等待点';
+          200:
+              #U1Em1_ST60_StepToString := WSTRING#'打开工具位';
+          201:
+              #U1Em1_ST60_StepToString := WSTRING#'机器人到耦合位置';
+          202:
+              #U1Em1_ST60_StepToString := WSTRING#'快换盘夹紧';
+          203:
+              #U1Em1_ST60_StepToString := WSTRING#'核对工具识别';
+          204:
+              #U1Em1_ST60_StepToString := WSTRING#'机器人带工具离开';
+          205:
+              #U1Em1_ST60_StepToString := WSTRING#'确认工具已取走';
+          206:
+              #U1Em1_ST60_StepToString := WSTRING#'关闭工具位';
+          220:
+              #U1Em1_ST60_StepToString := WSTRING#'打开工具位';
+          221:
+              #U1Em1_ST60_StepToString := WSTRING#'机器人放入工具';
+          222:
+              #U1Em1_ST60_StepToString := WSTRING#'确认工具放到位';
+          223:
+              #U1Em1_ST60_StepToString := WSTRING#'快换盘松开';
+          224:
+              #U1Em1_ST60_StepToString := WSTRING#'机器人离开';
+          225:
+              #U1Em1_ST60_StepToString := WSTRING#'关闭工具位';
+          950:
+              #U1Em1_ST60_StepToString := WSTRING#'取消任务';
+          951:
+              #U1Em1_ST60_StepToString := WSTRING#'已取消';
+          997:
+              #U1Em1_ST60_StepToString := WSTRING#'复位后回作业等待点';
+          998:
+              #U1Em1_ST60_StepToString := WSTRING#'复位中';
+          999:
+              #U1Em1_ST60_StepToString := WSTRING#'故障锁定';
+          ELSE
+              #U1Em1_ST60_StepToString := WSTRING#'';
+      END_CASE;
+   END_FUNCTION

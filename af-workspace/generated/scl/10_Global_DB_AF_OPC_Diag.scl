@@ -8,6 +8,8 @@ VERSION : 0.1
           iState : Int;                                     // 0 空闲，1 运行，2 故障
           bFault : Bool;                                    // 有故障
           wBlockCode : Word;                                // 首出故障的编码
+          iUnitMode : Int;                                  // Unit 的模式：1 生产，3 手动
+          iUnitState : Int;                                 // Unit 的状态，PackML 编号
       END_STRUCT;
    END_STRUCT;
    BEGIN

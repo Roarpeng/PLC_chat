@@ -1,0 +1,19 @@
+DATA_BLOCK "U1Em1_ST60_ControlNodes"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      Robot : "AF_typeRobotJob";                        // KUKA 机器人
+      Dock : Array[1..3] of "AF_typeDock";              // 工具休息工位
+      Clamp : "AF_typeActuator2Pos";                    // 快换盘
+      ToolId : "AF_typeToolId";                         // 工具识别
+      Batt : "AF_typeBatteryMon";                       // 电池监控
+      Req : "AF_typeReqId";                             // 请求编号
+      Sig_Batt_Voltage : "AF_typeInputReal";            // 输出电压
+      Sig_Batt_Current : "AF_typeInputReal";            // 输出电流
+      Sig_BattSt_SwapDone : "AF_typeInputBool";         // 换电位换电完成，占位
+      Sig_EE_Trigger : "AF_typeOutputBool";             // 扳机，工具启停
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

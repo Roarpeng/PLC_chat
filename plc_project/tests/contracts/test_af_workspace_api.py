@@ -29,7 +29,7 @@ def test_preview_edits_real_station_and_save_with_revision_guard(client: TestCli
     assert preview.status_code == 200
     result = preview.json()["data"]
     assert result["spec_hash"] != initial["spec_hash"]
-    assert "读取新任务" in result["scl"]["generated/scl/10_FB_ST60_Auto.scl"]
+    assert "读取新任务" in result["scl"]["generated/scl/33_U1Em1_ST60_Sequence.scl"]
     assert "读取任务" in (svc.ROOT / "stations/ST60.yaml").read_text(encoding="utf-8")
 
     saved = client.post("/api/v1/plc/af-workspace/save", json={

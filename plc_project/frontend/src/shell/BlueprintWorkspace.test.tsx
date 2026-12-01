@@ -425,7 +425,7 @@ describe("Delivery historical archive status & receipts (D-04 / AC-08)", () => {
             state: "Success",
             errorCount: 0,
             warningCount: 1,
-            messages: [{ state: "Warning", path: "FB_ST60_Auto", line: "12", description: "测试警告" }],
+            messages: [{ state: "Warning", path: "U1Em1_ST60_Sequence", line: "12", description: "测试警告" }],
           },
           compile_after_reopen: {
             state: "Success",

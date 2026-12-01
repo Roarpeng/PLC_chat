@@ -30,10 +30,14 @@ internal static class OfflineProjectBuild
             if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Path.GetFileName(name) != name)
                 throw new ArgumentException("Project name must be a single directory name");
             var source = Path.GetFullPath(Required("scl"));
-            var ob = Path.GetFullPath(Required("ob"));
+            // --ob takes one OB XML or several separated by ';'. They are imported in the order given.
+            var obs = Required("ob")
+                .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(item => Path.GetFullPath(item.Trim()))
+                .ToList();
             var typeId = Required("type-id");
             var archiveDir = Path.GetFullPath(Required("archive-dir"));
-            if (!File.Exists(source) || !File.Exists(ob))
+            if (!File.Exists(source) || obs.Count == 0 || obs.Any(item => !File.Exists(item)))
                 throw new FileNotFoundException("SCL source and OB XML must exist");
             if (Directory.Exists(Path.Combine(directory, name)))
                 throw new IOException("Target project exists. Use a new project name.");
@@ -44,8 +48,11 @@ internal static class OfflineProjectBuild
             if (!Record("device", device, device.Ok)) return receipt;
             var generated = blocks.GenerateBlocksFromSource(source);
             if (!Record("source", generated, generated.Ok)) return receipt;
-            var imported = blocks.ImportXml(ob, kindHint: "block");
-            if (!Record("ob", imported, imported.Ok)) return receipt;
+            foreach (var ob in obs)
+            {
+                var imported = blocks.ImportXml(ob, kindHint: "block");
+                if (!Record("ob", imported, imported.Ok)) return receipt;
+            }
             var compiled = blocks.CompilePlcSoftwareStrict();
             if (!Record("compile", compiled, compiled.Ok)) return receipt;
             var saved = projects.SaveProject();

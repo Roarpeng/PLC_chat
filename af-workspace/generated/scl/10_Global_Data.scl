@@ -1,0 +1,10 @@
+DATA_BLOCK "Data"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      unitCount : Int := 1;                             // Unit 个数
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

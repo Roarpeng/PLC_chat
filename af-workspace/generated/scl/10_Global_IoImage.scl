@@ -1,4 +1,4 @@
-DATA_BLOCK "DB_ST60_IO"
+DATA_BLOCK "IoImage"
 { S7_Optimized_Access := 'FALSE' }
 VERSION : 0.1
    NON_RETAIN

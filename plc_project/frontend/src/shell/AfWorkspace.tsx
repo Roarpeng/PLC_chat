@@ -220,7 +220,7 @@ export function AfWorkspace({ onBack, onLegacy, initialPrompt = "" }: Props) {
   }
 
   const sclNames = Object.keys(view?.scl || {});
-  const sclFile = sourceFile in (view?.scl || {}) ? sourceFile : sclNames.find(name => name.includes(`FB_${currentStationId}_Auto`)) || sclNames[0] || "";
+  const sclFile = sourceFile in (view?.scl || {}) ? sourceFile : sclNames.find(name => name.endsWith(`_${currentStationId}_Sequence.scl`)) || sclNames[0] || "";
   const yamlFile = selectedYaml in effectiveFiles ? selectedYaml : station?.file || "cell.yaml";
   const location = view?.source_map.entries.find(item => item.scl_file === sclFile && item.scl_line === sourceLine);
   const traceLength = replay ? Math.max(replay.before.trace.length, replay.after.trace.length) : 0;

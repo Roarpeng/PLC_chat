@@ -13,6 +13,8 @@ from plc_engine.af.station.emit import compile_workspace
 from plc_engine.af.station.spec import SpecError, Workspace
 
 WORKSPACE = Path(__file__).resolve().parents[3] / "af-workspace"
+SEQUENCE = "generated/scl/33_U1Em1_ST60_Sequence.scl"
+EQUIPMENT = "generated/scl/34_U1Em1_ST60_CallEquipment.scl"
 
 
 class _Names:
@@ -67,11 +69,11 @@ def test_source_map_resolves_step_and_combined_source_lines(workspace: Workspace
     compiled = build.compile_workspace(workspace)
     mapping = json.loads(compiled["files"]["generated/source-map.json"])
     assert mapping["spec_hash"] == workspace.spec_hash()
-    source = compiled["files"]["generated/scl/10_FB_ST60_Auto.scl"]
+    source = compiled["files"][SEQUENCE]
     line_no = next(i for i, line in enumerate(source.splitlines(), 1)
                    if "#tmp_bReturn := TRUE;" in line)
     entry = next(item for item in mapping["entries"] if
-                 item["scl_file"] == "generated/scl/10_FB_ST60_Auto.scl"
+                 item["scl_file"] == SEQUENCE
                  and item["scl_line"] == line_no)
     assert (entry["yaml_file"], entry["step"], entry["field"]) == (
         "stations/ST60.yaml", 61, "wait",
@@ -95,22 +97,37 @@ def test_source_map_uses_station_yaml_filename_not_station_id(tmp_path: Path) ->
 
 
 def test_block_order_respects_dependencies(workspace: Workspace) -> None:
-    blocks = compile_workspace(workspace).blocks
+    result = compile_workspace(workspace)
+    blocks = result.blocks
     assert blocks[:3] == ["UDT_RobotCmd", "UDT_RobotSts", "UDT_AF_Alarm"]
+    # 数据类型全部排在第一个程序块之前
+    assert blocks[:len(result.types)] == result.types
     assert blocks.index("FB_AF_Actuator2Pos") < blocks.index("FB_AF_Dock")
-    assert blocks.index("FB_AF_Dock") < blocks.index("FB_ST60_Auto")
-    assert blocks.index("FB_ST60_Auto") < blocks.index("DB_ST60_Data") < blocks.index("FB_AF_Main")
-    assert blocks[-1] == "DB_AF_OPC_Diag"
+    assert blocks.index("FB_AF_Dock") < blocks.index("U1Em1_ST60_ControlNodes")
+    assert blocks.index("AF_UnitModeStateManager") < blocks.index("U1_ST60_CallUnit") < blocks.index("U1Em1_ST60_Sequence")
+    assert blocks.index("FB_AF_Alarm") < blocks.index("U1Em1_ST60_Alarms") < blocks.index("U1Em1_ST60_Sequence")
+    assert (blocks.index("U1Em1_ST60_Sequence") < blocks.index("U1Em1_ST60_Sequence_DB")
+            < blocks.index("U1Em1_ST60_CallEquipment") < blocks.index("CentralFunctions"))
+    assert blocks[-1] == "CentralFunctions_DB"
     assert len(blocks) == len(set(blocks))
 
 
 def test_every_output_signal_is_written_exactly_once(workspace: Workspace) -> None:
     """A driver-driven signal that also got a station-level output would be overwritten with FALSE."""
-    main = compile_workspace(workspace).files["generated/scl/30_FB_AF_Main.scl"]
+    files = compile_workspace(workspace).files
     writes: dict[str, int] = {}
-    for line in main.splitlines():
-        if line.strip().startswith('"DB_ST60_IO".Out.'):
-            name = line.strip().split(".Out.")[1].split(" ")[0]
+    for file_name, text in files.items():
+        if "/scl/" not in file_name:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith('"IoImage".Out.'):
+                name = stripped.split(".Out.")[1].split(" ")[0]
+            elif '=> "IoImage".Out.' in stripped:
+                name = stripped.split('=> "IoImage".Out.')[1].rstrip(",);")
+            else:
+                continue
+            assert file_name == EQUIPMENT, "输出只在 CallEquipment 里写"
             writes[name] = writes.get(name, 0) + 1
     outputs = sorted(name for name, signal in workspace.cell.signals.items() if signal.dir == "Q")
     assert writes == {name: 1 for name in outputs}
@@ -128,26 +145,36 @@ def test_alarm_triple_is_resolved_from_names(workspace: Workspace) -> None:
 
 
 def test_station_block_contains_the_engine_skeleton(workspace: Workspace) -> None:
-    text = compile_workspace(workspace).files["generated/scl/10_FB_ST60_Auto.scl"]
+    files = compile_workspace(workspace).files
+    text = files[SEQUENCE]
     for needle in (
-        "CASE #stat_iStep OF", "#stat_Alarm(i_bRaise", "#stat_Req(i_bNew", "FOR #tmp_i := 1 TO 3 DO",
-        "#stat_iRet[#stat_iRetSp] := 30;", "#o_s_EE_Trigger :=", 'stat_Robot : "FB_AF_RobotJob";',
-        'i_Robot_i_Sts : "UDT_RobotSts"', "#o_x_FaultStation := #stat_Alarm.o_First.Station;",
+        "CASE #stat_iStep OF", "#stat_iRet[#stat_iRetSp] := 30;",
+        '"U1Em1_ST60_ControlNodes".Sig_EE_Trigger.commands.signal :=', "#o_bAlmRaise := #tmp_bAlmRaise;",
+        '"U1Em1_ST60_ControlNodes".Req.commands.i_bNew := TRUE;',
     ):
         assert needle in text, needle
+    # 驱动实例、报警块和给上位机的状态在 CallEquipment 里
+    equipment = files[EQUIPMENT]
+    for needle in (
+        'instRobot : "FB_AF_RobotJob";', 'i_Sts := "DB_Robot".Sts,', "#instReq(", "#instDock[3](",
+        '"U1Em1_ST60_CollectAlarms"(', '"DB_Host".Sts.FaultStation := "U1Em1_ST60_Alarms".o_First.Station;',
+    ):
+        assert needle in equipment, needle
+    assert '"U1Em1_ST60_Alarms"(' in files["generated/scl/32_U1Em1_ST60_CollectAlarms.scl"]
 
 
 def test_return_steps_wait_before_popping_and_idle_zero_is_reachable(workspace: Workspace) -> None:
-    text = compile_workspace(workspace).files["generated/scl/10_FB_ST60_Auto.scl"]
-    battery_return = text.split("          61:", 1)[1].split("          100:", 1)[0]
-    assert "#tmp_bWaitCond := #i_s_BattSt_SwapDone;" in battery_return
+    text = compile_workspace(workspace).files[SEQUENCE]
+    label = " " * 14  # 步序引擎在 Unit 的许可里面，比以前多缩进一层
+    battery_return = text.split(f"{label}61:", 1)[1].split(f"{label}100:", 1)[0]
+    assert '#tmp_bWaitCond := "U1Em1_ST60_ControlNodes".Sig_BattSt_SwapDone.status.signal;' in battery_return
     assert "#tmp_tWaitPt := T#300ms;" in battery_return
     assert "#tmp_bReturn := TRUE;" in battery_return
     assert "#stat_iStep := #stat_iRet" not in battery_return
     assert "IF (NOT #tmp_bJump) AND #tmp_bHasNext THEN" in text
     assert "IF #tmp_bReturn THEN" in text
     assert "#stat_iStep := #stat_iRet[#stat_iRetSp];" in text
-    idle_return = text.split("          130:", 1)[1].split("          200:", 1)[0]
+    idle_return = text.split(f"{label}130:", 1)[1].split(f"{label}200:", 1)[0]
     assert "#tmp_bHasNext := TRUE;" in idle_return
     assert "#tmp_iNext := 0;" in idle_return
     enter = text.index("#tmp_bEnter := (#stat_iStep <> #stat_iPrevStep);")
@@ -295,7 +322,7 @@ def test_build_removes_outputs_it_no_longer_produces(tmp_path: Path) -> None:
 def test_cli_check_mode_reports_blocks(capsys: pytest.CaptureFixture[str]) -> None:
     assert build.main([str(WORKSPACE), "--check"]) == 0
     reported = capsys.readouterr().out
-    assert '"FB_ST60_Auto"' in reported and '"DB_AF_OPC_Diag"' in reported
+    assert '"U1Em1_ST60_Sequence"' in reported and '"DB_AF_OPC_Diag"' in reported
 
 
 def _two_station_files(
@@ -404,13 +431,18 @@ def test_from_files_validates_two_station_handshake_and_optional_alarm_req() -> 
     assert ws.stations["ST01"].ports["Ready"].category == "command"
     assert ws.cell.links["Ready"].id == "Ready"
     compiled = build.compile_workspace(ws)
-    main_scl = compiled["files"]["generated/scl/30_FB_AF_Main.scl"]
-    assert '"DB_AF_Links".ST01_Ready := "DB_ST01_Data".o_port_Ready;' in main_scl
-    assert '"DB_AF_OPC_Diag".ST01.iCurrentStep' in main_scl
-    assert '"DB_AF_OPC_Diag".ST02.iCurrentStep' in main_scl
-    assert '"DB_Host".Sts.St1Step := "DB_ST01_Data".o_x_St1Step;' in main_scl
-    assert '"DB_Host".Sts.St2Step := "DB_ST02_Data".o_x_St2Step;' in main_scl
+    first = compiled["files"]["generated/scl/34_U1Em1_ST01_CallEquipment.scl"]
+    second = compiled["files"]["generated/scl/34_U2Em1_ST02_CallEquipment.scl"]
+    central = compiled["files"]["generated/scl/90_CentralFunctions.scl"]
+    # 站间信号只经过 Relations：发出方写，接收方读
+    assert '"Relations".ST01_Ready := "U1Em1_ST01_Sequence_DB".o_port_Ready;' in first
+    assert 'i_port_ReadyIn := "Relations".ST01_Ready' in second
+    assert '"DB_AF_OPC_Diag".ST01.iCurrentStep' in central
+    assert '"DB_AF_OPC_Diag".ST02.iCurrentStep' in central
+    assert '"DB_Host".Sts.St1Step := "U1Em1_ST01_Sequence_DB".o_iStep;' in first
+    assert '"DB_Host".Sts.St2Step := "U2Em1_ST02_Sequence_DB".o_iStep;' in second
     assert "FB_AF_Alarm" not in compiled["manifest"]["blocks"]
+    assert "U1Em1_ST01_Alarms" not in compiled["manifest"]["blocks"]
 
 
 def test_cells_json_and_manifest_metadata(workspace: Workspace, tmp_path: Path) -> None:
@@ -453,7 +485,7 @@ def test_source_map_covers_guards_devices_and_main_links(workspace: Workspace) -
     two = build.compile_workspace(Workspace.from_files(_two_station_files()))
     two_map = json.loads(two["files"]["generated/source-map.json"])["entries"]
     assert any(
-        e["scl_file"] == "generated/scl/30_FB_AF_Main.scl"
+        e["scl_file"] == "generated/scl/34_U2Em1_ST02_CallEquipment.scl"
         and e.get("field") == "links"
         and e.get("link_id") == "Ready"
         and e["yaml_file"] == "cell.yaml"

@@ -13,9 +13,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import emit, graph
-from .spec import SpecError, Workspace
+from . import emit, graph, lint
 from .source_map import build_source_map
+from .spec import SpecError, Workspace
+
+REACTION_LABEL = {"none": "步序处理", "abort": "中止", "stop": "停止", "hold": "保持"}
 
 
 def _sha256(text: str) -> str:
@@ -36,6 +38,14 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         graph.check_graph(station)
     result = emit.compile_workspace(ws)
     files = dict(sorted(result.files.items()))
+    violations = lint.lint(files, result.blocks, result.units, result.obs, result.drivers)
+    if violations:
+        # 走到这里说明发射器自己出了错，不是蓝图的问题。宁可不出产物，也不交付结构不对的工程
+        raise SpecError(
+            "生成的工程不符合 Automation Framework 结构: "
+            + "; ".join(f"{item['rule']} {item['where']}: {item['message']}" for item in violations),
+            code="af_structure",
+        )
 
     alarms: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
@@ -45,8 +55,9 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
             seen.add(key)
             alarms.append(dict(item, id=f"A{len(alarms) + 1:02d}"))
     files["generated/alarms.csv"] = _csv(
-        ["报警", "工位", "执行元件", "元件号", "问题", "问题号", "触发位置"],
-        [[a["id"], a["station"], a["component"], a["component_no"], a["problem"], a["problem_no"], a["where"]]
+        ["报警", "工位", "执行元件", "元件号", "问题", "问题号", "触发位置", "Unit 反应"],
+        [[a["id"], a["station"], a["component"], a["component_no"], a["problem"], a["problem_no"], a["where"],
+          REACTION_LABEL[a["reaction"]]]
          for a in alarms],
     )
     files["generated/alarms.json"] = json.dumps(alarms, ensure_ascii=False, indent=2) + "\n"
@@ -107,6 +118,15 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "source_sha256": _sha256(combined_scl),
         "io_binding": io_binding,
         "blocks": result.blocks,
+        # blocks 里既有程序块也有 PLC 数据类型。博途的块清单不列数据类型，核对时要用 types 把它们去掉
+        "types": result.types,
+        "obs": result.obs,
+        "af": {
+            "structure": "Automation Framework Basic，自举实现，不依赖西门子官方库",
+            "units": result.units,
+            "rules": lint.RULES,
+            "violations": violations,
+        },
         "files": {name: _sha256(text) for name, text in sorted(files.items())},
     }
     files["generated/manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"

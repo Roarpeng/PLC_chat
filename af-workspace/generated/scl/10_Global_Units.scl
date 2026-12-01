@@ -1,0 +1,10 @@
+DATA_BLOCK "Units"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      U1_ST60 : "AF_typeUnitStatus";                    // 工具单元调度
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

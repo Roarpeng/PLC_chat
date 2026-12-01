@@ -267,6 +267,15 @@ class AlarmRef(Strict):
     # 执行元件属于工具休息工位时必须给出 station，可以是表达式，如 "DockNo"
     station: str | int = ""
     extra: str | int | None = None
+    # Unit 对这条报警的反应，不写就是 abort。带 goto 或 call 的报警由步序自己处理，不能再写 reaction
+    reaction: Literal["abort", "stop", "hold"] | None = None
+
+
+def alarm_reaction(alarm: AlarmRef, explicit_target: bool) -> str:
+    """Reaction of the Unit to an alarm: ``none`` when the step language itself says where to go."""
+    if explicit_target:
+        return "none"
+    return alarm.reaction or "abort"
 
 
 class Handler(Strict):
@@ -322,6 +331,8 @@ class Station(Strict):
     sequences: dict[str, int] = {}
     initial_step: int = 0
     fault_step: int = 999
+    # 停止路径的入口：reaction 为 stop 的报警和 Unit 的 Stop 命令都从这里走回初始步骤
+    stop_step: int | None = None
     tool: ToolSpec | None = None
     task_var: str | None = None
     request_var: str | None = None
@@ -1193,6 +1204,11 @@ class Workspace:
             self._check_statements_semantics(h.do, st, devices, file=file, step_no=step_no)
             if h.alarm is not None:
                 self._check_alarm_ref(h.alarm, st, devices, file=file, step_no=step_no, where=where)
+                if h.alarm.reaction is not None and (h.goto is not None or h.call is not None):
+                    raise SpecError(
+                        f"{sid}: {where} 的报警已经用 goto 或 call 指定了去向，由步序自己处理，不能再写 reaction",
+                        code="reaction_with_target", file=file, station=sid, step=step_no,
+                    )
 
     def _check_stations_semantics(self) -> None:
         for sid, st in sorted(self.stations.items()):
@@ -1267,6 +1283,11 @@ class Workspace:
                             raise SpecError(f"{sid}: {label} 的 stable 必须是 Time，实际为 {stb_t}", code="type_mismatch", file=sfile, station=sid, step=step.step)
                     if step.on_timeout is not None:
                         self._check_alarm_ref(step.on_timeout.alarm, st, devices, file=sfile, step_no=step.step, where=label)
+                        if step.on_timeout.alarm.reaction is not None and step.on_timeout.goto is not None:
+                            raise SpecError(
+                                f"{sid}: {label} 的超时报警已经用 goto 指定了去向，由步序自己处理，不能再写 reaction",
+                                code="reaction_with_target", file=sfile, station=sid, step=step.step,
+                            )
                 self._check_statements_semantics(step.then, st, devices, file=sfile, step_no=step.step)
 
         # Validate host.status expressions against their effective owner station

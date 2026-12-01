@@ -10,7 +10,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -18,9 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.plc.tia.openness_cli import openness_cli
-from gateway.app.services.plc.tia_delivery import _render_ob_xml
 from plc_engine.af.station.build import compile_workspace
-from plc_engine.af.station.emit import UDT_BLOCKS
 from plc_engine.af.station.spec import Workspace
 
 
@@ -66,17 +63,19 @@ def native_source_bytes(files: dict[str, str]) -> bytes:
     return native_source(files).replace("\n", os.linesep).encode("utf-8-sig")
 
 
-def ob1_xml(title: str, tia_version: str) -> str:
-    xml = _render_ob_xml(
-        ob_name="Main", ob_number=1, secondary_type="ProgramCycle",
-        call_db="FB_AF_Main_DB", title=title, tia_version=tia_version,
-    )
-    # 新建工程只带 en-US 一种语言，其它语言项导入时会出问题
-    return re.sub(
-        r"<MultilingualTextItem\b[^>]*>.*?</MultilingualTextItem>",
-        lambda match: match.group() if "<Culture>en-US</Culture>" in match.group() else "",
-        xml, flags=re.DOTALL,
-    )
+def write_obs(compiled: dict, output: Path) -> list[Path]:
+    """Write every OB of the compile result as its own XML file, in the order of the manifest."""
+    folder = output / "ob"
+    folder.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for ob in compiled["manifest"]["obs"]:
+        path = folder / f"{ob['name']}.xml"
+        path.write_text(compiled["files"][ob["file"]], encoding="utf-8")
+        paths.append(path)
+    if any(";" in str(path) for path in paths):
+        # 命令行用分号分隔多个 OB 文件
+        raise ValueError(f"输出目录的路径里不能有分号：{folder}")
+    return paths
 
 
 def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dict:
@@ -91,11 +90,11 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
     output.mkdir(parents=True, exist_ok=True)
     source = output / f"{name}.scl"
     source.write_bytes(native_source_bytes(compiled["files"]))
-    ob = output / "OB1.xml"
-    ob.write_text(ob1_xml(ws.cell.title or ws.cell.name, profile["tia_version"]), encoding="utf-8")
+    obs = write_obs(compiled, output)
+    expected_obs = {ob["name"]: ob["number"] for ob in compiled["manifest"]["obs"]}
 
     receipt: dict = {
-        "scope": "AF three-layer station program, symbolic IO (no addresses bound)",
+        "scope": "Automation Framework structure (Unit / EM / CM), symbolic IO (no addresses bound)",
         "cell": ws.cell.name,
         "tia_version": profile["tia_version"],
         "cpu": profile["cpu_type_id"],
@@ -103,15 +102,16 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
         "io_binding": "pending",
         "runtime": "not_executed",
         "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-        "ob_sha256": hashlib.sha256(ob.read_bytes()).hexdigest(),
-        "expected_types": list(UDT_BLOCKS),
+        "ob_sha256": {path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in obs},
+        "expected_types": list(compiled["manifest"]["types"]),
+        "expected_obs": expected_obs,
         "ok": False,
     }
     before = _tia_portal_pids()
     try:
         result = openness_cli(
             "build-offline-project", "--dir", str(output), "--name", name,
-            "--type-id", profile["cpu_type_id"], "--scl", str(source), "--ob", str(ob),
+            "--type-id", profile["cpu_type_id"], "--scl", str(source), "--ob", ";".join(str(path) for path in obs),
             "--archive-dir", str(output / "archive"), timeout_s=timeout_s,
         )
         receipt["native"] = result
@@ -121,7 +121,7 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
         receipt["compile"] = {key: compile_stage.get(key) for key in
                               ("state", "errorCount", "warningCount", "messages")}
         # 列块命令只列 OB、FB、FC、DB，不列 PLC 数据类型，所以数据类型不进这份清单
-        program_blocks = sorted(set(compiled["manifest"]["blocks"]) - set(UDT_BLOCKS) | {"Main"})
+        program_blocks = sorted(set(compiled["manifest"]["blocks"]) - set(compiled["manifest"]["types"]) | set(expected_obs))
         receipt["expected_program_blocks"] = program_blocks
         if not receipt["ok"]:
             failed = next((stage for stage in result.get("stages", []) if not stage.get("ok")), {})
@@ -131,9 +131,18 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
             listing = stages.get("blocks", {})
             actual = sorted(block["name"] for block in listing.get("blocks", []))
             receipt["missing_blocks"] = sorted(set(program_blocks) - set(actual))
+            numbers = {block["name"]: block.get("number") for block in listing.get("blocks", [])}
+            receipt["ob_numbers"] = {name: numbers.get(name) for name in expected_obs}
+            receipt["wrong_ob_numbers"] = {
+                name: {"expected": number, "actual": numbers.get(name)}
+                for name, number in expected_obs.items() if name in numbers and numbers[name] != number
+            }
         if receipt.get("missing_blocks"):
             receipt["ok"] = False
             receipt["error"] = f"重开工程缺少预期的块：{receipt['missing_blocks']}"
+        elif receipt.get("wrong_ob_numbers"):
+            receipt["ok"] = False
+            receipt["error"] = f"重开工程的 OB 编号和 Automation Framework 的规则不一致：{receipt['wrong_ob_numbers']}"
         archive = output / "archive" / f"{name}.zap19"
         if receipt["ok"] and archive.is_file():
             receipt["project"] = str(project_dir / f"{name}.ap19")
@@ -193,8 +202,7 @@ def diagnose(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> 
     profile = ws.cell.profile
     source = output / f"{name}.scl"
     source.write_text(native_source(compiled["files"]), encoding="utf-8-sig")
-    ob = output / "OB1.xml"
-    ob.write_text(ob1_xml(ws.cell.title or ws.cell.name, profile["tia_version"]), encoding="utf-8")
+    obs = write_obs(compiled, output)
     project = str(output / name / f"{name}.ap19")
 
     if not Path(project).exists():
@@ -208,9 +216,10 @@ def diagnose(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> 
         )
         if not device.get("ok"):
             raise RuntimeError(f"create-device 失败: {device}")
-        imported = openness_cli("import-xml", "--project", project, "--xml", str(ob), "--kind", "block", timeout_s=timeout_s)
-        if not imported.get("ok"):
-            raise RuntimeError(f"import-xml 失败: {imported}")
+        for ob in obs:
+            imported = openness_cli("import-xml", "--project", project, "--xml", str(ob), "--kind", "block", timeout_s=timeout_s)
+            if not imported.get("ok"):
+                raise RuntimeError(f"import-xml 失败: {imported}")
 
     before = _tia_portal_pids()
     try:

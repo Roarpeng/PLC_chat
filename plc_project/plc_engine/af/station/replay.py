@@ -2,6 +2,9 @@
 
 The caller supplies device status snapshots. This validates step decisions and
 command order offline; it does not claim to execute the emitted SCL or a PLC.
+
+只推演步序（EM 的 Sequence），不推演 Unit 的模式与状态。Unit 在中止过程中让步序停一两个扫描周期，
+这里不体现；reaction 为 stop、hold 的报警要靠 Unit 才能走完，遇到时直接报不支持。
 """
 from __future__ import annotations
 
@@ -12,8 +15,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import expr
-from .spec import Handler, Statement, Station, Workspace
+from . import expr, graph
+from .spec import AlarmRef, Handler, Statement, Station, Workspace, alarm_reaction
 
 
 def _time_ms(value: str) -> int:
@@ -141,6 +144,12 @@ class StationReplay:
         self.wait_elapsed_ms = 0
         self.request_id = 0
         self.trace: list[Scan] = []
+        # 和生成的步序一致：到了这几个步骤，之前没返回的调用全部作废
+        self._landing = {self.station.initial_step}
+        if graph.has_fault_step(self.station):
+            self._landing.add(self.station.fault_step)
+        if self.station.stop_step is not None:
+            self._landing.add(self.station.stop_step)
 
     def _ref(self, name: str, index: tuple | None, member: str | None) -> Any:
         if name == "Step":
@@ -286,6 +295,16 @@ class StationReplay:
         self.elapsed_ms = 0
         self.wait_elapsed_ms = 0
 
+    def _alarm_jump(self, alarm: AlarmRef) -> None:
+        """Where an alarm without goto or call takes the steps. Only the abort reaction can be replayed."""
+        reaction = alarm_reaction(alarm, False)
+        if reaction != "abort":
+            raise ValueError(
+                f"{self.station.station}: 报警 {alarm.component}/{alarm.problem} 的 reaction 是 {reaction}，"
+                "回放只推演步序，不推演 Unit 的停止和保持"
+            )
+        self._jump(self.station.fault_step)
+
     def _handlers(
         self,
         handlers: tuple[Handler, ...],
@@ -308,7 +327,7 @@ class StationReplay:
             elif handler.goto is not None:
                 self._jump(handler.goto)
             elif handler.alarm is not None:
-                self._jump(self.station.fault_step)
+                self._alarm_jump(handler.alarm)
             return alarm
         return ""
 
@@ -337,6 +356,8 @@ class StationReplay:
             self.host[edge] = high and not self.previous_host.get(edge, False)
             self.previous_host[edge] = high
 
+        if self.step in self._landing:
+            self.stack.clear()
         current = self.steps[self.step]
         entered = self.step != self.previous_step
         self.previous_step = self.step
@@ -401,8 +422,10 @@ class StationReplay:
                 elif current.timeout_ms is not None and self.elapsed_ms >= current.timeout_ms:
                     if current.on_timeout is not None:
                         alarm = f"{current.on_timeout.alarm.component}/{current.on_timeout.alarm.problem}"
-                        goto = current.on_timeout.goto if current.on_timeout.goto is not None else self.station.fault_step
-                        self._jump(goto)
+                        if current.on_timeout.goto is not None:
+                            self._jump(current.on_timeout.goto)
+                        else:
+                            self._alarm_jump(current.on_timeout.alarm)
 
         condition: dict[str, Any] | None = None
         if wait_info is not None:
@@ -514,7 +537,7 @@ def replay_scenario(ws: Workspace, station_id: str, scans: list[dict[str, Any]])
 
 
 def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run stations in the same sorted order as FB_AF_Main and route each output after its call."""
+    """Run stations in sorted order, the order of their OB numbers, and route each output after its call."""
     runners = {sid: StationReplay(ws, sid) for sid in sorted(ws.stations)}
     bus = {
         (sid, name): False if port.type == "Bool" else 0

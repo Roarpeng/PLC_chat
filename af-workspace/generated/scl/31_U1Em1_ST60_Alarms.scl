@@ -1,5 +1,5 @@
-DATA_BLOCK "DB_ST60_Data"
+DATA_BLOCK "U1Em1_ST60_Alarms"
 { S7_Optimized_Access := 'TRUE' }
-"FB_ST60_Auto"
+"FB_AF_Alarm"
 BEGIN
 END_DATA_BLOCK

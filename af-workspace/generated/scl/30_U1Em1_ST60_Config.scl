@@ -1,0 +1,29 @@
+DATA_BLOCK "U1Em1_ST60_Config"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      Robot : Struct
+          i_bEnable : Bool := TRUE;
+          i_tAcceptTimeout : Time := T#2s;
+          i_tMaxMoveTime : Time := T#90s;
+          i_tMaxJobTime : Time := T#8h;
+          i_tHeartbeatTimeout : Time := T#3s;
+      END_STRUCT;
+      Dock : Struct
+          i_bProtHasFeedback : Bool := FALSE;
+          i_tProtTravelTime : Time := T#1500ms;
+          i_tMismatchTime : Time := T#2s;
+          i_tTimeout : Time := T#5s;
+      END_STRUCT;
+      Clamp : Struct
+          i_bSingleFeedback : Bool := TRUE;
+          i_tTimeout : Time := T#3s;
+      END_STRUCT;
+      ToolId : Struct
+          i_tSettle : Time := T#100ms;
+      END_STRUCT;
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK

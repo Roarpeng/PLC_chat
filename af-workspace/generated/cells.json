@@ -11,6 +11,292 @@
     "8": "机器臂末端",
     "9": "上位机接口"
   },
+  "executable_stations": {
+    "ST60": {
+      "station": "ST60",
+      "number": 0,
+      "name": "工具单元调度",
+      "region": "",
+      "executable": true,
+      "node_type": "station",
+      "file": "stations/ST60.yaml",
+      "ports": {}
+    }
+  },
+  "interfaces": {
+    "1": {
+      "number": 1,
+      "label": "工具休息工位 1",
+      "executable": false,
+      "node_type": "location",
+      "signals": [
+        "Dock1_ProtExt",
+        "Dock1_ProtRet",
+        "Dock1_ToolPosA",
+        "Dock1_ToolPosB"
+      ],
+      "components": []
+    },
+    "2": {
+      "number": 2,
+      "label": "工具休息工位 2",
+      "executable": false,
+      "node_type": "location",
+      "signals": [
+        "Dock2_ProtExt",
+        "Dock2_ProtRet",
+        "Dock2_ToolPosA",
+        "Dock2_ToolPosB"
+      ],
+      "components": []
+    },
+    "3": {
+      "number": 3,
+      "label": "工具休息工位 3",
+      "executable": false,
+      "node_type": "location",
+      "signals": [
+        "Dock3_ProtExt",
+        "Dock3_ProtRet",
+        "Dock3_ToolPosA",
+        "Dock3_ToolPosB"
+      ],
+      "components": []
+    },
+    "4": {
+      "number": 4,
+      "label": "作业位",
+      "executable": false,
+      "node_type": "location",
+      "signals": [],
+      "components": []
+    },
+    "5": {
+      "number": 5,
+      "label": "换电位",
+      "executable": false,
+      "node_type": "external_interface",
+      "signals": [
+        "BattSt_SwapDone"
+      ],
+      "components": []
+    },
+    "6": {
+      "number": 6,
+      "label": "附件位",
+      "executable": false,
+      "node_type": "location",
+      "signals": [],
+      "components": []
+    },
+    "7": {
+      "number": 7,
+      "label": "机器臂",
+      "executable": false,
+      "node_type": "device",
+      "signals": [],
+      "components": [
+        "机器人本体",
+        "机器人通信",
+        "机器人程序"
+      ]
+    },
+    "8": {
+      "number": 8,
+      "label": "机器臂末端",
+      "executable": false,
+      "node_type": "external_interface",
+      "signals": [
+        "EE_Clamp",
+        "EE_Unclamp",
+        "EE_Locked",
+        "EE_ToolPin1",
+        "EE_ToolPin2",
+        "EE_Trigger",
+        "Batt_Voltage",
+        "Batt_Current"
+      ],
+      "components": [
+        "快换盘",
+        "快换盘到位传感器",
+        "扳机气缸",
+        "工具识别针",
+        "电池"
+      ]
+    },
+    "9": {
+      "number": 9,
+      "label": "上位机接口",
+      "executable": false,
+      "node_type": "host",
+      "signals": [],
+      "components": [
+        "通信"
+      ]
+    }
+  },
+  "ports": {
+    "ST60": {}
+  },
+  "links": {},
+  "handshakes": {},
+  "host": {
+    "status": {
+      "State": {
+        "type": "Int",
+        "value": "StepState",
+        "label": "单元状态",
+        "owner_station": null
+      },
+      "Step": {
+        "type": "Int",
+        "value": "Step",
+        "label": "当前步骤",
+        "owner_station": null
+      },
+      "TaskNo": {
+        "type": "DInt",
+        "value": "TaskNo",
+        "label": "当前任务号",
+        "owner_station": null
+      },
+      "ToolNo": {
+        "type": "Int",
+        "value": "ToolNo",
+        "label": "任务工具号",
+        "owner_station": null
+      },
+      "JobNo": {
+        "type": "Int",
+        "value": "JobNo",
+        "label": "作业号",
+        "owner_station": null
+      },
+      "ToolInHand": {
+        "type": "Int",
+        "value": "HandTool",
+        "label": "末端工具号，0 表示没有",
+        "owner_station": null
+      },
+      "Segment": {
+        "type": "Int",
+        "value": "Robot.Segment",
+        "label": "机器人当前段号",
+        "owner_station": null
+      },
+      "BreakSeg": {
+        "type": "Int",
+        "value": "BreakSeg",
+        "label": "断点段号",
+        "owner_station": null
+      },
+      "RobotState": {
+        "type": "Int",
+        "value": "Robot.State",
+        "label": "机器人状态码",
+        "owner_station": null
+      },
+      "RobotError": {
+        "type": "Int",
+        "value": "Robot.ErrorCode",
+        "label": "机器人故障码",
+        "owner_station": null
+      },
+      "EffJobTime": {
+        "type": "Time",
+        "value": "Batt.EffJobTime",
+        "label": "有效作业时间",
+        "owner_station": null
+      },
+      "RemainingJobTime": {
+        "type": "Time",
+        "value": "Batt.Remaining",
+        "label": "剩余计划作业时间",
+        "owner_station": null
+      },
+      "Voltage": {
+        "type": "Real",
+        "value": "IO.Batt_Voltage",
+        "label": "输出电压",
+        "owner_station": null
+      },
+      "Current": {
+        "type": "Real",
+        "value": "IO.Batt_Current",
+        "label": "输出电流",
+        "owner_station": null
+      },
+      "SwapCount": {
+        "type": "DInt",
+        "value": "Batt.SwapCount",
+        "label": "换电次数",
+        "owner_station": null
+      },
+      "SinceLastSwap": {
+        "type": "Time",
+        "value": "Batt.SinceLastSwap",
+        "label": "距上次换电完成的时间",
+        "owner_station": null
+      },
+      "ReqId": {
+        "type": "DInt",
+        "value": "ReqNo",
+        "label": "当前请求编号",
+        "owner_station": null
+      },
+      "ReqState": {
+        "type": "Int",
+        "value": "ReqState",
+        "label": "请求状态",
+        "owner_station": null
+      },
+      "Fault": {
+        "type": "Bool",
+        "value": "Alarm.Active",
+        "label": "有故障",
+        "owner_station": null
+      },
+      "FaultStation": {
+        "type": "Int",
+        "value": "Alarm.Station",
+        "label": "首出故障的工位",
+        "owner_station": null
+      },
+      "FaultComponent": {
+        "type": "Int",
+        "value": "Alarm.Component",
+        "label": "首出故障的执行元件",
+        "owner_station": null
+      },
+      "FaultProblem": {
+        "type": "Int",
+        "value": "Alarm.Problem",
+        "label": "首出故障的问题",
+        "owner_station": null
+      },
+      "FaultExtra": {
+        "type": "Int",
+        "value": "Alarm.Extra",
+        "label": "首出故障的附加码",
+        "owner_station": null
+      },
+      "LastFinishedTask": {
+        "type": "DInt",
+        "value": "LastTask",
+        "label": "最近一个结束的任务号",
+        "owner_station": null
+      }
+    },
+    "owner_station": null,
+    "step_station": null,
+    "fault_rule": "any"
+  },
+  "region": {
+    "cell": {},
+    "stations": {
+      "ST60": ""
+    }
+  },
   "components": {
     "任务": {
       "station": 0,

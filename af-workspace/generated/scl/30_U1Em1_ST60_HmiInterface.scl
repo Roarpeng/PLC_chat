@@ -1,0 +1,47 @@
+DATA_BLOCK "U1Em1_ST60_HmiInterface"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   NON_RETAIN
+   STRUCT
+      Robot : Struct
+          i_iProgNo : Int;
+          i_iParam1 : Int;
+          i_iParam2 : Int;
+          i_bStart : Bool;
+          i_bHold : Bool;
+          i_bCancel : Bool;
+          i_bAckErr : Bool;
+          i_bToolClamped : Bool;
+          i_bToolReleased : Bool;
+      END_STRUCT;
+      Dock : Array[1..3] of Struct
+          i_bOpen : Bool;
+          i_bClose : Bool;
+          i_bReset : Bool;
+      END_STRUCT;
+      Clamp : Struct
+          i_bCmdA : Bool;
+          i_bCmdB : Bool;
+          i_bReset : Bool;
+      END_STRUCT;
+      Batt : Struct
+          i_bJobStart : Bool;
+          i_bSwapDone : Bool;
+          i_bResetLow : Bool;
+      END_STRUCT;
+      Req : Struct
+          i_bNew : Bool;
+          i_iType : Int;
+          i_iTool : Int;
+      END_STRUCT;
+      status : Struct
+          stepNo : Int;                                     // 当前步骤
+          stepName : WString;                               // 当前步骤的名称
+          stepState : Int;                                  // 0 空闲，1 运行，2 故障
+          jobNo : Int;                                      // 当前 Job
+          alarmActive : Bool;                               // 有首出故障
+      END_STRUCT;
+   END_STRUCT;
+   BEGIN
+
+   END_DATA_BLOCK
