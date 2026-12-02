@@ -136,6 +136,8 @@ export interface BlueprintRecord {
   project_id: string; name: string; source: string; imported_objects: string[]; pending_relations: string[];
   object_states?: ImportedObjectState[];
   files: WorkspaceFiles; spec_hash: string; source_sha256: string; project: BlueprintProject; view: BlueprintView;
+  scl?: WorkspaceFiles;
+  af_manifest?: Record<string, unknown>;
 }
 export interface BlueprintView {
   level?: "project" | "station"; station?: string; selected_step?: number;
@@ -326,4 +328,284 @@ export async function downloadArchive(job: NativeJob): Promise<void> {
   link.download = `工程_${job.spec_hash.slice(0, 12)}.zap19`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------------------------------------------------------------------------
+// P2 / P3: Engineering Documents, Provenance Facts, IO Binding & NL Synthesizer
+// ---------------------------------------------------------------------------
+
+export type DocKind = "auto" | "io_excel" | "tia_pdf" | "host_comm" | "db_scl";
+
+export interface ProjectDocument {
+  id: string;
+  filename: string;
+  doc_kind: string;
+  size: number;
+  sha256: string;
+  uploaded_at: string;
+  stats: {
+    io_count: number;
+    db_count: number;
+    host_count: number;
+    collision_count?: number;
+  };
+}
+
+export interface IoEntry {
+  id: string;
+  name: string;
+  data_type: string;
+  logical_address: string;
+  dir: "I" | "Q";
+  byte: number;
+  bit: number | null;
+  width: string;
+  comment: string;
+  station_hint?: string;
+  source_file: string;
+  source_sheet?: string;
+  source_row?: number;
+  doc_kind?: string;
+}
+
+export interface HostCommItem {
+  id?: string;
+  db_name?: string;
+  section?: string;
+  direction: "param" | "status" | "cmd" | string;
+  field_name: string;
+  data_type: string;
+  offset?: string;
+  bit_length?: number;
+  comment?: string;
+  label?: string;
+  default?: string;
+  value?: string;
+  owner_station?: string;
+  source_file?: string;
+  source_row?: number;
+}
+
+export interface DocumentListPayload {
+  documents: ProjectDocument[];
+  facts: {
+    io_entries: IoEntry[];
+    db_blocks: Record<string, unknown>[];
+    host_comm: HostCommItem[];
+    collisions: Record<string, unknown>[];
+  };
+}
+
+export interface IoSuggestion {
+  entry_id: string;
+  address: string;
+  tag_name: string;
+  score: number;
+  confidence: "high" | "medium" | "low";
+  reason: string;
+  source_file: string;
+  source_row?: number;
+}
+
+export interface IoBindingRow {
+  signal: string;
+  dir: "I" | "Q";
+  type: string;
+  station: string;
+  component: string;
+  label: string;
+  address: string;
+  tag_name: string;
+  source_file: string;
+  source_row?: number | null;
+  status: "bound" | "suggested" | "unbound" | "conflict";
+  suggestion?: IoSuggestion | null;
+}
+
+export interface IoBindingView {
+  summary: {
+    total: number;
+    bound: number;
+    pending: number;
+    suggested_high: number;
+    conflicts: number;
+  };
+  rows: IoBindingRow[];
+  available_entries: IoEntry[];
+  host_comm: HostCommItem[];
+  db_blocks: Record<string, unknown>[];
+  collisions: Record<string, unknown>[];
+}
+
+export interface BlueprintClarificationOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface BlueprintClarification {
+  id: string;
+  question: string;
+  default?: string;
+  options: BlueprintClarificationOption[];
+}
+
+export interface BlueprintAnalysis {
+  status: string;
+  source: "llm" | "deterministic";
+  project_summary: string;
+  af_version: string;
+  stations: {
+    id: string;
+    number: number;
+    name: string;
+    unit: string;
+    em_index: number;
+    shared?: boolean;
+    stop_step?: number | null;
+    fault_step?: number;
+    devices: { id: string; driver: string; label: string; io_pins: Record<string, string> }[];
+  }[];
+  handshakes: Record<string, unknown>[];
+  safety: { inputs?: Record<string, string>; outputs?: Record<string, string>; reaction: string; stop_step?: number | null };
+  allocations?: Record<string, string[]>;
+  host_params: Record<string, unknown>;
+  host_status: Record<string, unknown>;
+  matched_io_preview: {
+    signal: string;
+    dir: "I" | "Q";
+    label: string;
+    address: string;
+    tag_name: string;
+    source_file: string;
+    score: number;
+  }[];
+  clarifications: BlueprintClarification[];
+  plan: Record<string, unknown>;
+}
+
+export interface BlueprintGenerateResult {
+  spec_hash: string;
+  manifest: Record<string, unknown>;
+  scl: Record<string, string>;
+  project: BlueprintProject;
+  object_states?: ImportedObjectState[] | Record<string, unknown>;
+  io_binding?: Record<string, unknown>;
+  binding_view?: IoBindingView;
+  analysis?: BlueprintAnalysis;
+  repair_rounds: number;
+  repair_log: string[];
+  fallback_used?: string | null;
+  auto_bound_io: Record<string, unknown>[];
+  compiled_summary?: {
+    af_version: string;
+    stations: string[];
+    ob_plan: { number?: number | string; name?: string; layer?: string }[];
+    lint_violations: number;
+  };
+}
+
+export function listDocuments(projectId: string): Promise<DocumentListPayload> {
+  return requestPlc<DocumentListPayload>(`${STATION_API}/projects/${projectId}/documents`);
+}
+
+export async function uploadDocument(
+  projectId: string,
+  file: File,
+  docKind: DocKind = "auto",
+): Promise<{ document: ProjectDocument; documents: ProjectDocument[]; facts: DocumentListPayload["facts"] }> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("doc_kind", docKind);
+  const res = await fetch(`${GATEWAY_BASE}${STATION_API}/projects/${projectId}/documents/upload`, {
+    method: "POST",
+    body: form,
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || (body && typeof body === "object" && "ok" in body && !body.ok)) {
+    const detail = (body as { detail?: unknown; message?: unknown } | null)?.detail
+      ?? (body as { message?: unknown } | null)?.message
+      ?? "工程文档解析失败";
+    throw new GatewayError(typeof detail === "string" ? detail : JSON.stringify(detail), {
+      status: res.status,
+      body,
+    });
+  }
+  return (body && typeof body === "object" && "data" in body ? body.data : body) as {
+    document: ProjectDocument;
+    documents: ProjectDocument[];
+    facts: DocumentListPayload["facts"];
+  };
+}
+
+export function deleteDocument(
+  projectId: string,
+  docId: string,
+): Promise<{ deleted: string; documents: ProjectDocument[]; facts: DocumentListPayload["facts"] }> {
+  return requestPlc(`${STATION_API}/projects/${projectId}/documents/${docId}`, { method: "DELETE" });
+}
+
+export function getIoBindings(projectId: string, useLlm = false): Promise<IoBindingView> {
+  return requestPlc<IoBindingView>(`${STATION_API}/projects/${projectId}/io-bindings?use_llm=${useLlm ? "true" : "false"}`);
+}
+
+export function applyIoBindings(
+  projectId: string,
+  bindings: { signal: string; address: string; tag_name?: string }[],
+  allowManual = false,
+  label = "应用实体 IO 绑定",
+): Promise<{ spec_hash: string; manifest: Record<string, unknown>; scl: Record<string, string>; io_binding: Record<string, unknown>; binding_view: IoBindingView }> {
+  return requestPlc(`${STATION_API}/projects/${projectId}/io-bindings/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bindings, allow_manual: allowManual, label }),
+  });
+}
+
+export function applyHostComm(
+  projectId: string,
+  items: HostCommItem[],
+  label = "同步上位机通信表",
+): Promise<{ spec_hash: string; manifest: Record<string, unknown>; scl: Record<string, string>; project: BlueprintProject }> {
+  return requestPlc(`${STATION_API}/projects/${projectId}/host-comm/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items, label }),
+  });
+}
+
+export function analyzeBlueprint(
+  projectId: string,
+  prompt: string,
+  answers: Record<string, string> = {},
+  useLlm = true,
+): Promise<BlueprintAnalysis> {
+  return requestPlc<BlueprintAnalysis>(`${STATION_API}/projects/${projectId}/blueprint/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt, answers, use_llm: useLlm }),
+  });
+}
+
+export function generateBlueprint(
+  projectId: string,
+  payload: {
+    prompt: string;
+    answers?: Record<string, string>;
+    plan?: Record<string, unknown> | null;
+    auto_bind_io?: boolean;
+    use_llm?: boolean;
+    label?: string;
+  },
+): Promise<BlueprintGenerateResult> {
+  return requestPlc<BlueprintGenerateResult>(`${STATION_API}/projects/${projectId}/blueprint/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      auto_bind_io: true,
+      use_llm: true,
+      label: "自然语言生成蓝图",
+      ...payload,
+    }),
+  });
 }

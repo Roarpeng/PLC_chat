@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from gateway.app.services.plc import blueprint_docs
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
 from plc_engine.af.station.spec import SpecError
@@ -477,3 +478,122 @@ def blueprint_archive(project_id: str, job_id: str) -> FileResponse:
     except SpecError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return FileResponse(path, filename=path.name, media_type="application/octet-stream")
+
+
+class IoBindingsApplyIn(BaseModel):
+    bindings: list[dict[str, Any]] = Field(default_factory=list)
+    allow_manual: bool = False
+    label: str = "应用实体 IO 绑定"
+
+
+class HostCommApplyIn(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    label: str = "同步上位机通信表"
+
+
+@router.get("/projects/{project_id}/documents")
+def list_blueprint_documents(project_id: str) -> dict[str, Any]:
+    try:
+        return _response(blueprint_docs.list_documents(project_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 404) from exc
+
+
+@router.post("/projects/{project_id}/documents/upload")
+def upload_blueprint_document(
+    project_id: str,
+    file: UploadFile = File(...),  # noqa: B008
+    doc_kind: str = Form("auto"),
+) -> dict[str, Any]:
+    try:
+        data = file.file.read()
+        return _response(blueprint_docs.upload_document(project_id, file.filename or "upload", data, doc_kind=doc_kind))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.delete("/projects/{project_id}/documents/{doc_id}")
+def delete_blueprint_document(project_id: str, doc_id: str) -> dict[str, Any]:
+    try:
+        return _response(blueprint_docs.delete_document(project_id, doc_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 404) from exc
+
+
+@router.get("/projects/{project_id}/io-bindings")
+def get_blueprint_io_bindings(project_id: str, use_llm: bool = False) -> dict[str, Any]:
+    try:
+        return _response(bp.get_io_bindings(project_id, use_llm=use_llm))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.post("/projects/{project_id}/io-bindings/apply")
+def apply_blueprint_io_bindings(project_id: str, body: IoBindingsApplyIn) -> dict[str, Any]:
+    try:
+        return _response(
+            bp.apply_io_bindings_to_project(
+                project_id,
+                body.bindings,
+                allow_manual=body.allow_manual,
+                label=body.label,
+            )
+        )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.post("/projects/{project_id}/host-comm/apply")
+def apply_blueprint_host_comm(project_id: str, body: HostCommApplyIn) -> dict[str, Any]:
+    try:
+        return _response(bp.apply_host_comm_to_project(project_id, body.items, label=body.label))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+class BlueprintAnalyzeIn(BaseModel):
+    prompt: str
+    answers: dict[str, Any] = Field(default_factory=dict)
+    use_llm: bool = True
+
+
+class BlueprintGenerateIn(BaseModel):
+    prompt: str
+    answers: dict[str, Any] = Field(default_factory=dict)
+    plan: dict[str, Any] | None = None
+    auto_bind_io: bool = True
+    use_llm: bool = True
+    label: str = "自然语言生成蓝图"
+
+
+@router.post("/projects/{project_id}/blueprint/analyze")
+def analyze_blueprint_craft(project_id: str, body: BlueprintAnalyzeIn) -> dict[str, Any]:
+    try:
+        return _response(
+            bp.analyze_blueprint(
+                project_id,
+                body.prompt,
+                answers=body.answers,
+                use_llm=body.use_llm,
+            )
+        )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.post("/projects/{project_id}/blueprint/generate")
+def generate_blueprint_craft(project_id: str, body: BlueprintGenerateIn) -> dict[str, Any]:
+    try:
+        return _response(
+            bp.generate_blueprint(
+                project_id,
+                body.prompt,
+                answers=body.answers,
+                plan_override=body.plan,
+                auto_bind_io=body.auto_bind_io,
+                use_llm=body.use_llm,
+                label=body.label,
+            )
+        )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc

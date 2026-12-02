@@ -7,6 +7,7 @@ VERSION : 0.1
       abortRequest : Bool;                              // 有 EM 要求中止
       stopRequest : Bool;                               // 有 EM 要求停止
       holdRequest : Bool;                               // 有 EM 要求保持
+      suspendRequest : Bool;                            // 有 EM 要求挂起
       blockCode : Word;                                 // 首出故障的编码
    END_STRUCT;
    BEGIN

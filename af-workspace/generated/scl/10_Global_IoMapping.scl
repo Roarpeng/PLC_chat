@@ -2,5 +2,26 @@ FUNCTION "IoMapping" : Void
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
    BEGIN
-      // IO 还没有绑定。绑定时由 IO 表在这里生成 %I、%Q 与映像数据块之间的读写。
+      // IO 还没有绑定。绑定后将在这里生成 %I、%Q 符号与映像数据块之间的读写。
+      // [待绑定] Dock1_ProtExt (Q Bool) 1 号工具位保护气缸伸出
+      // [待绑定] Dock1_ProtRet (Q Bool) 1 号工具位保护气缸缩回
+      // [待绑定] Dock1_ToolPosA (I Bool) 1 号工具位在位传感器 1
+      // [待绑定] Dock1_ToolPosB (I Bool) 1 号工具位在位传感器 2
+      // [待绑定] Dock2_ProtExt (Q Bool) 2 号工具位保护气缸伸出
+      // [待绑定] Dock2_ProtRet (Q Bool) 2 号工具位保护气缸缩回
+      // [待绑定] Dock2_ToolPosA (I Bool) 2 号工具位在位传感器 1
+      // [待绑定] Dock2_ToolPosB (I Bool) 2 号工具位在位传感器 2
+      // [待绑定] Dock3_ProtExt (Q Bool) 3 号工具位保护气缸伸出
+      // [待绑定] Dock3_ProtRet (Q Bool) 3 号工具位保护气缸缩回
+      // [待绑定] Dock3_ToolPosA (I Bool) 3 号工具位在位传感器 1
+      // [待绑定] Dock3_ToolPosB (I Bool) 3 号工具位在位传感器 2
+      // [待绑定] EE_Clamp (Q Bool) 快换盘夹紧
+      // [待绑定] EE_Unclamp (Q Bool) 快换盘松开
+      // [待绑定] EE_Locked (I Bool) 快换盘夹紧到位
+      // [待绑定] EE_ToolPin1 (I Bool) 工具识别针 1
+      // [待绑定] EE_ToolPin2 (I Bool) 工具识别针 2
+      // [待绑定] EE_Trigger (Q Bool) 扳机，工具启停
+      // [待绑定] Batt_Voltage (I Real) 输出电压
+      // [待绑定] Batt_Current (I Real) 输出电流
+      // [待绑定] BattSt_SwapDone (I Bool) 换电位换电完成，占位
    END_FUNCTION

@@ -4,6 +4,7 @@ VERSION : 0.1
    NON_RETAIN
    STRUCT
       unitCount : Int := 1;                             // Unit 个数
+      startupDone : Bool := FALSE;                      // CentralFunctions 启动初始化已完成
    END_STRUCT;
    BEGIN
 

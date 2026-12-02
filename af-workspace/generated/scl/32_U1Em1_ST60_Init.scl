@@ -1,0 +1,9 @@
+FUNCTION "U1Em1_ST60_Init" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   BEGIN
+      "U1Em1_ST60_Config".isLinked := TRUE;
+      "U1Em1_ST60_Config".allowMaintenance := TRUE;
+      "U1Em1_ST60_HmiInterface".status.stepNo := 0;
+      "U1Em1_ST60_HmiInterface".status.alarmActive := FALSE;
+   END_FUNCTION

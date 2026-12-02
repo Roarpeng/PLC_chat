@@ -42,6 +42,7 @@ _ALARM_TYPES: dict[str, str] = {
 _NUM_TYPES = frozenset({"Int", "DInt", "Real", "IntLit"})
 _INT_TYPES = frozenset({"Int", "DInt", "IntLit"})
 _STATION_YAML_RE = re.compile(r"^stations/[^/]+\.yaml$")
+_IO_ADDRESS_RE = re.compile(r"^%([IQ])([BWD]?)(\d+(?:\.\d+)?)$")
 
 
 class SpecError(ValueError):
@@ -169,6 +170,9 @@ class SignalSpec(Strict):
     label: str = ""
     owner_station: str | None = None
     address: str = ""
+    tag_name: str = ""
+    source_file: str = ""
+    source_row: int | None = None
 
 
 class ParamSpec(Strict):
@@ -232,6 +236,9 @@ class CellSpec(Strict):
     host: HostSpec = HostSpec()
     links: dict[str, LinkSpec] = {}
     handshakes: dict[str, HandshakeSpec] = {}
+    safety_inputs: dict[str, str] = {}
+    safety_outputs: dict[str, str] = {}
+    allocations: dict[str, list[str]] = {}
 
     @model_validator(mode="after")
     def _populate_link_ids(self) -> CellSpec:
@@ -323,6 +330,10 @@ class Station(Strict):
     number: int
     name: str = ""
     region: str = ""
+    unit: str = ""
+    em_index: int | None = None
+    shared: bool = False
+    unlinked_allowed: bool = True
     devices: dict[str, DeviceSpec] = {}
     vars: dict[str, str] = {}
     ports: dict[str, PortSpec] = {}
@@ -333,6 +344,11 @@ class Station(Strict):
     fault_step: int = 999
     # 停止路径的入口：reaction 为 stop 的报警和 Unit 的 Stop 命令都从这里走回初始步骤
     stop_step: int | None = None
+    reset_step: int | None = None
+    start_step: int | None = None
+    hold_step: int | None = None
+    suspend_step: int | None = None
+    complete_step: int | None = None
     tool: ToolSpec | None = None
     task_var: str | None = None
     request_var: str | None = None
@@ -867,27 +883,83 @@ class Workspace:
         numbers = [n for n in cell.problems.values()]
         if any(n < 1 for n in numbers) or len(set(numbers)) != len(numbers):
             raise SpecError(f"{where}: 问题号必须是互不相同的正整数", code="invalid_problem", file="cell.yaml")
+        seen_addrs: dict[str, str] = {}
+        seen_tags: dict[str, str] = {}
         for name, signal in cell.signals.items():
             check_identifier(name, f"{where} 信号 {name}", file="cell.yaml")
             if signal.type not in SCL_TYPES:
                 raise SpecError(f"{where}: 信号 {name} 的类型 {signal.type} 不支持", code="unsupported_type", file="cell.yaml")
             if signal.station not in cell.stations or signal.component not in cell.components:
                 raise SpecError(f"{where}: 信号 {name} 的工位或执行元件没有定义", code="dangling_ref", file="cell.yaml")
+            addr = signal.address.strip().upper()
+            if addr:
+                m_addr = _IO_ADDRESS_RE.match(addr)
+                if not m_addr:
+                    raise SpecError(
+                        f"{where}: 信号 {name} 的物理地址 {signal.address!r} 格式不合法（应为 %I/%Q 地址）",
+                        code="invalid_io_address",
+                        file="cell.yaml",
+                    )
+                if m_addr.group(1) != signal.dir:
+                    raise SpecError(
+                        f"{where}: 信号 {name} 方向为 {signal.dir}，不能绑定地址 {signal.address}",
+                        code="io_direction_mismatch",
+                        file="cell.yaml",
+                    )
+                if addr in seen_addrs:
+                    raise SpecError(
+                        f"{where}: 物理地址 {addr} 重复绑定（{seen_addrs[addr]} 与 {name}）",
+                        code="duplicate_io_address",
+                        file="cell.yaml",
+                    )
+                seen_addrs[addr] = name
+            tag_name = signal.tag_name.strip()
+            if tag_name:
+                if any(ch in tag_name for ch in ('"', "\n", "\r", ";")):
+                    raise SpecError(f"{where}: 信号 {name} 的符号名 {tag_name!r} 含有非法字符", code="invalid_identifier", file="cell.yaml")
+                if tag_name in seen_tags:
+                    raise SpecError(f"{where}: 符号名 {tag_name} 重复（{seen_tags[tag_name]} 与 {name}）", code="duplicate_io_tag", file="cell.yaml")
+                seen_tags[tag_name] = name
             if signal.dir == "Q":
                 if len(self.stations) > 1 and not signal.owner_station:
                     raise SpecError(f"{where}: 多工站输出 {name} 必须指定 owner_station", code="missing_owner", file="cell.yaml")
                 if signal.owner_station and signal.owner_station not in self.stations:
                     raise SpecError(f"{where}: 输出 {name} 的写入工站不存在", code="dangling_ref", file="cell.yaml", station=signal.owner_station)
+        for s_field, s_type in {**cell.safety_inputs, **cell.safety_outputs}.items():
+            check_identifier(s_field, f"{where} 安全接口 {s_field}", file="cell.yaml")
+            if s_type not in SCL_TYPES:
+                raise SpecError(f"{where}: 安全接口 {s_field} 的类型 {s_type} 不支持", code="unsupported_type", file="cell.yaml")
+        for em_sid, clients in cell.allocations.items():
+            if em_sid not in self.stations:
+                raise SpecError(f"{where}: 共享分配工站 {em_sid} 不存在", code="dangling_ref", file="cell.yaml")
+            for client_sid in clients:
+                if client_sid not in self.stations:
+                    raise SpecError(f"{where}: 共享分配请求方 {client_sid} 不存在", code="dangling_ref", file="cell.yaml")
         for field, status in cell.host.status.items():
             check_identifier(field, f"{where} 上位机状态 {field}", file="cell.yaml")
             if status.type not in SCL_TYPES:
                 raise SpecError(f"{where}: 上位机状态 {field} 的类型 {status.type} 不支持", code="unsupported_type", file="cell.yaml")
             if status.owner_station and status.owner_station not in self.stations:
                 raise SpecError(f"{where}: 上位机状态 {field} 的归属工站 {status.owner_station} 不存在", code="dangling_ref", file="cell.yaml", station=status.owner_station)
+        seen_unit_em: set[tuple[str, int]] = set()
         for station in self.stations.values():
             sfile = self.station_files[station.station]
             if station.number not in cell.stations:
                 raise SpecError(f"{station.station}: number {station.number} 不在 cell.yaml 的工位表里", code="dangling_station_number", file=sfile, station=station.station)
+            if station.unit.strip():
+                check_identifier(station.unit.strip(), f"{station.station} 所属单元 {station.unit}", file=sfile, station=station.station)
+            if station.em_index is not None:
+                if not (0 <= station.em_index <= 99):
+                    raise SpecError(f"{station.station}: em_index 必须在 0 到 99 之间", code="invalid_em_index", file=sfile, station=station.station)
+                unit_key = station.unit.strip() or station.station
+                if (unit_key, station.em_index) in seen_unit_em:
+                    raise SpecError(f"{station.station}: 单元 {unit_key} 中 EM 序号 {station.em_index} 重复", code="duplicate_em_index", file=sfile, station=station.station)
+                seen_unit_em.add((unit_key, station.em_index))
+            step_nums = {s.step for s in station.steps}
+            for hook_name in ("reset_step", "start_step", "hold_step", "suspend_step", "complete_step"):
+                hook_val = getattr(station, hook_name)
+                if hook_val is not None and hook_val not in step_nums:
+                    raise SpecError(f"{station.station}: {hook_name}={hook_val} 不是已定义的步骤", code="dangling_ref", file=sfile, station=station.station, step=hook_val)
             seen_port_ids: set[str] = set()
             for port_name, port in station.ports.items():
                 check_identifier(port_name, f"{station.station} 端口 {port_name}", file=sfile, station=station.station, port=port_name)

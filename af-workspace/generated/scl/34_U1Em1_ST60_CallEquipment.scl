@@ -69,6 +69,12 @@ VERSION : 1.0
 
       // ===== 3. 步序许可 =====
       #tmp_bEnable := (#tmp_iMode = 1) AND ((#tmp_iState = 6) OR (((#tmp_iState = 9) OR (#tmp_iState = 1)) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 0)));
+      IF (NOT #tmp_bEnable) AND "U1Em1_ST60_Config".allowMaintenance AND (#tmp_iMode = 2) AND ((#tmp_iState = 6) OR (((#tmp_iState = 9) OR (#tmp_iState = 1)) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 0))) THEN
+          #tmp_bEnable := TRUE;
+      END_IF;
+      IF NOT "U1Em1_ST60_Config".isLinked THEN
+          #tmp_bEnable := FALSE;
+      END_IF;
       #tmp_bAbort := (#tmp_iState = 8) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 999);
 
       // ===== 4. 步序 =====
@@ -303,9 +309,11 @@ VERSION : 1.0
           o_bHold => #tmp_bAlmHold);
 
       // ===== 8. 上报 =====
+      "Unit1Ems".Em1.isLinked := "U1Em1_ST60_Config".isLinked;
       "Unit1Ems".Em1.cmdAbort := #tmp_bAlmAbort OR (("U1Em1_ST60_Sequence_DB".o_iStep = 999) AND (#tmp_iState <> 8) AND (#tmp_iState <> 9));
       "Unit1Ems".Em1.cmdStop := #tmp_bAlmStop;
       "Unit1Ems".Em1.cmdHold := #tmp_bAlmHold;
+      "Unit1Ems".Em1.cmdSuspend := FALSE;
       "Unit1Ems".Em1.cmdClear := (#tmp_iState = 9) AND ("U1Em1_ST60_Sequence_DB".o_iStep <> 999);
       "Unit1Ems".Em1.atInitial := ("U1Em1_ST60_Sequence_DB".o_iStep = 0);
       "Unit1Ems".Em1.atAbortStep := ("U1Em1_ST60_Sequence_DB".o_iStep = 999);
@@ -313,6 +321,7 @@ VERSION : 1.0
       "Unit1Ems".Em1.stepNo := "U1Em1_ST60_Sequence_DB".o_iStep;
       "Unit1Ems".Em1.stepState := "U1Em1_ST60_Sequence_DB".o_iState;
       "Unit1Ems".Em1.jobNo := "U1Em1_ST60_Sequence_DB".o_iJob;
+      "Unit1Ems".Em1.activeJobNo := "U1Em1_ST60_Sequence_DB".o_iJob;
       #tmp_wStation := INT_TO_WORD("U1Em1_ST60_Alarms".o_First.Station);
       #tmp_wComponent := INT_TO_WORD("U1Em1_ST60_Alarms".o_First.Component);
       "Unit1Ems".Em1.blockCode := (SHL(IN := #tmp_wStation, N := 8) OR SHL(IN := #tmp_wComponent, N := 4)) OR INT_TO_WORD("U1Em1_ST60_Alarms".o_First.Problem);

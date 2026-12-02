@@ -1,0 +1,74 @@
+FUNCTION_BLOCK "FB_AF_ServoAxis"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_bEnable : Bool;                      // 轴使能命令
+      i_bHome : Bool;                        // 回零命令
+      i_bMoveAbs : Bool;                     // 绝对定位触发
+      i_bMoveRel : Bool;                     // 相对定位触发
+      i_bJogPos : Bool;                      // 正向点动
+      i_bJogNeg : Bool;                      // 反向点动
+      i_bStop : Bool;                        // 停止命令
+      i_rTargetPos : Real;                   // 目标位置
+      i_rVelocity : Real := 100.0;           // 目标速度
+      i_bHwReady : Bool;                     // 驱动器就绪反馈
+      i_bHwHomed : Bool;                     // 已回零反馈
+      i_bHwInPos : Bool;                     // 定位到位反馈
+      i_bHwFault : Bool;                     // 驱动器故障反馈
+      i_rHwActPos : Real;                    // 实际位置反馈
+      i_tTimeout : Time := T#15s;            // 运动超时
+      i_bReset : Bool;                       // 故障复位
+   END_VAR
+   VAR_OUTPUT
+      o_qEnable : Bool;                      // 输出到轴使能
+      o_qHome : Bool;                        // 输出到回零
+      o_qMoveAbs : Bool;                     // 输出到绝对定位
+      o_qMoveRel : Bool;                     // 输出到相对定位
+      o_qJogPos : Bool;                      // 输出到正向点动
+      o_qJogNeg : Bool;                      // 输出到反向点动
+      o_qStop : Bool;                        // 输出到停止
+      o_rCmdPos : Real;                      // 命令位置
+      o_rCmdVel : Real;                      // 命令速度
+      o_bReady : Bool;                       // 轴就绪
+      o_bHomed : Bool;                       // 轴已回零
+      o_bInPos : Bool;                       // 定位完成
+      o_bBusy : Bool;                        // 运动中
+      o_bError : Bool;                       // 故障锁存
+      o_bTimeout : Bool;                     // 运动超时
+      o_rActPos : Real;                      // 实际位置
+   END_VAR
+   VAR
+      stat_tonMove : TON_TIME;
+   END_VAR
+   VAR_TEMP
+      tmp_bMoving : Bool;
+   END_VAR
+   BEGIN
+      #o_bReady := #i_bHwReady;
+      #o_bHomed := #i_bHwHomed;
+      #o_bInPos := #i_bHwInPos;
+      #o_rActPos := #i_rHwActPos;
+      IF #i_bReset THEN
+         #o_bError := FALSE;
+         #o_bTimeout := FALSE;
+      END_IF;
+      IF #i_bHwFault THEN
+         #o_bError := TRUE;
+      END_IF;
+      #o_qEnable := #i_bEnable AND NOT #o_bError;
+      #o_qStop := #i_bStop OR #o_bError;
+      #o_qHome := #i_bHome AND #o_qEnable AND NOT #i_bStop;
+      #o_qMoveAbs := #i_bMoveAbs AND #o_qEnable AND NOT #i_bStop;
+      #o_qMoveRel := #i_bMoveRel AND #o_qEnable AND NOT #i_bStop;
+      #o_qJogPos := #i_bJogPos AND #o_qEnable AND NOT #i_bStop AND NOT #i_bJogNeg;
+      #o_qJogNeg := #i_bJogNeg AND #o_qEnable AND NOT #i_bStop AND NOT #i_bJogPos;
+      #o_rCmdPos := #i_rTargetPos;
+      #o_rCmdVel := #i_rVelocity;
+      #tmp_bMoving := (#o_qHome AND NOT #i_bHwHomed) OR ((#o_qMoveAbs OR #o_qMoveRel) AND NOT #i_bHwInPos);
+      #stat_tonMove(IN := #tmp_bMoving, PT := #i_tTimeout);
+      IF #stat_tonMove.Q THEN
+         #o_bError := TRUE;
+         #o_bTimeout := TRUE;
+      END_IF;
+      #o_bBusy := #tmp_bMoving AND NOT #o_bError;
+   END_FUNCTION_BLOCK

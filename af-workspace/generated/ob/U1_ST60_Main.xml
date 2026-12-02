@@ -16,7 +16,7 @@
       <MemoryLayout>Optimized</MemoryLayout>
       <Name>U1_ST60_Main</Name>
       <Namespace />
-      <Number>1001</Number>
+      <Number>11003</Number>
       <ProgrammingLanguage>LAD</ProgrammingLanguage>
       <SecondaryType>ProgramCycle</SecondaryType>
       <SetENOAutomatically>false</SetENOAutomatically>

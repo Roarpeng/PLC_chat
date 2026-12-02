@@ -1,0 +1,176 @@
+import { useState } from "react";
+import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
+import {
+  BlueprintReplayPanel,
+  type ReplayComparePayload,
+  type ReplayProviderRef,
+} from "./BlueprintReplayPanel";
+import type {
+  BlueprintConversation,
+  BlueprintProposal,
+  BlueprintRecord,
+  IoBindingView,
+  Version,
+} from "../state/stationWorkspace";
+
+export interface BlueprintStepDeliveryProps {
+  project: BlueprintRecord;
+  proposal: BlueprintProposal | null;
+  conversation: BlueprintConversation | null;
+  versions: Version[];
+  jobs: ExtendedNativeJob[];
+  bindingView: IoBindingView | null;
+  replays: ReplayComparePayload | null;
+  scanIndex: number;
+  busy: boolean;
+  onScanIndexChange: (index: number) => void;
+  onReplaysChange: (replays: ReplayComparePayload | null) => void;
+  onBuild: (targetSpecHash: string) => Promise<void>;
+  onDownload: (job: ExtendedNativeJob) => Promise<void>;
+  onLocateStep: (station: string, step: number) => void;
+  onLocateProvider: (provider: ReplayProviderRef) => void;
+  onGoStep: (step: "blueprint" | "binding") => void;
+  onError: (message: string) => void;
+}
+
+export function BlueprintStepDelivery({
+  project,
+  proposal,
+  conversation,
+  versions,
+  jobs,
+  bindingView,
+  replays,
+  scanIndex,
+  busy,
+  onScanIndexChange,
+  onReplaysChange,
+  onBuild,
+  onDownload,
+  onLocateStep,
+  onLocateProvider,
+  onGoStep,
+  onError,
+}: BlueprintStepDeliveryProps) {
+  const [subTab, setSubTab] = useState<"native" | "replay">("native");
+  const [showScl, setShowScl] = useState(false);
+
+  const afMeta = (project.af_manifest || {}) as {
+    ob_rule?: string;
+    violations?: { rule?: string; message?: string }[];
+    tag_table?: string;
+    units?: unknown[];
+  };
+  const violations = afMeta.violations || [];
+  const obRule = afMeta.ob_rule || "[uu][ee][t]";
+  const sclEntries = Object.entries(project.scl || {});
+  const summary = bindingView?.summary;
+  const ioReadyText = summary
+    ? `${summary.bound}/${summary.total} 已绑定`
+    : `${project.project?.signal_count ?? 0} 个逻辑信号`;
+
+  return (
+    <section className="bp-stage-card" aria-label="步骤 4：验证与生成博途">
+      {/* Top AF V3.0 Compliance Card */}
+      <div className="bp-card" style={{ marginBottom: "16px" }}>
+        <div className="bp-card__header">
+          <div>
+            <span className="bp-eyebrow">STEP 4 · AUTOMATION FRAMEWORK V3.0 合规体检与工程生成</span>
+            <h2>
+              AF V3.0 ({obRule}) · 静态与结构检查
+            </h2>
+          </div>
+          <div className="bp-card__actions">
+            <button type="button" onClick={() => setShowScl((v) => !v)}>
+              {showScl ? "收起生成源码" : `预览生成源码 (${sclEntries.length})`}
+            </button>
+            <button type="button" onClick={() => onGoStep("binding")}>
+              返回调整 IO 绑定
+            </button>
+          </div>
+        </div>
+
+        <div className="bp-kpi-strip">
+          <div className="bp-kpi">
+            <span>AF-01 ~ AF-16 合规</span>
+            <strong className={violations.length === 0 ? "bp-text-ok" : "bp-text-err"}>
+              {violations.length === 0 ? "0 违规 · 通过" : `${violations.length} 项待修复`}
+            </strong>
+          </div>
+          <div className="bp-kpi">
+            <span>执行工站数</span>
+            <strong>{project.project?.stations?.length ?? 0}</strong>
+          </div>
+          <div className="bp-kpi">
+            <span>实体 IO 绑定</span>
+            <strong className={summary && summary.pending > 0 ? "bp-text-warn" : "bp-text-ok"}>
+              {ioReadyText}
+            </strong>
+          </div>
+          <div className="bp-kpi">
+            <span>导出产线产物</span>
+            <strong>{sclEntries.length} 个 SCL + PLC_IO.xml</strong>
+          </div>
+        </div>
+
+        {showScl && sclEntries.length > 0 && (
+          <div className="bp-source" style={{ marginTop: "12px" }}>
+            {sclEntries.slice(0, 12).map(([path, text]) => (
+              <details key={path}>
+                <summary className="bp-mono">{path}</summary>
+                <pre>{String(text)}</pre>
+              </details>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="bp-card">
+        <div className="bp-subtabs">
+          <button
+            type="button"
+            aria-current={subTab === "native"}
+            onClick={() => setSubTab("native")}
+          >
+            生成博途 V19 工程 (.zap19)
+          </button>
+          <button
+            type="button"
+            aria-current={subTab === "replay"}
+            onClick={() => setSubTab("replay")}
+          >
+            循环扫描仿真回放
+          </button>
+        </div>
+
+        {subTab === "native" ? (
+          <BlueprintDeliveryPanel
+            project={project}
+            proposal={proposal}
+            versions={versions}
+            jobs={jobs}
+            busy={busy}
+            onBuild={onBuild}
+            onDownload={onDownload}
+          />
+        ) : (
+          <BlueprintReplayPanel
+            project={project}
+            conversation={conversation}
+            proposal={proposal}
+            busy={busy}
+            replays={replays}
+            scanIndex={scanIndex}
+            canReturnOrigin={false}
+            onScanIndexChange={onScanIndexChange}
+            onReplaysChange={onReplaysChange}
+            onLocateStep={onLocateStep}
+            onLocateProvider={onLocateProvider}
+            onReturnOrigin={() => {}}
+            onError={onError}
+          />
+        )}
+      </div>
+    </section>
+  );
+}

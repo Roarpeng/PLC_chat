@@ -85,18 +85,22 @@ def test_ob_numbers_follow_the_af_rule(compiled: dict) -> None:
     obs = {ob["name"]: ob for ob in compiled["manifest"]["obs"]}
     assert {name: ob["number"] for name, ob in obs.items()} == {
         "Main": 1, "Startup": 100,
-        "U1_ST60_Startup": 1000, "U1_ST60_Main": 1001,
-        "U1Em1_ST60_Startup": 1010, "U1Em1_ST60_Main": 1011,
+        "U1_ST60_Startup": 11002, "U1_ST60_Main": 11003,
+        "U1Em1_ST60_Startup": 11016, "U1Em1_ST60_Main": 11017,
     }
     assert obs["Main"]["calls"] == "CentralFunctions_DB"
+    assert obs["Startup"]["calls"] == "CentralFunctions_Init"
+    assert obs["U1_ST60_Startup"]["calls"] == "U1_ST60_Init"
     assert obs["U1_ST60_Main"]["calls"] == "U1_ST60_CallUnit_DB"
+    assert obs["U1Em1_ST60_Startup"]["calls"] == "U1Em1_ST60_Init"
     assert obs["U1Em1_ST60_Main"]["calls"] == "U1Em1_ST60_CallEquipment_DB"
     xml = compiled["files"]["generated/ob/U1Em1_ST60_Main.xml"]
-    assert "<Number>1011</Number>" in xml and "<SecondaryType>ProgramCycle</SecondaryType>" in xml
+    assert "<Number>11017</Number>" in xml and "<SecondaryType>ProgramCycle</SecondaryType>" in xml
     assert '<CallInfo Name="U1Em1_ST60_CallEquipment" BlockType="FB">' in xml
     assert '<Component Name="U1Em1_ST60_CallEquipment_DB" />' in xml
     startup = compiled["files"]["generated/ob/U1_ST60_Startup.xml"]
-    assert "<SecondaryType>Startup</SecondaryType>" in startup and "<Call " not in startup
+    assert "<SecondaryType>Startup</SecondaryType>" in startup
+    assert '<CallInfo Name="U1_ST60_Init" BlockType="FC" />' in startup
     from xml.etree import ElementTree
 
     for ob in obs.values():
@@ -111,11 +115,13 @@ def test_ob_numbers_follow_the_af_rule(compiled: dict) -> None:
 def test_every_unit_and_em_has_its_blocks(compiled: dict) -> None:
     blocks = set(compiled["manifest"]["blocks"])
     assert {
-        "Data", "Units", "HmiControlInterface", "IoImage", "IoMapping", "CentralFunctions", "CentralFunctions_DB",
+        "Data", "Units", "HmiControlInterface", "IoImage", "IoMapping",
+        "CentralFunctions", "CentralFunctions_DB", "CentralFunctions_Init",
         "AF_UnitModeStateManager",
-        "U1_ST60_Config", "U1_ST60_Alarms", "Unit1Ems", "U1_ST60_CallUnit", "U1_ST60_CallUnit_DB",
+        "U1_ST60_Config", "U1_ST60_Alarms", "Unit1Ems", "U1_ST60_Init", "U1_ST60_CallUnit", "U1_ST60_CallUnit_DB",
         "U1Em1_ST60_ControlNodes", "U1Em1_ST60_Config", "U1Em1_ST60_HmiInterface", "U1Em1_ST60_Alarms",
-        "U1Em1_ST60_CollectAlarms", "U1Em1_ST60_StepToString", "U1Em1_ST60_Sequence", "U1Em1_ST60_Sequence_DB",
+        "U1Em1_ST60_CollectAlarms", "U1Em1_ST60_StepToString", "U1Em1_ST60_Init",
+        "U1Em1_ST60_Sequence", "U1Em1_ST60_Sequence_DB",
         "U1Em1_ST60_CallEquipment", "U1Em1_ST60_CallEquipment_DB",
     } <= blocks
     assert set(compiled["manifest"]["types"]) <= blocks
@@ -123,6 +129,12 @@ def test_every_unit_and_em_has_its_blocks(compiled: dict) -> None:
     assert (unit["unit"], unit["em"], unit["index"]) == ("U1_ST60", "U1Em1_ST60", 1)
     assert unit["jobs"] == {"Main": 1, "PICK": 2, "PLACE": 3, "SWAP_NOW": 4}
     assert "Robot" in unit["cms"] and "Sig_EE_Trigger" in unit["cms"]
+    groups = compiled["manifest"]["af"]["block_groups"]
+    assert groups["Data"] == "00_Global"
+    assert groups["CentralFunctions"] == "01_CentralFunctions"
+    assert groups["U1_ST60_CallUnit"] == "02_Units/U1_ST60"
+    assert groups["U1Em1_ST60_Sequence"] == "02_Units/U1_ST60/U1Em1_ST60"
+    assert groups["AF_UnitModeStateManager"] == "99_Library"
 
 
 def test_sequence_touches_only_its_control_nodes_and_alarm_status(compiled: dict) -> None:
@@ -358,8 +370,8 @@ def test_two_stations_get_two_units(tmp_path: Path) -> None:
 
     compiled = build.compile_workspace(Workspace.from_files(_two_station_files()))
     numbers = {ob["name"]: ob["number"] for ob in compiled["manifest"]["obs"]}
-    assert numbers["U1_ST01_Main"] == 1001 and numbers["U1Em1_ST01_Main"] == 1011
-    assert numbers["U2_ST02_Main"] == 2001 and numbers["U2Em1_ST02_Main"] == 2011
+    assert numbers["U1_ST01_Main"] == 11003 and numbers["U1Em1_ST01_Main"] == 11017
+    assert numbers["U2_ST02_Main"] == 12003 and numbers["U2Em1_ST02_Main"] == 12017
     units = compiled["files"][SCL + "10_Global_Units.scl"]
     assert 'U1_ST01 : "AF_typeUnitStatus";' in units and 'U2_ST02 : "AF_typeUnitStatus";' in units
     # 一个 EM 的块不引用另一个 EM 的 ControlNodes，站间只走 Relations
@@ -387,31 +399,203 @@ def _many_stations(count: int) -> dict[str, str]:
     return files
 
 
-def test_units_above_nine_continue_the_numbering_with_five_digits() -> None:
-    compiled = build.compile_workspace(Workspace.from_files(_many_stations(32)))
+def test_units_up_to_22_follow_af_v3_numbering() -> None:
+    compiled = build.compile_workspace(Workspace.from_files(_many_stations(22)))
     numbers = {ob["name"]: ob["number"] for ob in compiled["manifest"]["obs"]}
-    assert numbers["U9_ST09_Main"] == 9001 and numbers["U9Em1_ST09_Main"] == 9011
-    assert numbers["U10_ST10_Startup"] == 10000 and numbers["U10Em1_ST10_Main"] == 10011
-    assert numbers["U32_ST32_Main"] == 32001 and numbers["U32Em1_ST32_Main"] == 32011
-    assert len(set(numbers.values())) == len(numbers) == 2 + 32 * 4
+    assert numbers["U1_ST01_Startup"] == 11002 and numbers["U1_ST01_Main"] == 11003
+    assert numbers["U1Em1_ST01_Startup"] == 11016 and numbers["U1Em1_ST01_Main"] == 11017
+    assert numbers["U22_ST22_Startup"] == 32002 and numbers["U22_ST22_Main"] == 32003
+    assert numbers["U22Em1_ST22_Startup"] == 32016 and numbers["U22Em1_ST22_Main"] == 32017
+    assert len(set(numbers.values())) == len(numbers) == 2 + 22 * 4
     assert max(numbers.values()) <= 32767
     assert compiled["manifest"]["af"]["violations"] == []
 
 
-def test_more_stations_than_ob_numbers_allow_are_rejected() -> None:
+def test_more_units_than_af_v3_ob_numbers_allow_are_rejected() -> None:
     with pytest.raises(SpecError) as caught:
-        build.compile_workspace(Workspace.from_files(_many_stations(33)))
+        build.compile_workspace(Workspace.from_files(_many_stations(23)))
     assert caught.value.diagnostics[0]["code"] == "too_many_stations"
 
 
-def test_ob_numbers_match_the_af_allocator_for_units_one_to_nine() -> None:
+def test_ob_numbers_match_the_af_v3_allocator_for_all_22_units() -> None:
     from plc_engine.af import af_numbering
     from plc_engine.af.station.scope import CENTRAL_OBS, em_ob_numbers, unit_ob_numbers
 
     assert (CENTRAL_OBS["Main"], CENTRAL_OBS["Startup"]) == (1, 100)
-    for unit in range(1, 10):
-        expected = af_numbering.get_unit_ob_numbers(unit)
+    for unit in range(1, 23):
+        expected = af_numbering.get_v3_unit_ob_numbers(unit)
         assert unit_ob_numbers(unit) == (expected.startup, expected.main)
-        for em in (1, 2, 99):
-            expected = af_numbering.get_em_ob_numbers(unit, em)
-            assert em_ob_numbers(unit, em) == (expected.startup, expected.main)
+        for em in (0, 1, 2, 75):
+            if (unit + 10) * 1000 + em * 10 + 8 <= 32767:
+                expected_em = af_numbering.get_v3_em_ob_numbers(unit, em)
+                assert em_ob_numbers(unit, em) == (expected_em.startup, expected_em.main)
+
+
+def test_multi_em_unit_with_em0_shared_and_safety_boundaries() -> None:
+    registry = (WORKSPACE / "af-driver-registry.yaml").read_text(encoding="utf-8")
+    cell = {
+        "schema": "cell/1", "af_version": "3.0", "name": "MultiEmCell", "title": "多EM协同单元",
+        "profile": {"tia_version": "V19"},
+        "stations": {1: "通用公共段", 2: "压装工站", 3: "拧紧工站"},
+        "components": {"通用": {"station": 1, "number": 1}},
+        "problems": {"超时": 1},
+        "signals": {
+            "In_StartBtn": {"dir": "I", "type": "Bool", "station": 1, "component": "通用", "label": "启动按钮", "address": "%I0.0", "tag_name": "DI_StartBtn"},
+            "Out_Lamp": {"dir": "Q", "type": "Bool", "station": 1, "component": "通用", "label": "运行指示灯", "owner_station": "ST01", "address": "%Q0.1", "tag_name": "DQ_RunLamp"},
+        },
+        "host": {"status": {}, "owner_station": "ST01"},
+        "safety_inputs": {"EStopOk": "Bool"},
+        "safety_outputs": {"ResetReq": "Bool"},
+        "allocations": {"ST03": ["ST02"]},
+    }
+    files = {
+        "af-driver-registry.yaml": registry,
+        "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
+        "stations/ST01.yaml": yaml.safe_dump({
+            "schema": "station/1", "station": "ST01", "number": 1, "unit": "LineA", "em_index": 0,
+            "devices": {"StartSensor": {"driver": "digital_sensor", "io": {"i_bRaw": "In_StartBtn"}}},
+            "steps": [
+                {"step": 0, "name": "待机", "do": [{"set": "IO.Out_Lamp", "value": False}], "wait": "StartSensor.Active", "next": 10},
+                {"step": 10, "name": "运行", "do": [{"set": "IO.Out_Lamp", "value": True}], "next": 0},
+            ],
+        }, allow_unicode=True, sort_keys=False),
+        "stations/ST02.yaml": yaml.safe_dump({
+            "schema": "station/1", "station": "ST02", "number": 2, "unit": "LineA", "em_index": 1,
+            "steps": [{"step": 0, "name": "压装", "next": 0}],
+        }, allow_unicode=True, sort_keys=False),
+        "stations/ST03.yaml": yaml.safe_dump({
+            "schema": "station/1", "station": "ST03", "number": 3, "unit": "LineA", "em_index": 2, "shared": True,
+            "steps": [{"step": 0, "name": "拧紧", "next": 0}],
+        }, allow_unicode=True, sort_keys=False),
+    }
+    compiled = build.compile_workspace(Workspace.from_files(files))
+    obs = {ob["name"]: ob["number"] for ob in compiled["manifest"]["obs"]}
+    assert obs["U1_LineA_Startup"] == 11002 and obs["U1_LineA_Main"] == 11003
+    assert obs["U1Em0_ST01_Startup"] == 11006 and obs["U1Em0_ST01_Main"] == 11007
+    assert obs["U1Em1_ST02_Startup"] == 11016 and obs["U1Em1_ST02_Main"] == 11017
+    assert obs["U1Em2_ST03_Startup"] == 11026 and obs["U1Em2_ST03_Main"] == 11027
+    assert "Em0" in compiled["files"][SCL + "20_U1_LineA_Ems.scl"]
+    assert "Em1" in compiled["files"][SCL + "20_U1_LineA_Ems.scl"]
+    assert "Em2" in compiled["files"][SCL + "20_U1_LineA_Ems.scl"]
+    assert "Allocation" in compiled["manifest"]["blocks"]
+    assert "DataFromSafety" in compiled["manifest"]["blocks"]
+    assert "DataFromStandard" in compiled["manifest"]["blocks"]
+    assert compiled["manifest"]["io_binding"] == "bound"
+    mapping = compiled["files"][SCL + "10_Global_IoMapping.scl"]
+    assert '"IoImage".In.In_StartBtn := "DI_StartBtn";' in mapping
+    assert '"DQ_RunLamp" := "IoImage".Out.Out_Lamp;' in mapping
+    tag_xml = compiled["files"]["generated/tags/PLC_IO.xml"]
+    assert "<LogicalAddress>%I0.0</LogicalAddress>" in tag_xml
+    assert "<Name>DI_StartBtn</Name>" in tag_xml
+    assert "<LogicalAddress>%Q0.1</LogicalAddress>" in tag_xml
+    assert compiled["manifest"]["af"]["violations"] == []
+
+
+def test_all_new_general_cm_drivers_compile_cleanly() -> None:
+    registry = (WORKSPACE / "af-driver-registry.yaml").read_text(encoding="utf-8")
+    cell = {
+        "schema": "cell/1", "af_version": "3.0", "name": "AllDriversCell", "title": "通用 CM 驱动验证",
+        "profile": {"tia_version": "V19"},
+        "stations": {1: "通用测试站"},
+        "components": {"设备": {"station": 1, "number": 1}},
+        "problems": {"故障": 1},
+        "signals": {
+            "V_Work": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.0"},
+            "V_Home": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.1"},
+            "V_Out": {"dir": "Q", "type": "Bool", "station": 1, "component": "设备", "address": "%Q1.0"},
+            "M_Run": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.2"},
+            "M_Fwd": {"dir": "Q", "type": "Bool", "station": 1, "component": "设备", "address": "%Q1.1"},
+            "S_Raw": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.3"},
+            "A_Raw": {"dir": "I", "type": "Real", "station": 1, "component": "设备", "address": "%ID4"},
+            "Ax_Rdy": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.4"},
+            "Ax_Hom": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.5"},
+            "Ax_Pos": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.6"},
+            "P_Rdy": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I1.7"},
+            "P_Done": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I2.0"},
+            "P_Ok": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I2.1"},
+        },
+        "host": {"status": {}},
+    }
+    files = {
+        "af-driver-registry.yaml": registry,
+        "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
+        "stations/ST01.yaml": yaml.safe_dump({
+            "schema": "station/1", "station": "ST01", "number": 1,
+            "devices": {
+                "Valve": {"driver": "valve_1sol", "io": {"i_bAtWork": "V_Work", "i_bAtHome": "V_Home", "o_qWork": "V_Out"}},
+                "Conv": {"driver": "motor_dol", "io": {"i_bRunning": "M_Run", "o_qFwd": "M_Fwd"}},
+                "PartSensor": {"driver": "digital_sensor", "io": {"i_bRaw": "S_Raw"}},
+                "Pressure": {"driver": "analog_in", "io": {"i_rRaw": "A_Raw"}},
+                "LiftAxis": {"driver": "servo_axis", "io": {"i_bHwReady": "Ax_Rdy", "i_bHwHomed": "Ax_Hom", "i_bHwInPos": "Ax_Pos"}},
+                "Vision": {"driver": "process_device", "io": {"i_bDevReady": "P_Rdy", "i_bDevDone": "P_Done", "i_bDevOk": "P_Ok"}},
+            },
+            "steps": [
+                {"step": 0, "name": "空闲", "when": [{"if": "PartSensor.Active AND NOT Pressure.HiHi", "goto": 10}]},
+                {"step": 10, "name": "动作", "do": [{"call": "Valve.Work"}, {"call": "Conv.Fwd"}, {"call": "LiftAxis.MoveAbs", "args": [120.0, 50.0]}, {"call": "Vision.Start", "args": [1]}], "wait": "Valve.AtWork AND LiftAxis.InPos AND Vision.Done", "next": 0},
+            ],
+        }, allow_unicode=True, sort_keys=False),
+    }
+    compiled = build.compile_workspace(Workspace.from_files(files))
+    assert compiled["manifest"]["af"]["violations"] == []
+    assert {"FB_AF_Valve1Sol", "FB_AF_Motor", "FB_AF_DigitalSensor", "FB_AF_AnalogIn", "FB_AF_ServoAxis", "FB_AF_ProcessDevice"} <= set(compiled["manifest"]["blocks"])
+
+
+def test_io_binding_rejects_invalid_duplicate_and_direction_mismatch() -> None:
+    registry = (WORKSPACE / "af-driver-registry.yaml").read_text(encoding="utf-8")
+    base_station = "schema: station/1\nstation: ST01\nnumber: 1\nsteps:\n  - { step: 0, name: 空闲, next: 0 }\n"
+    for bad_sig, code in [
+        ({"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "BAD_ADDR"}, "invalid_io_address"),
+        ({"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%Q0.0"}, "io_direction_mismatch"),
+    ]:
+        cell = {
+            "schema": "cell/1", "af_version": "3.0", "name": "BadIo",
+            "stations": {1: "工站"}, "components": {"设备": {"station": 1, "number": 1}}, "problems": {"故障": 1},
+            "signals": {"Sig1": bad_sig}, "host": {"status": {}},
+        }
+        with pytest.raises(SpecError) as caught:
+            Workspace.from_files({"af-driver-registry.yaml": registry, "cell.yaml": yaml.safe_dump(cell), "stations/ST01.yaml": base_station})
+        assert caught.value.diagnostics[0]["code"] == code
+    dup_cell = {
+        "schema": "cell/1", "af_version": "3.0", "name": "DupIo",
+        "stations": {1: "工站"}, "components": {"设备": {"station": 1, "number": 1}}, "problems": {"故障": 1},
+        "signals": {
+            "Sig1": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I0.0"},
+            "Sig2": {"dir": "I", "type": "Bool", "station": 1, "component": "设备", "address": "%I0.0"},
+        },
+        "host": {"status": {}},
+    }
+    with pytest.raises(SpecError) as caught:
+        Workspace.from_files({"af-driver-registry.yaml": registry, "cell.yaml": yaml.safe_dump(dup_cell), "stations/ST01.yaml": base_station})
+    assert caught.value.diagnostics[0]["code"] == "duplicate_io_address"
+
+
+def test_lint_af_11_to_af_16_catch_violations(workspace: Workspace) -> None:
+    result = compile_workspace(workspace)
+
+    def rules(files: dict[str, str], obs: list[dict] | None = None, blocks: list[str] | None = None,
+              units: list[dict] | None = None, block_groups: dict[str, str] | None = None) -> set[str]:
+        return {item["rule"] for item in lint.lint(files, blocks or result.blocks, units or result.units, obs or result.obs, result.drivers, block_groups=block_groups)}
+
+    # AF-11: raw %I/%Q outside IoMapping
+    eq = result.files[EQUIPMENT].replace("// ===== 1.", "// ===== 1.\n      %Q0.0 := TRUE;")
+    assert "AF-11" in rules({**result.files, EQUIPMENT: eq})
+
+    # AF-12: empty Startup OB
+    empty_startup = result.files["generated/ob/Startup.xml"].replace('<Call UId="21">', '<!-- no call -->').replace("</Call>", "")
+    # make valid XML without <Call
+    empty_startup = result.files["generated/ob/U1_ST60_Startup.xml"].split("<NetworkSource>")[0] + "<NetworkSource /></AttributeList>"
+    # easier: replace CallInfo tag
+    empty_startup = result.files["generated/ob/U1_ST60_Startup.xml"].replace("<Call ", "<NoCall ").replace("</Call>", "</NoCall>")
+    assert "AF-12" in rules({**result.files, "generated/ob/U1_ST60_Startup.xml": empty_startup})
+
+    # AF-14: missing block group mapping
+    bad_groups = {k: v for k, v in result.block_groups.items() if k != "Data"}
+    assert "AF-14" in rules(result.files, block_groups=bad_groups)
+
+    # AF-15: shared EM without Allocation DB
+    shared_units = [dict(result.units[0], shared=True)]
+    assert "AF-15" in rules(result.files, units=shared_units)
+
+    # AF-16: write to DataFromSafety
+    bad_safety = result.files[EQUIPMENT].replace("// ===== 8. 上报 =====", '// ===== 8. 上报 =====\n      "DataFromSafety".EStopOk := TRUE;')
+    assert "AF-16" in rules({**result.files, EQUIPMENT: bad_safety})

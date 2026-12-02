@@ -39,4 +39,35 @@ public class OfflineProjectBuildTests
             Directory.Delete(root);
         }
     }
+
+    [Fact]
+    public void MissingTagTableOrGroupMapFailsClosedBeforeConnectingToPortal()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tool-cell-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var source = Path.Combine(root, "source.scl");
+        var ob = Path.Combine(root, "ob.xml");
+        File.WriteAllText(source, "source");
+        File.WriteAllText(ob, "ob");
+        try
+        {
+            using var connection = new TiaConnection();
+            var projects = new ProjectService(connection);
+            var receipt = OfflineProjectBuild.Run(projects, new BlockService(projects), new()
+            {
+                ["dir"] = root, ["name"] = "NewProj", ["scl"] = source,
+                ["ob"] = ob, ["type-id"] = "test", ["archive-dir"] = root,
+                ["tag-table"] = Path.Combine(root, "missing_tags.xml"),
+            });
+            Assert.False((bool)receipt["ok"]);
+            Assert.Contains("Tag table XML not found", (string)receipt["error"]);
+            Assert.False(connection.IsConnected);
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(ob);
+            Directory.Delete(root);
+        }
+    }
 }

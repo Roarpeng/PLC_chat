@@ -1,0 +1,7 @@
+FUNCTION "CentralFunctions_Init" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   BEGIN
+      "Data".unitCount := 1;
+      "Data".startupDone := TRUE;
+   END_FUNCTION

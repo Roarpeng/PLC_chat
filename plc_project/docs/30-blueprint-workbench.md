@@ -6,11 +6,18 @@
 
 | 层 | 核心文件 | 职责 |
 |---|---|---|
-| 编译与回放内核 | `plc_engine/af/station/spec.py`, `emit.py`, `graph.py`, `replay.py`, `source_map.py`, `build.py` | `SpecError.diagnostics` 结构化报错、跨站握手不变量校验、多站 `replay_cell`、`compare_replays`、缺失条件 `"未知"` 与提供端溯源、`manifest.json` `io_binding`/`source_sha256` |
-| 项目与蓝图服务 | `gateway/app/services/plc/blueprint_projects.py`, `station_review.py`, `blueprint_nl.py` | 按 `project_id` 隔离存储版本/对话/提案/回放/构建；`overview` 两层图与引用索引、`port_check`、原子 `batch` 与 `graph_diff`、3-way `rebase`、NL 调用路径消歧与多站生成 |
-| 网关 API | `gateway/app/routers/station_workspace.py` | `/api/v1/plc/af-workspace/projects*` 全套端点（CRUD、TIA 导入、端口预检、对话/草稿管理、409 冲突/重算、回放对比、版本化原生构建与校验下载） |
-| 前端入口与状态 | `frontend/src/App.tsx`, `ProjectLaunchScreen.tsx`, `state/stationWorkspace.ts` | 默认进入项目蓝图工作台（`?workspace=legacy` 保留旧版工作台切换）、共享类型与 `parseGatewayDetail` 诊断解析 |
-| 两层画布与面板 | `frontend/src/shell/BlueprintCanvas.tsx`, `BlueprintWorkspace.tsx`, `BlueprintImportModal.tsx`, `BlueprintReplayPanel.tsx`, `BlueprintDeliveryPanel.tsx` | 总图 5 类节点（可执行工站/折叠区域/外部接口/上位机/待确认导入对象）、业务关系收线/展开、站内扫描语义与子流程折叠、端口拖拽兼容预览与原地提示、视口恢复、回放与历史归档交付 |
+| 编译与回放内核 | `plc_engine/af/af_numbering.py`, `plc_engine/af/station/{spec,scope,frame,emit,graph,replay,source_map,build,lint}.py` | AF V3.0 `[uu][ee][t]` 编号、PackML 17 态与 3 模式、6 类通用 CM 驱动、`IoMapping` + `PLC_IO.xml` + `block-groups.json`、`AF-01 ~ AF-16` 合规门禁、多站回放与诊断定位 |
+| 项目与蓝图服务 | `gateway/app/services/plc/blueprint_projects.py`, `station_review.py`, `blueprint_nl.py`, `blueprint_docs.py`, `blueprint_io_binder.py`, `blueprint_synthesizer.py` | 多格式工程资料（Excel IO / 博途 PDF / 上位机通信表 / DB 源）解析与溯源；两阶段 NL-to-Blueprint 合成（`/blueprint/analyze`、`/blueprint/generate`、3 轮自愈 + 确定性回退）；1 对 1 物理 IO 绑定与防捏造校验；多对话 3-way `rebase` |
+| 网关 API | `gateway/app/routers/station_workspace.py` | `/api/v1/plc/af-workspace/projects*` 全套端点（含 `/documents*`、`/io-bindings*`、`/host-comm/apply`、`/blueprint/analyze`、`/blueprint/generate`、回放对比与 V19 原生交付） |
+| 设计规范与前端入口 | `DESIGN.md`, `frontend/src/App.tsx`, `frontend/src/state/stationWorkspace.ts` | 工业制图设计系统 Token、响应式断点与 P2/P3 全套类型安全 API 客户端 |
+| 4 步引导式工作台 | `frontend/src/shell/BlueprintWorkspace.tsx`, `BlueprintStepIntake.tsx`, `BlueprintStepBinding.tsx`, `BlueprintStepDelivery.tsx`, `BlueprintCanvas.tsx`, `BlueprintImportModal.tsx`, `BlueprintReplayPanel.tsx`, `BlueprintDeliveryPanel.tsx` | ① 需求与资料 → ② 逻辑蓝图（全宽画布 + `+ 添加元件` + 一句话修改）→ ③ 实体 IO 与 `DB_Host` 绑定 → ④ AF V3.0 合规体检、回放与 V19 归档，配合右侧滑出式变更审查与历史抽屉 |
+
+## 1.5 四步引导式工程工作流
+
+1. **① 需求与资料 (`BlueprintStepIntake`)**：输入工艺自然语言或选用工程模板，左侧进行 Stage 1 结构解析（工位、`Unit/EM`、标准 CM、可点击工程策略澄清与匹配预览）；右侧拖拽上传 `.xlsx/.xlsm/.csv/.pdf/.scl/.db` 并展示提取统计。
+2. **② 逻辑蓝图 (`BlueprintWorkspace` + `BlueprintCanvas`)**：全宽两层 React Flow 蓝图（总图协作 + 站内扫描步序）、快捷 `+ 添加元件`、按需折叠的关系表/属性微调/YAML 源码，以及右侧滑出式变更审查与对话/版本抽屉。
+3. **③ 实体 IO 与通信绑定 (`BlueprintStepBinding`)**：展示逻辑信号与已解析资料的一对一推荐、来源行号溯源、防捏造地址下拉约束（含显式 `allow_manual` 开关），以及上位机 `DB_Host` 通信字段勾选同步。
+4. **④ 验证与生成博途 (`BlueprintStepDelivery`)**：展示 `AF V3.0 [uu][ee][t]` 与 `AF-01 ~ AF-16` 合规状态，集成循环扫描仿真回放与 TIA Portal V19 一键离线构建与校验归档。
 
 ## 2. 两层蓝图与节点交互约定（`B-01`–`B-03`、`G-01`–`G-05`）
 
@@ -21,10 +28,12 @@
   - **收线与布局**：多区域自动折叠且故障/阻塞告警穿透显示；同 `relation` 连线按业务关系归并收线并可点击展开；视口与坐标写入独立 `view.json`，不改变 `spec_hash` 或 `source_sha256`。
 - **站内图**：展示 `guards` 常驻监视范围，分离执行流（`next`/`when`/`call`/`return`/`timeout_ms`）与数据引用（`Port.*`/`IO.*`/`Host.*`/`Param.*`），支持子流程 `SubflowNode` 折叠与回放阻塞条件溯源。
 
-## 3. 已验证测试基线（2026-11-30）
+## 3. 已验证测试基线（2026-12-02）
 
 | 套件 | 命令 | 结果 |
 |---|---|---|
-| 后端契约、编译器、回放与守卫 | `cd plc_project; uv run pytest tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/unit/test_greenfield_legacy_guard.py tests/unit/test_project_store.py -q` | **100 passed** |
+| AF 核心、编译器、资料解析、NL 合成与 API 契约 | `cd plc_project; uv run pytest tests/unit/test_af_engine.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/contracts/test_blueprint_docs_and_io.py tests/contracts/test_blueprint_synthesizer.py -q` | **124 passed, 1 skipped** |
+| TIA Openness CLI (C#) | `cd plc_project; dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal` | **106 passed** |
 | 前端类型与生产构建 | `cd plc_project/frontend; npm run build` (`tsc -b && vite build`) | **0 错误** |
-| 前端单元测试（Node + React） | `cd plc_project/frontend; npx vitest run` & `npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx` | **285 passed** + **9 passed** |
+| 前端 4 步工作台与组件测试 | `cd plc_project/frontend; npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx src/shell/BlueprintSteps.test.tsx` | **12 passed** |
+| Microsoft Edge 端到端实测 | `edge-devtools` MCP (`http://localhost:5173/`, `1440x900` + 移动端视口) | **Console 0 报错 · Network 0 失败 · 无横向溢出** |

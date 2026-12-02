@@ -13,8 +13,11 @@ from . import expr, graph
 from .scope import (
     ALARM_BLOCK,
     ALARM_DRIVER,
+    ALLOCATION_DB,
+    ALLOCATION_TYPE,
     CENTRAL_DB,
     CENTRAL_FB,
+    CENTRAL_INIT_FC,
     CENTRAL_OBS,
     DATA_DB,
     DIAG_DB,
@@ -27,16 +30,30 @@ from .scope import (
     IO_DB,
     IO_FC,
     MANAGER_BLOCK,
+    MODE_MAINTENANCE,
     MODE_MANUAL,
     MODE_PRODUCTION,
     RELATIONS_DB,
+    SAFETY_IN_DB,
+    SAFETY_OUT_DB,
     SIGNAL_PREFIX,
     STATE_ABORTED,
     STATE_ABORTING,
     STATE_CLEARING,
+    STATE_COMPLETE,
+    STATE_COMPLETING,
     STATE_EXECUTE,
+    STATE_HELD,
+    STATE_HOLDING,
+    STATE_IDLE,
+    STATE_RESETTING,
+    STATE_STARTING,
     STATE_STOPPED,
     STATE_STOPPING,
+    STATE_SUSPENDED,
+    STATE_SUSPENDING,
+    STATE_UNHOLDING,
+    STATE_UNSUSPENDING,
     UNIT_COMMANDS_TYPE,
     UNIT_STATUS_TYPE,
     UNITS_DB,
@@ -116,10 +133,32 @@ class Em:
         return f'"{self.names.control_nodes}".{device.name}{f"[{index}]" if index is not None else ""}'
 
     def report(self, member: str) -> str:
-        return f'"{self.names.ems_db}".Em1.{member}'
+        return f'"{self.names.ems_db}".{self.names.em_member}.{member}'
 
     def unit(self, member: str) -> str:
         return f'"{UNITS_DB}".{self.names.unit}.{member}'
+
+
+@dataclass(frozen=True)
+class UnitGroup:
+    """One AF V3.0 Unit aggregating 1..N Equipment Modules (EM0..EM99)."""
+
+    unit: str
+    index: int
+    names: Names
+    ems: list[Em]
+
+
+def group_units(ems: list[Em]) -> list[UnitGroup]:
+    """Group EMs into AF V3.0 Units ordered by unit index and EM index."""
+    buckets: dict[tuple[int, str], list[Em]] = {}
+    for em in ems:
+        buckets.setdefault((em.names.index, em.names.unit), []).append(em)
+    groups: list[UnitGroup] = []
+    for (index, unit_name), members in sorted(buckets.items()):
+        ordered = sorted(members, key=lambda item: (item.names.em_index, item.st.station))
+        groups.append(UnitGroup(unit=unit_name, index=index, names=ordered[0].names, ems=ordered))
+    return groups
 
 
 # ---------------------------------------------------------------- data types
@@ -167,27 +206,40 @@ def types_file(ws: Workspace, ems: list[Em]) -> tuple[str, list[str]]:
     """All PLC data types of the frame in one source, and their names in declaration order."""
     blocks: list[tuple[str, str]] = [
         (UNIT_STATUS_TYPE, udt(UNIT_STATUS_TYPE, [
-            decl("unitMode", "Int", "模式：1 生产，3 手动"),
+            decl("unitMode", "Int", "模式：1 生产，2 维护，3 手动"),
             decl("unitState", "Int", "状态，PackML 编号"),
+            decl("prevState", "Int", "上一个状态，PackML 编号"),
+            decl("transitionCount", "DInt", "状态切换累计次数"),
             decl("hostStart", "Bool", "上位机启动任务的上升沿"),
             decl("hostCancel", "Bool", "上位机取消任务的上升沿"),
             decl("hostReset", "Bool", "上位机故障复位的上升沿"),
         ])),
         (UNIT_COMMANDS_TYPE, udt(UNIT_COMMANDS_TYPE, [
-            decl("modeRequest", "Int", "请求的模式：1 生产，3 手动，0 不切换"),
+            decl("modeRequest", "Int", "请求的模式：1 生产，2 维护，3 手动，0 不切换"),
             decl("cmdReset", "Bool", "复位"), decl("cmdStart", "Bool", "启动"), decl("cmdStop", "Bool", "停止"),
             decl("cmdHold", "Bool", "保持"), decl("cmdUnhold", "Bool", "解除保持"),
+            decl("cmdSuspend", "Bool", "挂起"), decl("cmdUnsuspend", "Bool", "解除挂起"),
             decl("cmdAbort", "Bool", "中止"), decl("cmdClear", "Bool", "清除"),
         ])),
         (EM_INTERFACE_TYPE, udt(EM_INTERFACE_TYPE, [
+            decl("isLinked", "Bool", "EM 当前已接入 Unit 协同"),
             decl("cmdAbort", "Bool", "EM 要求 Unit 中止"), decl("cmdStop", "Bool", "EM 要求 Unit 停止"),
-            decl("cmdHold", "Bool", "EM 要求 Unit 保持"), decl("cmdClear", "Bool", "EM 已经离开故障步骤，要求 Unit 清除"),
+            decl("cmdHold", "Bool", "EM 要求 Unit 保持"), decl("cmdSuspend", "Bool", "EM 要求 Unit 挂起"),
+            decl("cmdClear", "Bool", "EM 已经离开故障步骤，要求 Unit 清除"),
             decl("atInitial", "Bool", "步序在初始步骤"), decl("atAbortStep", "Bool", "步序在中止的落点"),
             decl("alarmActive", "Bool", "有首出故障"),
             decl("stepNo", "Int", "当前步骤"), decl("stepState", "Int", "0 空闲，1 运行，2 故障"),
-            decl("jobNo", "Int", "当前 Job"), decl("blockCode", "Word", "首出故障的编码"),
+            decl("jobNo", "Int", "当前 Job"), decl("activeJobNo", "Int", "当前激活的 Job 编号"),
+            decl("blockCode", "Word", "首出故障的编码"),
         ])),
     ]
+    if ws.cell.allocations or any(em.st.shared for em in ems):
+        blocks.append((ALLOCATION_TYPE, udt(ALLOCATION_TYPE, [
+            decl("allocatedUnit", "Int", "当前占用此共享 EM 的 Unit 编号，0 表示空闲"),
+            decl("requestUnit", "Int", "请求占用的 Unit 编号"),
+            decl("lockMask", "DWord", "锁定此共享 EM 的 Unit 位掩码"),
+            decl("busy", "Bool", "共享 EM 正在执行分配任务"),
+        ])))
     signals: set[tuple[str, str]] = set()
     drivers: dict[str, tuple[str, DriverSpec]] = {}
     keys = {id(driver): key for key, driver in ws.registry.drivers.items()}
@@ -272,13 +324,14 @@ def _params(em: Em, device: DevUse) -> tuple[list[str], dict[str, str]]:
 
 
 def em_config_db(em: Em) -> str:
-    members: list[str] = []
+    members: list[str] = [
+        decl("isLinked", "Bool", "EM 是否接入所属 Unit 协同", "TRUE"),
+        decl("allowMaintenance", "Bool", "允许维护模式下执行步序", "TRUE"),
+    ]
     for device in em.devices.values():
         fields, _ = _params(em, device)
         if fields:
             members += struct(device.name, fields)
-    if not members:
-        members = [decl("bReserved", "Bool", "占位（这个 EM 的 CM 没有固定参数）")]
     return global_db(em.names.em_config, members)
 
 
@@ -488,10 +541,29 @@ def call_equipment_fb(em: Em) -> str:
     add("// ===== 3. 步序许可 =====")
     # 生产步骤只在 Execute 里走。故障恢复在 Aborted 和 Clearing 里走，停止路径在 Stopping 里走，走到初始步骤为止
     recovering = ([STATE_ABORTED, STATE_CLEARING] if em.has_fault else []) + ([STATE_STOPPING] if st.stop_step is not None else [])
+    hook_states: list[int] = []
+    if st.reset_step is not None:
+        hook_states.append(STATE_RESETTING)
+    if st.start_step is not None:
+        hook_states.append(STATE_STARTING)
+    if st.hold_step is not None:
+        hook_states += [STATE_HOLDING, STATE_HELD, STATE_UNHOLDING]
+    if st.suspend_step is not None:
+        hook_states += [STATE_SUSPENDING, STATE_SUSPENDED, STATE_UNSUSPENDING]
+    if st.complete_step is not None:
+        hook_states += [STATE_COMPLETING, STATE_COMPLETE]
     allowed = f"(#tmp_iState = {STATE_EXECUTE})"
-    if recovering:
-        allowed = f"({allowed} OR (({_state_is(*recovering)}) AND ({step} <> {st.initial_step})))"
+    if recovering or hook_states:
+        extra_states = tuple(dict.fromkeys([*recovering, *hook_states]))
+        allowed = f"({allowed} OR (({_state_is(*extra_states)}) AND ({step} <> {st.initial_step})))"
     add(f"#tmp_bEnable := (#tmp_iMode = {MODE_PRODUCTION}) AND {allowed};")
+    add(f'IF (NOT #tmp_bEnable) AND "{names.em_config}".allowMaintenance AND (#tmp_iMode = {MODE_MAINTENANCE}) AND {allowed} THEN')
+    add("    #tmp_bEnable := TRUE;")
+    add("END_IF;")
+    if st.unlinked_allowed:
+        add(f'IF NOT "{names.em_config}".isLinked THEN')
+        add("    #tmp_bEnable := FALSE;")
+        add("END_IF;")
     add(f"#tmp_bAbort := (#tmp_iState = {STATE_ABORTING}) AND ({step} <> {em.abort_to});")
     if st.stop_step is not None:
         path = sorted({st.initial_step, *graph.path_steps(st, st.stop_step)})
@@ -537,6 +609,7 @@ def call_equipment_fb(em: Em) -> str:
     ])
     add("")
     add("// ===== 8. 上报 =====")
+    add(f'{em.report("isLinked")} := "{names.em_config}".isLinked;')
     if em.has_fault:
         # 步序已经在故障步骤而 Unit 还没中止：补发中止，报警脉冲万一没被 Unit 收到也不会漏
         add(f"{em.report('cmdAbort')} := #tmp_bAlmAbort OR (({step} = {st.fault_step}) AND (#tmp_iState <> {STATE_ABORTING}) AND (#tmp_iState <> {STATE_ABORTED}));")
@@ -544,6 +617,7 @@ def call_equipment_fb(em: Em) -> str:
         add(f"{em.report('cmdAbort')} := #tmp_bAlmAbort;")
     add(f"{em.report('cmdStop')} := #tmp_bAlmStop;")
     add(f"{em.report('cmdHold')} := #tmp_bAlmHold;")
+    add(f"{em.report('cmdSuspend')} := FALSE;")
     if em.has_fault:
         add(f"{em.report('cmdClear')} := (#tmp_iState = {STATE_ABORTED}) AND ({step} <> {st.fault_step});")
     else:
@@ -554,6 +628,7 @@ def call_equipment_fb(em: Em) -> str:
     add(f"{em.report('stepNo')} := {step};")
     add(f"{em.report('stepState')} := {em.seq('o_iState')};")
     add(f"{em.report('jobNo')} := {em.seq('o_iJob')};")
+    add(f"{em.report('activeJobNo')} := {em.seq('o_iJob')};")
     if em.has_alarm:
         # 高 8 位是工位，中间 4 位是执行元件，低 4 位是问题。按位拼装，避免 16 位整数乘法溢出。
         first = f'"{names.em_alarms}".o_First'
@@ -576,32 +651,46 @@ def call_equipment_fb(em: Em) -> str:
     ], body, "END_FUNCTION_BLOCK")
 
 
-# ---------------------------------------------------------------- Unit
+# ---------------------------------------------------------------- Unit (1..N EMs per Unit)
 
-def unit_config_db(em: Em) -> str:
+def _or_expr(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else " OR ".join(f"({p})" for p in parts)
+
+
+def _and_expr(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else " AND ".join(f"({p})" for p in parts)
+
+
+def unit_config_db(ug: UnitGroup) -> str:
     def flag(value: bool) -> str:
         return "TRUE" if value else "FALSE"
 
-    return global_db(em.names.unit_config, [
+    stop_enabled = any(em.st.stop_step is not None for em in ug.ems)
+    hold_enabled = any(em.uses_hold for em in ug.ems)
+    clear_on_reset = all(not em.has_fault for em in ug.ems)
+    return global_db(ug.names.unit_config, [
         decl("autoRun", "Bool", "没有报警时自动进入 Execute", "TRUE"),
-        decl("stopEnabled", "Bool", "步序有停止路径，任何步骤都能响应 HMI 的停止", flag(em.st.stop_step is not None)),
-        decl("holdEnabled", "Bool", "接受 HMI 的保持命令", flag(em.uses_hold)),
-        decl("clearOnHostReset", "Bool", "上位机复位直接当作清除命令。步序自己有故障步骤时由步序决定", flag(not em.has_fault)),
+        decl("stopEnabled", "Bool", "步序有停止路径，任何步骤都能响应 HMI 的停止", flag(stop_enabled)),
+        decl("holdEnabled", "Bool", "接受 HMI 的保持命令", flag(hold_enabled)),
+        decl("clearOnHostReset", "Bool", "上位机复位直接当作清除命令。步序自己有故障步骤时由步序决定", flag(clear_on_reset)),
+        decl("enabledModes", "Word", "允许切换的 PackML 模式位掩码（生产/维护/手动）", "16#000E"),
     ])
 
 
-def unit_alarms_db(em: Em) -> str:
-    return global_db(em.names.unit_alarms, [
+def unit_alarms_db(ug: UnitGroup) -> str:
+    return global_db(ug.names.unit_alarms, [
         decl("active", "Bool", "有 EM 报了首出故障"),
         decl("abortRequest", "Bool", "有 EM 要求中止"),
         decl("stopRequest", "Bool", "有 EM 要求停止"),
         decl("holdRequest", "Bool", "有 EM 要求保持"),
+        decl("suspendRequest", "Bool", "有 EM 要求挂起"),
         decl("blockCode", "Word", "首出故障的编码"),
     ])
 
 
-def call_unit_fb(em: Em) -> str:
-    names = em.names
+def call_unit_fb(ug: UnitGroup) -> str:
+    names = ug.names
+    ems = ug.ems
     hmi = f'"{HMI_DB}".{names.unit}'
     config = f'"{names.unit_config}"'
     alarms = f'"{names.unit_alarms}"'
@@ -613,8 +702,11 @@ def call_unit_fb(em: Em) -> str:
     temps = [
         *[decl(f"tmp_bHost{name}", "Bool", f"{HOST_LABEL[name]}，上升沿") for name in HOST_EDGE],
         decl("tmp_bAuto", "Bool", "自动运行"),
+        decl("tmp_bAllAtInitial", "Bool", "全部已接入 EM 位于初始步"),
+        decl("tmp_bAllAtAbort", "Bool", "全部已接入 EM 位于中止落点"),
         decl("tmp_bReset", "Bool", "复位"), decl("tmp_bStart", "Bool", "启动"), decl("tmp_bStop", "Bool", "停止"),
         decl("tmp_bHold", "Bool", "保持"), decl("tmp_bUnhold", "Bool", "解除保持"),
+        decl("tmp_bSuspend", "Bool", "挂起"), decl("tmp_bUnsuspend", "Bool", "解除挂起"),
         decl("tmp_bAbort", "Bool", "中止"), decl("tmp_bClear", "Bool", "清除"),
     ]
     body: list[str] = []
@@ -625,19 +717,40 @@ def call_unit_fb(em: Em) -> str:
         add(f'#stat_bHost{name} := "{HOST_DB}".Cmd.{name};')
     add("")
     add("// ===== 2. 收集 EM 的报警与命令 =====")
-    add(f"{alarms}.active := {em.report('alarmActive')};")
-    add(f"{alarms}.abortRequest := {em.report('cmdAbort')};")
-    add(f"{alarms}.stopRequest := {em.report('cmdStop')};")
-    add(f"{alarms}.holdRequest := {em.report('cmdHold')};")
-    add(f"{alarms}.blockCode := {em.report('blockCode')};")
+    if len(ems) == 1:
+        em = ems[0]
+        add(f"{alarms}.active := {em.report('alarmActive')};")
+        add(f"{alarms}.abortRequest := {em.report('cmdAbort')};")
+        add(f"{alarms}.stopRequest := {em.report('cmdStop')};")
+        add(f"{alarms}.holdRequest := {em.report('cmdHold')};")
+        add(f"{alarms}.suspendRequest := {em.report('cmdSuspend')};")
+        add(f"{alarms}.blockCode := {em.report('blockCode')};")
+    else:
+        add(f"{alarms}.active := " + _or_expr([f"{em.report('isLinked')} AND {em.report('alarmActive')}" for em in ems]) + ";")
+        add(f"{alarms}.abortRequest := " + _or_expr([f"{em.report('isLinked')} AND {em.report('cmdAbort')}" for em in ems]) + ";")
+        add(f"{alarms}.stopRequest := " + _or_expr([f"{em.report('isLinked')} AND {em.report('cmdStop')}" for em in ems]) + ";")
+        add(f"{alarms}.holdRequest := " + _or_expr([f"{em.report('isLinked')} AND {em.report('cmdHold')}" for em in ems]) + ";")
+        add(f"{alarms}.suspendRequest := " + _or_expr([f"{em.report('isLinked')} AND {em.report('cmdSuspend')}" for em in ems]) + ";")
+        add(f"{alarms}.blockCode := 16#0000;")
+        for em in ems:
+            add(f"IF {em.report('isLinked')} AND ({em.report('blockCode')} <> 16#0000) AND ({alarms}.blockCode = 16#0000) THEN")
+            add(f"    {alarms}.blockCode := {em.report('blockCode')};")
+            add("END_IF;")
     add("")
     add("// ===== 3. 合并 HMI、上位机和 EM 的命令 =====")
+    at_initial = _and_expr([f"(NOT {em.report('isLinked')}) OR {em.report('atInitial')}" for em in ems])
+    at_abort = _and_expr([f"(NOT {em.report('isLinked')}) OR {em.report('atAbortStep')}" for em in ems])
+    em_clear = _or_expr([f"{em.report('isLinked')} AND {em.report('cmdClear')}" for em in ems])
+    add(f"#tmp_bAllAtInitial := {at_initial};")
+    add(f"#tmp_bAllAtAbort := {at_abort};")
     add(f"#tmp_bAbort := {hmi}.cmdAbort OR {alarms}.abortRequest;")
     add("// 步序没有停止路径时，HMI 的停止只在初始步骤接受")
-    add(f"#tmp_bStop := ({hmi}.cmdStop AND ({config}.stopEnabled OR {em.report('atInitial')})) OR {alarms}.stopRequest;")
+    add(f"#tmp_bStop := ({hmi}.cmdStop AND ({config}.stopEnabled OR #tmp_bAllAtInitial)) OR {alarms}.stopRequest;")
     add(f"#tmp_bHold := ({hmi}.cmdHold AND {config}.holdEnabled) OR {alarms}.holdRequest;")
     add(f"#tmp_bUnhold := {hmi}.cmdUnhold OR #tmp_bHostReset;")
-    add(f"#tmp_bClear := {hmi}.cmdClear OR {em.report('cmdClear')} OR (#tmp_bHostReset AND {config}.clearOnHostReset);")
+    add(f"#tmp_bSuspend := {hmi}.cmdSuspend OR {alarms}.suspendRequest;")
+    add(f"#tmp_bUnsuspend := {hmi}.cmdUnsuspend;")
+    add(f"#tmp_bClear := {hmi}.cmdClear OR ({em_clear}) OR (#tmp_bHostReset AND {config}.clearOnHostReset);")
     add("// 停止之后不再自动运行，停稳以后由上位机复位、HMI 复位或 HMI 启动放行")
     add("IF #tmp_bStop THEN")
     add("    #stat_bRunInhibit := TRUE;")
@@ -645,53 +758,101 @@ def call_unit_fb(em: Em) -> str:
     add(f"IF (#instManager.o_iState = {STATE_STOPPED}) AND (#tmp_bHostReset OR {hmi}.cmdReset OR {hmi}.cmdStart) THEN")
     add("    #stat_bRunInhibit := FALSE;")
     add("END_IF;")
-    add(f"#tmp_bAuto := {config}.autoRun AND (NOT #stat_bRunInhibit) AND (#instManager.o_iMode = {MODE_PRODUCTION});")
+    add(f"#tmp_bAuto := {config}.autoRun AND (NOT #stat_bRunInhibit) AND ((#instManager.o_iMode = {MODE_PRODUCTION}) OR (#instManager.o_iMode = {MODE_MAINTENANCE}));")
     add(f"#tmp_bReset := {hmi}.cmdReset OR #tmp_bAuto;")
     add(f"#tmp_bStart := {hmi}.cmdStart OR #tmp_bAuto;")
     add("")
     add("// ===== 4. 模式与状态管理 =====")
     body += call("#instManager", [
         f"i_iModeRequest := {hmi}.modeRequest",
+        f"i_wEnabledModes := {config}.enabledModes",
         "i_bCmdReset := #tmp_bReset", "i_bCmdStart := #tmp_bStart", "i_bCmdStop := #tmp_bStop",
         "i_bCmdHold := #tmp_bHold", "i_bCmdUnhold := #tmp_bUnhold",
-        "i_bCmdSuspend := FALSE", "i_bCmdUnsuspend := FALSE",
+        "i_bCmdSuspend := #tmp_bSuspend", "i_bCmdUnsuspend := #tmp_bUnsuspend",
         "i_bCmdAbort := #tmp_bAbort", "i_bCmdClear := #tmp_bClear",
-        f"i_bScClearing := {em.report('atInitial')}",
-        f"i_bScStopping := {em.report('atInitial')}",
-        f"i_bScAborting := {em.report('atAbortStep')}",
+        "i_bScClearing := #tmp_bAllAtInitial",
+        "i_bScStopping := #tmp_bAllAtInitial",
+        "i_bScAborting := #tmp_bAllAtAbort",
         "i_bScResetting := TRUE", "i_bScStarting := TRUE", "i_bScHolding := TRUE", "i_bScUnholding := TRUE",
         "i_bScSuspending := TRUE", "i_bScUnsuspending := TRUE", "i_bScExecute := FALSE", "i_bScCompleting := TRUE",
     ])
     add("")
     add("// ===== 5. 写回 Units，清掉用过的 HMI 命令 =====")
-    add(f"{em.unit('unitMode')} := #instManager.o_iMode;")
-    add(f"{em.unit('unitState')} := #instManager.o_iState;")
+    unit_ref = f'"{UNITS_DB}".{names.unit}'
+    add(f"{unit_ref}.unitMode := #instManager.o_iMode;")
+    add(f"{unit_ref}.unitState := #instManager.o_iState;")
+    add(f"{unit_ref}.prevState := #instManager.o_iPrevState;")
+    add(f"{unit_ref}.transitionCount := #instManager.o_diTransitionCount;")
     for name in HOST_EDGE:
-        add(f"{em.unit(f'host{name}')} := #tmp_bHost{name};")
+        add(f"{unit_ref}.host{name} := #tmp_bHost{name};")
     add(f"{hmi}.modeRequest := 0;")
-    for command in ("cmdReset", "cmdStart", "cmdStop", "cmdHold", "cmdUnhold", "cmdAbort", "cmdClear"):
+    for command in ("cmdReset", "cmdStart", "cmdStop", "cmdHold", "cmdUnhold", "cmdSuspend", "cmdUnsuspend", "cmdAbort", "cmdClear"):
         add(f"{hmi}.{command} := FALSE;")
     return logic_block(f'FUNCTION_BLOCK "{names.call_unit}"', [
         ("VAR", statics), ("VAR_TEMP", temps),
     ], body, "END_FUNCTION_BLOCK")
 
 
+def unit_init_fc(ug: UnitGroup) -> str:
+    names = ug.names
+    stop_enabled = "TRUE" if any(em.st.stop_step is not None for em in ug.ems) else "FALSE"
+    hold_enabled = "TRUE" if any(em.uses_hold for em in ug.ems) else "FALSE"
+    clear_on_reset = "TRUE" if all(not em.has_fault for em in ug.ems) else "FALSE"
+    body = [
+        f'"{names.unit_config}".autoRun := TRUE;',
+        f'"{names.unit_config}".stopEnabled := {stop_enabled};',
+        f'"{names.unit_config}".holdEnabled := {hold_enabled};',
+        f'"{names.unit_config}".clearOnHostReset := {clear_on_reset};',
+        f'"{names.unit_config}".enabledModes := 16#000E;',
+        f'"{names.unit_alarms}".active := FALSE;',
+        f'"{names.unit_alarms}".abortRequest := FALSE;',
+        f'"{names.unit_alarms}".stopRequest := FALSE;',
+        f'"{names.unit_alarms}".holdRequest := FALSE;',
+        f'"{names.unit_alarms}".suspendRequest := FALSE;',
+        f'"{names.unit_alarms}".blockCode := 16#0000;',
+    ]
+    return logic_block(f'FUNCTION "{names.unit_init}" : Void', [], body, "END_FUNCTION", version="0.1")
+
+
+def em_init_fc(em: Em) -> str:
+    names = em.names
+    body = [
+        f'"{names.em_config}".isLinked := TRUE;',
+        f'"{names.em_config}".allowMaintenance := TRUE;',
+        f'"{names.hmi}".{HMI_STATUS}.stepNo := {em.st.initial_step};',
+        f'"{names.hmi}".{HMI_STATUS}.alarmActive := FALSE;',
+    ]
+    return logic_block(f'FUNCTION "{names.em_init}" : Void', [], body, "END_FUNCTION", version="0.1")
+
+
 # ---------------------------------------------------------------- Global and Central Functions
 
-def data_db(ems: list[Em]) -> str:
-    return global_db(DATA_DB, [decl("unitCount", "Int", "Unit 个数", str(len(ems)))])
+def data_db(unit_groups: list[UnitGroup]) -> str:
+    return global_db(DATA_DB, [
+        decl("unitCount", "Int", "Unit 个数", str(len(unit_groups))),
+        decl("startupDone", "Bool", "CentralFunctions 启动初始化已完成", "FALSE"),
+    ])
 
 
-def units_db(ems: list[Em]) -> str:
-    return global_db(UNITS_DB, [decl(em.names.unit, f'"{UNIT_STATUS_TYPE}"', em.st.name or em.st.station) for em in ems])
+def units_db(unit_groups: list[UnitGroup]) -> str:
+    return global_db(UNITS_DB, [
+        decl(ug.names.unit, f'"{UNIT_STATUS_TYPE}"', " / ".join(em.st.name or em.st.station for em in ug.ems))
+        for ug in unit_groups
+    ])
 
 
-def ems_db(em: Em) -> str:
-    return global_db(em.names.ems_db, [decl("Em1", f'"{EM_INTERFACE_TYPE}"', em.st.name or em.st.station)])
+def ems_db(ug: UnitGroup) -> str:
+    return global_db(ug.names.ems_db, [
+        decl(em.names.em_member, f'"{EM_INTERFACE_TYPE}"', em.st.name or em.st.station)
+        for em in ug.ems
+    ])
 
 
-def hmi_control_db(ems: list[Em]) -> str:
-    return global_db(HMI_DB, [decl(em.names.unit, f'"{UNIT_COMMANDS_TYPE}"', em.st.name or em.st.station) for em in ems])
+def hmi_control_db(unit_groups: list[UnitGroup]) -> str:
+    return global_db(HMI_DB, [
+        decl(ug.names.unit, f'"{UNIT_COMMANDS_TYPE}"', " / ".join(em.st.name or em.st.station for em in ug.ems))
+        for ug in unit_groups
+    ])
 
 
 def host_db(ws: Workspace) -> str:
@@ -724,14 +885,111 @@ def io_image_db(ws: Workspace) -> str:
     return global_db(IO_DB, members, optimized=False)
 
 
-def io_mapping_fc() -> str:
-    # 函数块必须写返回类型
-    return "\n".join([
-        f'FUNCTION "{IO_FC}" : Void', "{ S7_Optimized_Access := 'TRUE' }", "VERSION : 0.1",
-        "   BEGIN",
-        "      // IO 还没有绑定。绑定时由 IO 表在这里生成 %I、%Q 与映像数据块之间的读写。",
-        "   END_FUNCTION", "",
-    ])
+def io_mapping_fc(ws: Workspace) -> str:
+    body: list[str] = []
+    bound_count = 0
+    for name, signal in ws.cell.signals.items():
+        addr = signal.address.strip().upper()
+        comment = _label(ws, name)
+        if addr:
+            bound_count += 1
+            tag = signal.tag_name.strip() or name
+            if signal.dir == "I":
+                body.append(f'"{IO_DB}".In.{name} := "{tag}"; // {addr} {comment}')
+            else:
+                body.append(f'"{tag}" := "{IO_DB}".Out.{name}; // {addr} {comment}')
+        else:
+            body.append(f"// [待绑定] {name} ({signal.dir} {signal.type}) {comment}")
+    if not body:
+        body.append("// 当前工程没有声明 IO 信号。")
+    elif bound_count == 0:
+        body.insert(0, "// IO 还没有绑定。绑定后将在这里生成 %I、%Q 符号与映像数据块之间的读写。")
+    return logic_block(f'FUNCTION "{IO_FC}" : Void', [], body, "END_FUNCTION", version="0.1")
+
+
+def allocation_db(ws: Workspace, ems: list[Em]) -> str | None:
+    shared_ems = sorted({em.st.station for em in ems if em.st.shared} | set(ws.cell.allocations))
+    if not shared_ems:
+        return None
+    members = [
+        decl(sid, f'"{ALLOCATION_TYPE}"', f"共享 EM {sid} 占用与锁定仲裁")
+        for sid in shared_ems
+    ]
+    return global_db(ALLOCATION_DB, members)
+
+
+def safety_dbs(ws: Workspace) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if ws.cell.safety_inputs:
+        out[SAFETY_IN_DB] = global_db(
+            SAFETY_IN_DB,
+            [decl(name, scl_type(typ), "安全程序输入（标准程序只读）") for name, typ in sorted(ws.cell.safety_inputs.items())],
+        )
+    if ws.cell.safety_outputs:
+        out[SAFETY_OUT_DB] = global_db(
+            SAFETY_OUT_DB,
+            [decl(name, scl_type(typ), "标准程序写给安全程序的许可/请求") for name, typ in sorted(ws.cell.safety_outputs.items())],
+        )
+    return out
+
+
+def central_init_fc(unit_groups: list[UnitGroup]) -> str:
+    body = [
+        f'"{DATA_DB}".unitCount := {len(unit_groups)};',
+        f'"{DATA_DB}".startupDone := TRUE;',
+    ]
+    return logic_block(f'FUNCTION "{CENTRAL_INIT_FC}" : Void', [], body, "END_FUNCTION", version="0.1")
+
+
+def tag_table_xml(ws: Workspace, tia_version: str) -> str | None:
+    """SimaticML PLC Tag Table XML for all bound IO signals (deterministic, en-US comments)."""
+    bound = [
+        (name, signal)
+        for name, signal in ws.cell.signals.items()
+        if signal.address.strip()
+    ]
+    if not bound:
+        return None
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        "<Document>",
+        f'  <Engineering version="{escape(tia_version)}" />',
+        '  <SW.Tags.PlcTagTable ID="0" CompositionName="TagTables">',
+        "    <AttributeList>",
+        "      <Name>PLC_IO</Name>",
+        "    </AttributeList>",
+        "    <ObjectList>",
+    ]
+    next_id = 10
+    for name, signal in bound:
+        tag = signal.tag_name.strip() or name
+        addr = signal.address.strip().upper()
+        comment = _label(ws, name)
+        lines += [
+            f'      <SW.Tags.PlcTag ID="{next_id}" CompositionName="Tags">',
+            "        <AttributeList>",
+            f"          <DataTypeName>{escape(scl_type(signal.type))}</DataTypeName>",
+            f"          <LogicalAddress>{escape(addr)}</LogicalAddress>",
+            f"          <Name>{escape(tag)}</Name>",
+            "        </AttributeList>",
+        ]
+        if comment:
+            lines += [
+                "        <ObjectList>",
+                _text_item(next_id + 1, "Comment", comment),
+                "        </ObjectList>",
+            ]
+            next_id += 3
+        else:
+            next_id += 1
+        lines.append("      </SW.Tags.PlcTag>")
+    lines += [
+        "    </ObjectList>",
+        "  </SW.Tags.PlcTagTable>",
+        "</Document>",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def telegram_dbs(ems: list[Em]) -> dict[str, list[str]]:
@@ -787,25 +1045,70 @@ def central_functions_fb(ws: Workspace, ems: list[Em]) -> str:
     ], body, "END_FUNCTION_BLOCK")
 
 
-# ---------------------------------------------------------------- organization blocks
+# ---------------------------------------------------------------- organization blocks (AF V3.0 [uu][ee][t])
 
-def ob_plan(ems: list[Em]) -> list[dict[str, Any]]:
-    """Every OB of the project with its number. Numbers follow the AF rule ``ueet``."""
+def ob_plan(unit_groups: list[UnitGroup]) -> list[dict[str, Any]]:
+    """Every OB of the project with its AF V3.0 ``[uu][ee][t]`` number and target folder."""
     central = CENTRAL_OBS
     plan: list[dict[str, Any]] = [
-        {"name": "Main", "number": central["Main"], "type": "ProgramCycle", "calls": CENTRAL_DB, "owner": "CentralFunctions"},
-        {"name": "Startup", "number": central["Startup"], "type": "Startup", "calls": "", "owner": "CentralFunctions"},
+        {"name": "Main", "number": central["Main"], "type": "ProgramCycle", "calls": CENTRAL_DB, "call_type": "FB", "owner": "CentralFunctions", "group": "01_CentralFunctions"},
+        {"name": "Startup", "number": central["Startup"], "type": "Startup", "calls": CENTRAL_INIT_FC, "call_type": "FC", "owner": "CentralFunctions", "group": "01_CentralFunctions"},
     ]
-    for em in ems:
-        unit_startup, unit_main = unit_ob_numbers(em.names.index)
-        em_startup, em_main = em_ob_numbers(em.names.index, 1)
+    for ug in unit_groups:
+        unit_startup, unit_main = unit_ob_numbers(ug.index)
         plan += [
-            {"name": f"{em.names.unit}_Startup", "number": unit_startup, "type": "Startup", "calls": "", "owner": em.names.unit},
-            {"name": f"{em.names.unit}_Main", "number": unit_main, "type": "ProgramCycle", "calls": em.names.call_unit_db, "owner": em.names.unit},
-            {"name": f"{em.names.em}_Startup", "number": em_startup, "type": "Startup", "calls": "", "owner": em.names.em},
-            {"name": f"{em.names.em}_Main", "number": em_main, "type": "ProgramCycle", "calls": em.names.call_equipment_db, "owner": em.names.em},
+            {"name": f"{ug.names.unit}_Startup", "number": unit_startup, "type": "Startup", "calls": ug.names.unit_init, "call_type": "FC", "owner": ug.names.unit, "group": ug.names.group_unit},
+            {"name": f"{ug.names.unit}_Main", "number": unit_main, "type": "ProgramCycle", "calls": ug.names.call_unit_db, "call_type": "FB", "owner": ug.names.unit, "group": ug.names.group_unit},
         ]
+        for em in ug.ems:
+            em_startup, em_main = em_ob_numbers(ug.index, em.names.em_index)
+            plan += [
+                {"name": f"{em.names.em}_Startup", "number": em_startup, "type": "Startup", "calls": em.names.em_init, "call_type": "FC", "owner": em.names.em, "group": em.names.group_em},
+                {"name": f"{em.names.em}_Main", "number": em_main, "type": "ProgramCycle", "calls": em.names.call_equipment_db, "call_type": "FB", "owner": em.names.em, "group": em.names.group_em},
+            ]
     return plan
+
+
+def block_group_map(
+    unit_groups: list[UnitGroup],
+    blocks: list[str],
+    types: list[str],
+    obs: list[dict[str, Any]],
+    drivers: list[str],
+) -> dict[str, str]:
+    """Map every non-UDT program block and OB to its AF V3.0 project tree folder."""
+    type_set = set(types)
+    lib_blocks = {MANAGER_BLOCK, *drivers}
+    groups: dict[str, str] = {}
+
+    for block in blocks:
+        if block in type_set:
+            continue
+        if block in lib_blocks:
+            groups[block] = "99_Library"
+        elif block in {CENTRAL_FB, CENTRAL_DB, CENTRAL_INIT_FC}:
+            groups[block] = "01_CentralFunctions"
+        else:
+            groups[block] = "00_Global"
+
+    for ug in unit_groups:
+        un = ug.names
+        for b in (un.unit_config, un.unit_alarms, un.ems_db, un.unit_init, un.call_unit, un.call_unit_db):
+            if b in groups:
+                groups[b] = un.group_unit
+        for em in ug.ems:
+            en = em.names
+            for b in (
+                en.control_nodes, en.em_config, en.hmi, en.em_alarms,
+                en.collect_alarms, en.step_to_string, en.em_init,
+                en.sequence, en.sequence_db, en.call_equipment, en.call_equipment_db,
+            ):
+                if b in groups:
+                    groups[b] = en.group_em
+
+    for ob in obs:
+        groups[ob["name"]] = ob.get("group", "01_CentralFunctions")
+    return groups
 
 
 def _text_item(id_base: int, composition: str, text: str) -> str:
@@ -824,17 +1127,23 @@ def _text_item(id_base: int, composition: str, text: str) -> str:
     )
 
 
-def _call_network(instance: str) -> str:
-    block = instance.removesuffix("_DB")
+def _call_network(target: str, block_type: str = "FB") -> str:
+    if block_type == "FC":
+        call_info = f'      <CallInfo Name="{escape(target)}" BlockType="FC" />\n'
+    else:
+        block = target.removesuffix("_DB")
+        call_info = (
+            f'      <CallInfo Name="{escape(block)}" BlockType="FB">\n'
+            '        <Instance Scope="GlobalVariable" UId="22">\n'
+            f'          <Component Name="{escape(target)}" />\n'
+            "        </Instance>\n"
+            "      </CallInfo>\n"
+        )
     return (
         '<NetworkSource><FlgNet xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/FlgNet/v5">\n'
         "  <Parts>\n"
         '    <Call UId="21">\n'
-        f'      <CallInfo Name="{escape(block)}" BlockType="FB">\n'
-        '        <Instance Scope="GlobalVariable" UId="22">\n'
-        f'          <Component Name="{escape(instance)}" />\n'
-        "        </Instance>\n"
-        "      </CallInfo>\n"
+        f"{call_info}"
         "    </Call>\n"
         "  </Parts>\n"
         "  <Wires>\n"
@@ -849,7 +1158,7 @@ def _call_network(instance: str) -> str:
 
 def ob_xml(ob: dict[str, Any], tia_version: str) -> str:
     """A SimaticML document for one OB. No timestamp, so the same input gives the same bytes."""
-    network = _call_network(ob["calls"]) if ob["calls"] else "<NetworkSource />"
+    network = _call_network(ob["calls"], ob.get("call_type", "FB")) if ob["calls"] else "<NetworkSource />"
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         "<Document>\n"

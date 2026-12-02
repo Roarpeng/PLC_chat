@@ -3,6 +3,8 @@ DATA_BLOCK "U1Em1_ST60_Config"
 VERSION : 0.1
    NON_RETAIN
    STRUCT
+      isLinked : Bool := TRUE;                          // EM 是否接入所属 Unit 协同
+      allowMaintenance : Bool := TRUE;                  // 允许维护模式下执行步序
       Robot : Struct
           i_bEnable : Bool := TRUE;
           i_tAcceptTimeout : Time := T#2s;

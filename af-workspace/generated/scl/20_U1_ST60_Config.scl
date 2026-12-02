@@ -7,6 +7,7 @@ VERSION : 0.1
       stopEnabled : Bool := FALSE;                      // 步序有停止路径，任何步骤都能响应 HMI 的停止
       holdEnabled : Bool := FALSE;                      // 接受 HMI 的保持命令
       clearOnHostReset : Bool := FALSE;                 // 上位机复位直接当作清除命令。步序自己有故障步骤时由步序决定
+      enabledModes : Word := 16#000E;                   // 允许切换的 PackML 模式位掩码（生产/维护/手动）
    END_STRUCT;
    BEGIN
 

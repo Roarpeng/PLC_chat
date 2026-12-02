@@ -10,14 +10,18 @@ from typing import Any
 from xml.etree import ElementTree
 
 from .scope import (
+    ALLOCATION_DB,
     CENTRAL_DB,
     CENTRAL_FB,
+    CENTRAL_INIT_FC,
     DATA_DB,
     HMI_DB,
     IO_DB,
     IO_FC,
     MANAGER_BLOCK,
     MODE_MANUAL,
+    SAFETY_IN_DB,
+    SAFETY_OUT_DB,
     UNITS_DB,
     Names,
 )
@@ -26,14 +30,23 @@ RULES = {
     "AF-01": "数据单向流动：一个 EM 的块只能引用自己的 ControlNodes，EM 以外的块不引用任何 ControlNodes",
     "AF-02": "Sequence 只发命令：不出现 IO 地址、IO 映像、驱动实例和驱动块",
     "AF-03": "手动模式：CM 的命令在 CallEquipment 里按 Unit 的模式切到 HMI 接口",
-    "AF-04": "OB 齐全，编号符合 ueet 规则",
+    "AF-04": "OB 齐全，编号符合 AF V3.0 [uu][ee][t] 规则（且不超过 32767）",
     "AF-05": "生成的程序不包含也不改动安全程序",
     "AF-06": "Sequence 只读写本 EM 的 ControlNodes，报警块只读",
-    "AF-07": "每个 Unit、EM 的块齐全",
+    "AF-07": "每个 Unit、EM 及全局/中央块齐全",
     "AF-08": "CallEquipment 的顺序：模式状态、传感器类 CM、许可、Sequence、手动、执行器类 CM、报警、上报",
     "AF-09": "模式与状态只由 AF_UnitModeStateManager 给出，只在 CallUnit 里写进 Units",
     "AF-10": "EM 不写 Units 和 Unit 的 HMI 接口，Unit 不碰 EM 的 ControlNodes",
+    "AF-11": "物理地址 %I/%Q 只允许出现在 Global 的 IoMapping 中，其余块只通过 IoImage 读写",
+    "AF-12": "所有 Startup OB 必须实质调用对应层级的 Init 初始化函数，不允许空壳",
+    "AF-13": "同 Unit 内多个 EM 之间保持完全隔离，不得跨 EM 访问 ControlNodes、Alarms 或 Sequence_DB",
+    "AF-14": "所有非 UDT 程序块和 OB 必须归属于 AF V3.0 标准目录分组（00_Global / 01_CentralFunctions / 02_Units / 99_Library）",
+    "AF-15": "存在共享 EM 时必须生成 Global Allocation 仲裁数据块",
+    "AF-16": "安全边界隔离：标准程序禁止写入 DataFromSafety，仅可读取",
 }
+
+_RAW_IO_ADDR = re.compile(r"%[IQ][BWD]?\d+(?:\.\d+)?")
+_TYPE_DECL = re.compile(r'^\s*TYPE\s+"([^"]+)"', re.MULTILINE)
 
 _WRITE = re.compile(r'^\s*"(?P<db>[^"]+)"(?P<path>(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])?)+)\s*:=\s*(?P<value>.*)$')
 _OUT_PARAM = re.compile(r'=>\s*"(?P<db>[^"]+)"(?P<path>(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])?)*)')
@@ -86,13 +99,28 @@ def _sections(body: list[str]) -> list[tuple[int, list[str]]]:
     return sections
 
 
-def lint(files: dict[str, str], blocks: list[str], units: list[dict[str, Any]], obs: list[dict[str, Any]],
-         drivers: list[str]) -> list[dict[str, str]]:
-    """Returns the violations, an empty list when the project keeps to the structure."""
+def lint(
+    files: dict[str, str],
+    blocks: list[str],
+    units: list[dict[str, Any]],
+    obs: list[dict[str, Any]],
+    drivers: list[str],
+    *,
+    block_groups: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """Returns the violations, an empty list when the project keeps to the AF V3.0 structure."""
     findings: list[dict[str, str]] = []
 
     def fail(rule: str, where: str, message: str) -> None:
         findings.append({"rule": rule, "where": where, "message": message})
+
+    def unit_names(unit: dict[str, Any]) -> Names:
+        return Names(
+            unit["station"],
+            int(unit["index"]),
+            unit_id=str(unit.get("unit_id") or ""),
+            em_index=int(unit["em_index"]) if unit.get("em_index") is not None else 1,
+        )
 
     scl = {name: text for name, text in files.items() if "/scl/" in name}
     bodies = {name: _body(text) for name, text in scl.items()}
@@ -106,37 +134,61 @@ def lint(files: dict[str, str], blocks: list[str], units: list[dict[str, Any]], 
             elif f"_{unit['unit']}_" in stem:
                 owner_unit[name] = unit
 
-    # AF-01、AF-10：谁能碰谁
+    # AF-01、AF-10、AF-13、AF-16：谁能碰谁
+    all_em_control_nodes = {u["control_nodes"] for u in units}
+    all_em_alarms = {unit_names(u).em_alarms for u in units}
+    all_em_seq_dbs = {unit_names(u).sequence_db for u in units}
     for name, body in bodies.items():
-        nodes = {ref for ref in _refs(body) if ref.endswith("_ControlNodes")}
+        refs = _refs(body)
+        nodes = {ref for ref in refs if ref.endswith("_ControlNodes")}
         own = {owner_em[name]["control_nodes"]} if name in owner_em else set()
         if nodes - own:
-            rule = "AF-10" if name in owner_unit else "AF-01"
-            fail(rule, name, f"引用了不属于自己的 ControlNodes: {sorted(nodes - own)}")
+            if name in owner_em and (nodes - own) <= all_em_control_nodes:
+                fail("AF-13", name, f"跨 EM 引用了其它 EM 的 ControlNodes: {sorted(nodes - own)}")
+            else:
+                rule = "AF-10" if name in owner_unit else "AF-01"
+                fail(rule, name, f"引用了不属于自己的 ControlNodes: {sorted(nodes - own)}")
         if name in owner_em:
+            unames = unit_names(owner_em[name])
+            foreign_alarms = (refs & all_em_alarms) - {unames.em_alarms}
+            foreign_seqs = (refs & all_em_seq_dbs) - {unames.sequence_db}
+            if foreign_alarms or foreign_seqs:
+                fail("AF-13", name, f"跨 EM 引用了其它 EM 的块: {sorted(foreign_alarms | foreign_seqs)}")
             for db, path, _ in _writes(body):
                 if db in (UNITS_DB, HMI_DB):
                     fail("AF-10", name, f'EM 的块写了 "{db}"{path}')
+        # AF-11: 物理地址只能出现在 IoMapping
+        if not name.endswith(f"_{IO_FC}.scl"):
+            for line in map(_code, body):
+                if _RAW_IO_ADDR.search(line):
+                    fail("AF-11", name, f"非 IoMapping 块出现了物理 IO 地址: {line}")
+        # AF-16: 禁止写 DataFromSafety
+        for db, path, _ in _writes(body):
+            if db == SAFETY_IN_DB:
+                fail("AF-16", name, f'标准程序写了安全输入块 "{db}"{path}')
 
     all_blocks = set(blocks)
-    for required in (DATA_DB, UNITS_DB, HMI_DB, IO_DB, IO_FC, MANAGER_BLOCK, CENTRAL_FB, CENTRAL_DB):
+    for required in (DATA_DB, UNITS_DB, HMI_DB, IO_DB, IO_FC, MANAGER_BLOCK, CENTRAL_FB, CENTRAL_DB, CENTRAL_INIT_FC):
         if required not in all_blocks:
             fail("AF-07", required, "缺少这个块")
-    if any("safety" in block.lower() for block in blocks):
+    if any("safety" in block.lower() and block not in {SAFETY_IN_DB, SAFETY_OUT_DB} for block in blocks):
         fail("AF-05", "blocks", "生成的块里出现了安全程序的块")
+    if any(unit.get("shared") for unit in units) and ALLOCATION_DB not in all_blocks:
+        fail("AF-15", ALLOCATION_DB, "存在共享 EM，但缺少 Allocation 仲裁数据块")
 
     manager_users = [name for name, text in scl.items() if f'"{MANAGER_BLOCK}"' in text and "_lib_" not in name]
+    checked_units: set[str] = set()
     for unit in units:
-        names = Names(unit["station"], unit["index"])
+        names = unit_names(unit)
         sequence = bodies.get(unit["sequence_file"], [])
         equipment = bodies.get(unit["call_equipment_file"], [])
         call_unit = bodies.get(unit["call_unit_file"], [])
 
         # AF-07
         required = [
-            names.unit_config, names.unit_alarms, names.ems_db, names.call_unit, names.call_unit_db,
+            names.unit_config, names.unit_alarms, names.ems_db, names.unit_init, names.call_unit, names.call_unit_db,
             names.control_nodes, names.em_config, names.hmi, names.collect_alarms, names.step_to_string,
-            names.sequence, names.sequence_db, names.call_equipment, names.call_equipment_db,
+            names.em_init, names.sequence, names.sequence_db, names.call_equipment, names.call_equipment_db,
         ]
         if unit["has_alarms"]:
             required.append(names.em_alarms)
@@ -191,38 +243,41 @@ def lint(files: dict[str, str], blocks: list[str], units: list[dict[str, Any]], 
             fail("AF-08", names.call_equipment, f"Sequence 应当被调用一次，现在是 {len(called)} 次")
 
         # AF-09
-        for name, body in bodies.items():
-            for db, path, value in _writes(body):
-                if db != UNITS_DB or not path.startswith(f".{names.unit}."):
-                    continue
-                member = path.rsplit(".", 1)[-1]
-                if name != unit["call_unit_file"]:
-                    fail("AF-09", name, f'只有 {names.call_unit} 可以写 "{db}"{path}')
-                elif member in ("unitMode", "unitState") and value != f"#instManager.o_i{member.removeprefix('unit')}":
-                    fail("AF-09", names.call_unit, f'"{db}"{path} 必须直接取自模式状态管理块，现在是 {value}')
-        written = {path.rsplit(".", 1)[-1] for db, path, _ in _writes(call_unit) if db == UNITS_DB}
-        if not {"unitMode", "unitState"} <= written:
-            fail("AF-09", names.call_unit, "CallUnit 没有把模式和状态写进 Units")
-        if unit["call_unit_file"] not in manager_users:
-            fail("AF-09", names.call_unit, f"CallUnit 没有使用 {MANAGER_BLOCK}")
-        for db, path, _ in _writes(call_unit):
-            if db == names.ems_db:
-                fail("AF-10", names.call_unit, f'Unit 写了 EM 的上报接口 "{db}"{path}')
+        if unit["unit"] not in checked_units:
+            checked_units.add(unit["unit"])
+            for name, body in bodies.items():
+                for db, path, value in _writes(body):
+                    if db != UNITS_DB or not path.startswith(f".{names.unit}."):
+                        continue
+                    member = path.rsplit(".", 1)[-1]
+                    if name != unit["call_unit_file"]:
+                        fail("AF-09", name, f'只有 {names.call_unit} 可以写 "{db}"{path}')
+                    elif member in ("unitMode", "unitState") and value != f"#instManager.o_i{member.removeprefix('unit')}":
+                        fail("AF-09", names.call_unit, f'"{db}"{path} 必须直接取自模式状态管理块，现在是 {value}')
+            written = {path.rsplit(".", 1)[-1] for db, path, _ in _writes(call_unit) if db == UNITS_DB}
+            if not {"unitMode", "unitState"} <= written:
+                fail("AF-09", names.call_unit, "CallUnit 没有把模式和状态写进 Units")
+            if unit["call_unit_file"] not in manager_users:
+                fail("AF-09", names.call_unit, f"CallUnit 没有使用 {MANAGER_BLOCK}")
+            for db, path, _ in _writes(call_unit):
+                if db == names.ems_db:
+                    fail("AF-10", names.call_unit, f'Unit 写了 EM 的上报接口 "{db}"{path}')
 
     for name in manager_users:
         if name not in {unit["call_unit_file"] for unit in units}:
             fail("AF-09", name, f"只有 CallUnit 可以使用 {MANAGER_BLOCK}")
 
-    # AF-04
+    # AF-04、AF-12: AF V3.0 [uu][ee][t] 编号 + Startup OB 非空调用
     by_name = {ob["name"]: ob for ob in obs}
-    # 编号规则在这里再写一遍，不用发射器的函数：中央 Main 1 / Startup 100，Unit u000 / u001，EM1 u010 / u011
     expected: dict[str, int] = {"Main": 1, "Startup": 100}
     for unit in units:
-        base = unit["index"] * 1000
-        expected |= {
-            f"{unit['unit']}_Startup": base, f"{unit['unit']}_Main": base + 1,
-            f"{unit['em']}_Startup": base + 10, f"{unit['em']}_Main": base + 11,
-        }
+        unames = unit_names(unit)
+        uu = unames.index + 10
+        ee = unames.em_index
+        expected[f"{unames.unit}_Startup"] = uu * 1000 + 2
+        expected[f"{unames.unit}_Main"] = uu * 1000 + 3
+        expected[f"{unames.em}_Startup"] = uu * 1000 + ee * 10 + 6
+        expected[f"{unames.em}_Main"] = uu * 1000 + ee * 10 + 7
     for name, number in expected.items():
         ob = by_name.get(name)
         if ob is None:
@@ -234,11 +289,32 @@ def lint(files: dict[str, str], blocks: list[str], units: list[dict[str, Any]], 
         except ElementTree.ParseError as exc:
             fail("AF-04", name, f"OB 的 XML 不合法，TIA 导不进去: {exc}")
             continue
-        if ob["number"] != number or f"<Number>{number}</Number>" not in text or f"<Name>{name}</Name>" not in text:
-            fail("AF-04", name, f"OB 编号应当是 {number}")
+        if ob["number"] != number or number > 32767 or f"<Number>{number}</Number>" not in text or f"<Name>{name}</Name>" not in text:
+            fail("AF-04", name, f"OB 编号应当是 {number}（且 <= 32767）")
+        if ob.get("type") == "Startup" and "<Call " not in text:
+            fail("AF-12", name, "Startup OB 未调用初始化块")
     for name in sorted(set(by_name) - set(expected)):
         fail("AF-04", name, "多出来的 OB")
     numbers = [ob["number"] for ob in obs]
     if len(numbers) != len(set(numbers)):
         fail("AF-04", "obs", f"OB 编号重复: {sorted(numbers)}")
+
+    # AF-14: 标准目录分组
+    if block_groups is not None:
+        udt_names = {
+            m.group(1)
+            for name, text in scl.items()
+            for m in _TYPE_DECL.finditer(text)
+        }
+        valid_roots = ("00_Global", "01_CentralFunctions", "02_Units/", "99_Library")
+        for block in blocks:
+            if block in udt_names:
+                continue
+            grp = block_groups.get(block, "")
+            if not grp or not grp.startswith(valid_roots):
+                fail("AF-14", block, f"块未分配到合法的 AF V3.0 目录分组: {grp!r}")
+        for ob in obs:
+            grp = block_groups.get(ob["name"], "")
+            if not grp or not grp.startswith(valid_roots):
+                fail("AF-14", ob["name"], f"OB 未分配到合法的 AF V3.0 目录分组: {grp!r}")
     return findings

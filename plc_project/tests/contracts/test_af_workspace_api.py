@@ -16,7 +16,7 @@ from gateway.app.services.plc import station_workspace as svc
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     source = Path(__file__).resolve().parents[3] / "af-workspace"
     target = tmp_path / "af-workspace"
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns("generated"))
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns("generated", ".studio"))
     monkeypatch.setattr(svc, "ROOT", target)
     return TestClient(app)
 

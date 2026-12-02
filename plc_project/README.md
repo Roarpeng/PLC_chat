@@ -13,20 +13,22 @@ plc_project/
 │   ├── canvas_model.py           # 数字孪生画布模型(PLC + HMI)与错误归因
 │   ├── canvas_tia_transpiler.py  # 画布 1:1 SCL 转译、回写打包(最小破坏/draft-only)
 │   ├── pcec.py                   # PCEC 变更事务:状态机/基线哈希/事务账本
-│   ├── af/                       # AF 内核(隐形):mapper/generator/linter/planner/refactor
-│   ├── af/station/               # 工站确定性编译器:单元 YAML → AF 三层 SCL(docs/29)
+│   ├── af/                       # AF 内核(V1.2/V3.0 [uu][ee][t] 编号与结构规则)
+│   ├── af/station/               # 工站确定性编译器:单元 YAML → AF V3.0 SCL/OB/PLC_IO.xml(docs/29, 31)
 │   ├── standalone_api.py         # 100% 脱离博图的跨平台离线分析/翻译/审计 API
 │   └── tia/                      # 【兼容占位】
 ├── gateway/app/        # 唯一 FastAPI 网关(端口 8000)
 │   ├── routers/plc.py            # ingest/canvas/回写/编译/会话历史/变更账本/需求卡/AF
+│   ├── routers/station_workspace.py  # 蓝图工作台、文档解析、IO 绑定、NL 合成与交付端点
 │   └── services/plc/             # session_store/compile_jobs/chat_ops/llm_explain/
-│                                  # requirement_store/af_import/af_generate
-├── frontend/           # React 19 + Vite + TS 工业工作台
-│   └── src/           # 画布/全局图/SCL 面板/ChatDock(对话为唯一入口)/
-│                       # ChangeLogDrawer(V0-V3)/RequirementCardDrawer(工艺需求卡)
-├── industrial/tia_openness_cli/  # C# .NET Openness CLI
-├── tests/              # 1250+ 后端测试;frontend 278 项 vitest
-└── docs/               # 编号文档 01-29(见下)
+│                                  # blueprint_projects/blueprint_docs/blueprint_io_binder/blueprint_synthesizer
+├── frontend/           # React 19 + Vite + TS 工业工作台(规范见 DESIGN.md)
+│   └── src/           # 4 步引导式蓝图工作台(BlueprintWorkspace + StepIntake/Binding/Delivery)/
+│                       # 两层画布/滑动式变更审查与历史抽屉
+├── industrial/tia_openness_cli/  # C# .NET Openness CLI(支持标签表与 AF 分组导入)
+├── DESIGN.md           # 前端工业制图设计系统与 4 步工作台交互规范
+├── tests/              # 后端单测、契约测试与前端 Vitest
+└── docs/               # 编号文档 01-31(见下)
 ```
 
 > 历史副本 `plc_gateway/` 已弃用,权威网关为 `gateway/app`。
@@ -45,7 +47,7 @@ plc_project/
 | **真机回写闭环** | 确认门禁→写前备份 fail-closed→外部源导入→严格编译→错误归因→一键自愈;TIA V19 真机验证全绿 |
 | **跨浏览器会话** | 服务端账本+本地缓存;删除墓碑防复活 |
 | **Chat UX** | 时间标签、复制、Markdown、流式打字机 |
-| **项目蓝图工作台** | 默认首页收敛为「新建项目」「导入项目」与「最近项目」；支持多对话同版本协作与 409 冲突重算、两层可编辑蓝图（总图站间协作 + 站内扫描步序）、复杂工艺区/业务关系收线、自然语言调用路径消歧、多站回放对比与版本化 V19 归档交付。见 `docs/30` 与仓库根目录 `docs/af_plc_blueprint_requirements.html` |
+| **项目蓝图工作台 (AF V3.0)** | 四步引导式工程流（`① 需求与资料 → ② 逻辑蓝图 → ③ 实体 IO 与通信绑定 → ④ 验证与生成博途`）；支持两阶段自然语言 + AI 蓝图合成与 3 轮自愈、Excel IO/博途 PDF/上位机通信表解析与可溯源绑定（`IoMapping` + `PLC_IO.xml` + `DB_Host`）、AF V3.0 `[uu][ee][t]` 多 EM 架构、6 类标准 CM 驱动、`AF-01 ~ AF-16` 静态门禁、多对话 409 重算、多站回放对比与 V19 原生归档交付。见 `docs/30`、`docs/31` 与 `DESIGN.md` |
 
 ## 快速启动
 
@@ -61,8 +63,9 @@ python tools/devctl.py up web       # 前端 :5173
 
 ```bash
 cd plc_project
-uv run pytest tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/unit/test_greenfield_legacy_guard.py tests/unit/test_project_store.py -q  # 100 passed
-cd frontend && npm run build && npx vitest run && npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx  # tsc/vite + 285 + 9 passed
+uv run pytest tests/unit/test_af_engine.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/contracts/test_blueprint_docs_and_io.py tests/contracts/test_blueprint_synthesizer.py -q  # 124 passed, 1 skipped
+dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal  # 106 passed
+cd frontend && npm run build && npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx src/shell/BlueprintSteps.test.tsx  # tsc/vite + 12 passed
 ```
 
 ## 工站编译器
@@ -102,4 +105,5 @@ python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> 
 | 27 | 安全修复记录 |
 | 28 | LongTaskCenter 统一长任务中心 |
 | 29 | 工站确定性编译器(单元 YAML 生成 AF 三层 SCL,博途 V19 原生编译) |
-| 30 | 项目蓝图工作台(项目隔离/多对话冲突重算/两层蓝图/复杂收线/NL 消歧/多站回放与版本交付) |
+| 30 | 项目蓝图工作台(4 步工程向导/多源资料 IO 绑定/NL 蓝图合成/多对话冲突重算/V19 交付) |
+| 31 | 蓝图 → Automation Framework V3.0 映射契约(`[uu][ee][t]`/PackML 17态/通用CM驱动/`AF-01~AF-16`) |

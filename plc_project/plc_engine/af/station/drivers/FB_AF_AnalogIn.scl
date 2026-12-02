@@ -1,0 +1,45 @@
+FUNCTION_BLOCK "FB_AF_AnalogIn"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_rRaw : Real;                         // 原始工程输入值
+      i_rScaleMin : Real := 0.0;             // 量程下限
+      i_rScaleMax : Real := 100.0;           // 量程上限
+      i_rRawMin : Real := 0.0;               // 原始量程下限
+      i_rRawMax : Real := 27648.0;           // 原始量程上限
+      i_rHiHi : Real := 95.0;                // 高高限报警阈值
+      i_rHi : Real := 85.0;                  // 高限预警阈值
+      i_rLo : Real := 15.0;                  // 低限预警阈值
+      i_rLoLo : Real := 5.0;                 // 低低限报警阈值
+      i_bReset : Bool;                       // 故障复位
+   END_VAR
+   VAR_OUTPUT
+      o_rValue : Real;                       // 标定后工程值
+      o_bHiHi : Bool;                        // 高高限报警
+      o_bHi : Bool;                          // 高限预警
+      o_bLo : Bool;                          // 低限预警
+      o_bLoLo : Bool;                        // 低低限报警
+      o_bError : Bool;                       // 参数或超限故障
+   END_VAR
+   VAR_TEMP
+      tmp_rSpan : Real;
+   END_VAR
+   BEGIN
+      #tmp_rSpan := #i_rRawMax - #i_rRawMin;
+      IF #i_bReset THEN
+         #o_bError := FALSE;
+      END_IF;
+      IF #tmp_rSpan <= 0.0 THEN
+         #o_rValue := 0.0;
+         #o_bError := TRUE;
+      ELSE
+         #o_rValue := #i_rScaleMin + ((#i_rRaw - #i_rRawMin) / #tmp_rSpan) * (#i_rScaleMax - #i_rScaleMin);
+      END_IF;
+      #o_bHiHi := #o_rValue >= #i_rHiHi;
+      #o_bHi := #o_rValue >= #i_rHi;
+      #o_bLo := #o_rValue <= #i_rLo;
+      #o_bLoLo := #o_rValue <= #i_rLoLo;
+      IF #o_bHiHi OR #o_bLoLo THEN
+         #o_bError := TRUE;
+      END_IF;
+   END_FUNCTION_BLOCK

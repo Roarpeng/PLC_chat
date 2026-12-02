@@ -666,10 +666,23 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
     if kind == "restore":
         return version(project_id, operation["spec_hash"])["files"]
     if kind == "create_stations":
-        registry = (_KUKA / "af-driver-registry.yaml").read_text(encoding="utf-8")
+        from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
+
+        registry = blueprint_synthesizer.default_registry_text()
         meta = _read(_root(project_id) / "meta.json")
+        facts = blueprint_docs.get_facts(project_id)
         return blueprint_nl.build_multi_station_craft(
-            meta["name"], operation.get("prompt", ""), registry, operation
+            meta["name"], operation.get("prompt", ""), registry, operation, facts=facts
+        )
+    if kind == "add_device":
+        from gateway.app.services.plc import blueprint_synthesizer
+
+        return blueprint_synthesizer.add_device_to_workspace(
+            files,
+            station_id=str(operation["station"]),
+            prompt=str(operation.get("prompt") or ""),
+            driver_override=str(operation.get("driver") or ""),
+            label_override=str(operation.get("label") or ""),
         )
     if kind == "step":
         result = station_workspace.propose(
@@ -835,7 +848,7 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         sig_name = str(operation["signal"])
         signals = cell.setdefault("signals", {})
         if sig_name in signals:
-            for key in ("dir", "type", "station", "component", "label", "owner_station"):
+            for key in ("dir", "type", "station", "component", "label", "owner_station", "address", "tag_name", "source_file", "source_row"):
                 if key in operation and operation[key] is not None:
                     signals[sig_name][key] = operation[key]
         else:
@@ -846,6 +859,10 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
                 "component": str(operation["component"]),
                 "label": operation.get("label") or "",
                 **({"owner_station": operation["owner_station"]} if operation.get("owner_station") else {}),
+                **({"address": operation["address"]} if operation.get("address") else {}),
+                **({"tag_name": operation["tag_name"]} if operation.get("tag_name") else {}),
+                **({"source_file": operation["source_file"]} if operation.get("source_file") else {}),
+                **({"source_row": operation["source_row"]} if operation.get("source_row") is not None else {}),
             }
         updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
         dev_bind = operation.get("device_bind")
@@ -1450,7 +1467,9 @@ def start_native(project_id: str, spec_hash: str) -> dict[str, Any]:
         if any(item["state"] == "running" for item in jobs(project_id)):
             raise SpecError("该项目已有原生构建正在运行")
         preview_info = _preview(files)
-        unbound_signals = sorted((preview_info or {}).get("project", {}).get("signals", {}).keys())
+        ws_obj = Workspace.from_files(files)
+        unbound_signals = sorted(name for name, sg in ws_obj.cell.signals.items() if not sg.address.strip())
+        io_status = "pending" if unbound_signals else "bound"
         current_head = _read(root / "head.json", {}).get("spec_hash", "")
         job_id = uuid.uuid4().hex
         record = {
@@ -1460,7 +1479,7 @@ def start_native(project_id: str, spec_hash: str) -> dict[str, Any]:
             "version_label": ver.get("label", ""),
             "source_sha256": (preview_info or {}).get("source_sha256", ""),
             "io_binding": {
-                "status": "pending",
+                "status": io_status,
                 "unbound_signals": unbound_signals,
                 "unbound_count": len(unbound_signals),
             },
@@ -1535,3 +1554,162 @@ def archive(project_id: str, job_id: str) -> Path:
     if hashlib.sha256(path.read_bytes()).hexdigest() != receipt.get("archive_sha256"):
         raise SpecError("归档文件校验失败")
     return path
+
+
+def get_io_bindings(project_id: str, *, use_llm: bool = False) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        files = _files(root)
+        facts = blueprint_docs.get_facts(project_id)
+        if not files:
+            return {
+                "summary": {"total": 0, "bound": 0, "pending": 0, "suggested_high": 0, "conflicts": 0},
+                "rows": [],
+                "available_entries": facts.get("io_entries") or [],
+                "host_comm": facts.get("host_comm") or [],
+                "db_blocks": facts.get("db_blocks") or [],
+                "collisions": facts.get("collisions") or [],
+            }
+        ws = Workspace.from_files(files)
+        return blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=use_llm)
+
+
+def _commit_project_files(
+    project_id: str,
+    root: Path,
+    updated_files: dict[str, str],
+    label: str,
+) -> tuple[str, dict[str, Any]]:
+    current = _read(root / "head.json", {}).get("spec_hash", "")
+    preview = _preview(updated_files)
+    if preview is None:
+        raise SpecError("更新后的项目规格预检失败")
+    new_hash = _version(root, updated_files, label, current)
+    _write(root / "current.json", updated_files)
+    _write(root / "head.json", {"spec_hash": new_hash})
+    meta = _read(root / "meta.json", {})
+    meta["object_states"] = _build_object_states(
+        updated_files, str(meta.get("source") or "blank"), meta.get("imported_objects") or [], preview
+    )
+    _write(root / "meta.json", meta)
+    _touch_project_store(project_id)
+    return new_hash, preview
+
+
+def apply_io_bindings_to_project(
+    project_id: str,
+    bindings: list[dict[str, Any]],
+    *,
+    allow_manual: bool = False,
+    label: str = "应用实体 IO 绑定",
+) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        files = _files(root)
+        facts = blueprint_docs.get_facts(project_id)
+        updated = blueprint_io_binder.apply_io_bindings(files, bindings, facts, allow_manual=allow_manual)
+        new_hash, preview = _commit_project_files(project_id, root, updated, label)
+        ws = Workspace.from_files(updated)
+        view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=False)
+        return {
+            "spec_hash": new_hash,
+            "manifest": preview["manifest"],
+            "scl": preview["scl"],
+            "io_binding": preview["manifest"]["io_binding"],
+            "binding_view": view,
+        }
+
+
+def apply_host_comm_to_project(
+    project_id: str,
+    items: list[dict[str, Any]],
+    *,
+    label: str = "同步上位机通信表",
+) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_io_binder
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        files = _files(root)
+        updated = blueprint_io_binder.apply_host_comm_to_cell(files, items)
+        new_hash, preview = _commit_project_files(project_id, root, updated, label)
+        return {
+            "spec_hash": new_hash,
+            "manifest": preview["manifest"],
+            "scl": preview["scl"],
+            "project": preview["project"],
+        }
+
+
+def analyze_blueprint(
+    project_id: str,
+    prompt: str,
+    *,
+    answers: dict[str, Any] | None = None,
+    use_llm: bool = True,
+) -> dict[str, Any]:
+    """Stage 1: Analyze NL craft prompt + uploaded project documents into preview & clarifications."""
+    from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        facts = blueprint_docs.get_facts(project_id)
+        return blueprint_synthesizer.analyze_craft_requirements(
+            prompt,
+            facts=facts,
+            answers=answers,
+            use_llm=use_llm,
+            project_name=str(meta.get("name") or project_id),
+        )
+
+
+def generate_blueprint(
+    project_id: str,
+    prompt: str,
+    *,
+    answers: dict[str, Any] | None = None,
+    plan_override: dict[str, Any] | None = None,
+    auto_bind_io: bool = True,
+    use_llm: bool = True,
+    label: str = "自然语言生成蓝图",
+) -> dict[str, Any]:
+    """Stage 2: Synthesize, self-heal, optionally auto-bind IO, verify AF V3.0, and commit blueprint."""
+    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder, blueprint_synthesizer
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        facts = blueprint_docs.get_facts(project_id)
+        res = blueprint_synthesizer.synthesize_blueprint(
+            str(meta.get("name") or project_id),
+            prompt,
+            facts=facts,
+            answers=answers,
+            plan_override=plan_override,
+            auto_bind_io=auto_bind_io,
+            use_llm=use_llm,
+        )
+        new_hash, preview = _commit_project_files(project_id, root, res["files"], label)
+        meta_after = _read(root / "meta.json", {})
+        ws = Workspace.from_files(res["files"])
+        binding_view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=False)
+        return {
+            "spec_hash": new_hash,
+            "manifest": preview["manifest"],
+            "scl": preview["scl"],
+            "project": preview["project"],
+            "object_states": meta_after.get("object_states") or {},
+            "io_binding": preview["manifest"].get("io_binding") or {},
+            "binding_view": binding_view,
+            "analysis": res["analysis"],
+            "repair_rounds": res["repair_rounds"],
+            "repair_log": res["repair_log"],
+            "fallback_used": res["fallback_used"],
+            "auto_bound_io": res["auto_bound_io"],
+            "compiled_summary": res["compiled_summary"],
+        }

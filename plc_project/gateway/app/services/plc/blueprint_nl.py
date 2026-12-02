@@ -60,6 +60,11 @@ def parse_step_nl(prompt: str) -> dict[str, Any] | None:
     basic = parse_request(text)
     if basic:
         return basic
+    timeout_m = re.search(r"(?:超时|timeout)(?:时间)?(?:改为|改成|设为|调为)?\s*(\d+(?:\.\d+)?\s*(?:毫秒|ms|分钟|秒|s))", text, re.IGNORECASE)
+    if timeout_m:
+        ms = _parse_duration_ms(timeout_m.group(1))
+        if ms is not None:
+            return {"timeout_ms": ms}
     nxt = _NEXT_STEP_RE.search(text)
     if nxt:
         return {"next": int(nxt.group(1))}
@@ -69,19 +74,44 @@ def parse_step_nl(prompt: str) -> dict[str, Any] | None:
     return None
 
 
+_SYNTH_DEVICE_HINT_RE = re.compile(
+    r"气缸|单电控|电磁阀|电机|传送带|皮带|传感器|光电|接近开关|伺服|滑台|视觉|相机|拍照|扫码|拧紧|压装|压力|温度|模拟量|机器人|机械手|受控停止|stop_step|EM0|Unit\d+",
+    re.IGNORECASE,
+)
+
+
 def build_multi_station_craft(
     name: str,
     prompt: str,
     registry: str,
     config: dict[str, Any] | None = None,
+    facts: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Generate a multi-station workspace with explicit ports and handshakes."""
+    """Generate a single- or multi-station AF V3.0 workspace from natural language + optional parsed facts."""
     cfg = config or {}
     explicit_names = cfg.get("station_names")
     if isinstance(explicit_names, list) and len(explicit_names) >= 2:
         station_names = [str(item).strip() for item in explicit_names if str(item).strip()]
     else:
         station_names = list(dict.fromkeys(re.findall(r"[\u4e00-\u9fffA-Za-z0-9_]{2,10}站", prompt)))
+
+    has_doc_facts = bool((facts or {}).get("io_entries") or (facts or {}).get("host_comm"))
+    has_device_or_v3_hints = bool(_SYNTH_DEVICE_HINT_RE.search(prompt or "")) or bool(cfg.get("answers"))
+    if len(station_names) < 2 or has_device_or_v3_hints or has_doc_facts:
+        from gateway.app.services.plc import blueprint_synthesizer
+
+        res = blueprint_synthesizer.synthesize_blueprint(
+            name,
+            prompt,
+            registry_text=registry,
+            facts=facts,
+            answers=cfg.get("answers"),
+            config=cfg,
+            auto_bind_io=bool((facts or {}).get("io_entries")),
+            use_llm=False,
+        )
+        return res["files"]
+
     if len(station_names) < 2:
         raise SpecError("请在工艺描述中明确两个执行工站，例如上料站和加工站")
 
@@ -421,6 +451,32 @@ def _resolve_single_nl(
     if ws is None:
         raise SpecError("项目尚无可执行工站规格")
 
+    # 0) Add CM device to existing station
+    if kind in {"nl", "add_device"} and any(k in prompt for k in ("增加", "添加", "新增")) and _SYNTH_DEVICE_HINT_RE.search(prompt) and "步骤" not in prompt and "端口" not in prompt:
+        station_m = _STATION_ID_RE.search(prompt)
+        station_id = operation.get("station") or (station_m.group(1).upper() if station_m else None) or scope_info["station"]
+        if not station_id:
+            if len(ws.stations) == 1:
+                station_id = next(iter(ws.stations))
+            else:
+                return {
+                    "status": "clarify",
+                    "message": "请选择要添加执行元件的目标工站：",
+                    "candidates": [{"station": sid, "label": st.name} for sid, st in ws.stations.items()],
+                    "llm_status": llm_status(),
+                }
+        return {
+            "status": "resolved",
+            "operation": {
+                "kind": "add_device",
+                "station": station_id,
+                "prompt": prompt,
+                **({"driver": operation["driver"]} if operation.get("driver") else {}),
+                **({"label": operation["label"]} if operation.get("label") else {}),
+            },
+            "llm_status": llm_status(),
+        }
+
     # 1) Insert wait step along a relation or after a step
     if kind in {"step", "nl"} and "插入" in prompt and "等待" in prompt:
         station_m = _STATION_ID_RE.search(prompt)
@@ -646,7 +702,7 @@ def resolve_nl_intent(
     explicit_kinds = {
         "import_files", "restore", "edit_step", "insert_step", "delete_step",
         "reorder_steps", "link", "unlink", "update_link", "upsert_port",
-        "delete_port", "upsert_handshake", "delete_handshake", "bind_io", "batch",
+        "delete_port", "upsert_handshake", "delete_handshake", "bind_io", "add_device", "batch",
     }
     if kind in explicit_kinds:
         return {"status": "resolved", "operation": operation, "llm_status": llm_status()}

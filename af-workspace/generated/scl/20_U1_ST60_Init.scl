@@ -1,0 +1,16 @@
+FUNCTION "U1_ST60_Init" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   BEGIN
+      "U1_ST60_Config".autoRun := TRUE;
+      "U1_ST60_Config".stopEnabled := FALSE;
+      "U1_ST60_Config".holdEnabled := FALSE;
+      "U1_ST60_Config".clearOnHostReset := FALSE;
+      "U1_ST60_Config".enabledModes := 16#000E;
+      "U1_ST60_Alarms".active := FALSE;
+      "U1_ST60_Alarms".abortRequest := FALSE;
+      "U1_ST60_Alarms".stopRequest := FALSE;
+      "U1_ST60_Alarms".holdRequest := FALSE;
+      "U1_ST60_Alarms".suspendRequest := FALSE;
+      "U1_ST60_Alarms".blockCode := 16#0000;
+   END_FUNCTION

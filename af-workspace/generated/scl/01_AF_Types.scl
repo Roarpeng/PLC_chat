@@ -1,8 +1,10 @@
 TYPE "AF_typeUnitStatus"
 VERSION : 0.1
    STRUCT
-      unitMode : Int;                                   // 模式：1 生产，3 手动
+      unitMode : Int;                                   // 模式：1 生产，2 维护，3 手动
       unitState : Int;                                  // 状态，PackML 编号
+      prevState : Int;                                  // 上一个状态，PackML 编号
+      transitionCount : DInt;                           // 状态切换累计次数
       hostStart : Bool;                                 // 上位机启动任务的上升沿
       hostCancel : Bool;                                // 上位机取消任务的上升沿
       hostReset : Bool;                                 // 上位机故障复位的上升沿
@@ -13,12 +15,14 @@ END_TYPE
 TYPE "AF_typeUnitCommands"
 VERSION : 0.1
    STRUCT
-      modeRequest : Int;                                // 请求的模式：1 生产，3 手动，0 不切换
+      modeRequest : Int;                                // 请求的模式：1 生产，2 维护，3 手动，0 不切换
       cmdReset : Bool;                                  // 复位
       cmdStart : Bool;                                  // 启动
       cmdStop : Bool;                                   // 停止
       cmdHold : Bool;                                   // 保持
       cmdUnhold : Bool;                                 // 解除保持
+      cmdSuspend : Bool;                                // 挂起
+      cmdUnsuspend : Bool;                              // 解除挂起
       cmdAbort : Bool;                                  // 中止
       cmdClear : Bool;                                  // 清除
    END_STRUCT;
@@ -28,9 +32,11 @@ END_TYPE
 TYPE "AF_typeEmInterface"
 VERSION : 0.1
    STRUCT
+      isLinked : Bool;                                  // EM 当前已接入 Unit 协同
       cmdAbort : Bool;                                  // EM 要求 Unit 中止
       cmdStop : Bool;                                   // EM 要求 Unit 停止
       cmdHold : Bool;                                   // EM 要求 Unit 保持
+      cmdSuspend : Bool;                                // EM 要求 Unit 挂起
       cmdClear : Bool;                                  // EM 已经离开故障步骤，要求 Unit 清除
       atInitial : Bool;                                 // 步序在初始步骤
       atAbortStep : Bool;                               // 步序在中止的落点
@@ -38,6 +44,7 @@ VERSION : 0.1
       stepNo : Int;                                     // 当前步骤
       stepState : Int;                                  // 0 空闲，1 运行，2 故障
       jobNo : Int;                                      // 当前 Job
+      activeJobNo : Int;                                // 当前激活的 Job 编号
       blockCode : Word;                                 // 首出故障的编码
    END_STRUCT;
 

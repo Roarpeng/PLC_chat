@@ -1,0 +1,468 @@
+# 驱动注册表。每个驱动对应驱动库里一个只读的块，编译器只实例化调用，从不修改块本身。
+# 引脚种类：cmd 由步骤动作驱动，io 绑定到信号，param 取设备的 params 或这里的 init，status 只读。
+version: 1
+archetypes: [discrete, motion_job, process_handshake, continuous, framework]
+
+drivers:
+  actuator_2pos:
+    archetype: discrete
+    block: FB_AF_Actuator2Pos
+    source: FB_AF_Actuator2Pos.scl
+    home_action: B
+    pins_in:
+      i_bCmdA: { type: Bool, kind: cmd }
+      i_bCmdB: { type: Bool, kind: cmd }
+      i_bAtA: { type: Bool, kind: io }
+      i_bAtB: { type: Bool, kind: io, optional: true, init: "FALSE" }
+      i_bSingleFeedback: { type: Bool, kind: param, init: "FALSE" }
+      i_tTimeout: { type: Time, kind: param, init: "T#5s" }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_qA: { type: Bool, kind: io, optional: true }
+      o_qB: { type: Bool, kind: io, optional: true }
+      o_bAtA: { type: Bool, kind: status }
+      o_bAtB: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bDone: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+      o_bImpossible: { type: Bool, kind: status }
+    actions:
+      A: { cmd: { i_bCmdA: true, i_bCmdB: false } }
+      B: { cmd: { i_bCmdA: false, i_bCmdB: true } }
+      # 不叫 Off：YAML 会把裸写的 Off 当成布尔值
+      Idle: { cmd: { i_bCmdA: false, i_bCmdB: false } }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      AtA: o_bAtA
+      AtB: o_bAtB
+      Busy: o_bBusy
+      Done: o_bDone
+      Error: o_bError
+      Timeout: o_bTimeout
+      Impossible: o_bImpossible
+
+  dock:
+    archetype: discrete
+    block: FB_AF_Dock
+    source: FB_AF_Dock.scl
+    home_action: Close
+    pins_in:
+      i_bOpen: { type: Bool, kind: cmd }
+      i_bClose: { type: Bool, kind: cmd }
+      i_bProtExtPos: { type: Bool, kind: io, optional: true, init: "FALSE" }
+      i_bProtHasFeedback: { type: Bool, kind: param, init: "FALSE" }
+      i_tProtTravelTime: { type: Time, kind: param, init: "T#1500ms" }
+      i_bToolPosA: { type: Bool, kind: io }
+      i_bToolPosB: { type: Bool, kind: io }
+      i_tMismatchTime: { type: Time, kind: param, init: "T#2s" }
+      i_tTimeout: { type: Time, kind: param, init: "T#5s" }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_qProtExt: { type: Bool, kind: io, optional: true }
+      o_qProtRet: { type: Bool, kind: io, optional: true }
+      o_bToolPresent: { type: Bool, kind: status }
+      o_bOpened: { type: Bool, kind: status }
+      o_bClosed: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bMismatch: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+    actions:
+      Open: { cmd: { i_bOpen: true, i_bClose: false } }
+      Close: { cmd: { i_bOpen: false, i_bClose: true } }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      ToolPresent: o_bToolPresent
+      Opened: o_bOpened
+      Closed: o_bClosed
+      Busy: o_bBusy
+      Mismatch: o_bMismatch
+      Error: o_bError
+      Timeout: o_bTimeout
+
+  robot_job:
+    archetype: motion_job
+    block: FB_AF_RobotJob
+    source: FB_AF_RobotJob.scl
+    pins_in:
+      i_Sts: { type: UDT_RobotSts, kind: io }
+      i_bEnable: { type: Bool, kind: param, init: "TRUE" }
+      i_iProgNo: { type: Int, kind: cmd }
+      i_iParam1: { type: Int, kind: cmd }
+      i_iParam2: { type: Int, kind: cmd }
+      i_bStart: { type: Bool, kind: cmd }
+      i_bHold: { type: Bool, kind: cmd }
+      i_bCancel: { type: Bool, kind: cmd }
+      i_bAckErr: { type: Bool, kind: cmd }
+      i_bToolClamped: { type: Bool, kind: cmd }
+      i_bToolReleased: { type: Bool, kind: cmd }
+      i_tAcceptTimeout: { type: Time, kind: param, init: "T#2s" }
+      i_tMaxMoveTime: { type: Time, kind: param, init: "T#60s" }
+      i_tMaxJobTime: { type: Time, kind: param, init: "T#8h" }
+      i_tHeartbeatTimeout: { type: Time, kind: param, init: "T#3s" }
+    pins_out:
+      o_Cmd: { type: UDT_RobotCmd, kind: io }
+      o_bReady: { type: Bool, kind: status }
+      o_bCanAccept: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bWaitClamp: { type: Bool, kind: status }
+      o_bWaitRelease: { type: Bool, kind: status }
+      o_bInPos: { type: Bool, kind: status }
+      o_bRunning: { type: Bool, kind: status }
+      o_bSuspended: { type: Bool, kind: status }
+      o_bDone: { type: Bool, kind: status }
+      o_bFault: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+      o_bHeartbeatLost: { type: Bool, kind: status }
+      o_bToolRun: { type: Bool, kind: status }
+      o_iSegment: { type: Int, kind: status }
+      o_iErrorCode: { type: Int, kind: status }
+      o_iState: { type: Int, kind: status }
+    actions:
+      # 程序号见接口文档 5.4 节
+      Pick: { params: [dock], cmd: { i_iProgNo: 10, i_iParam1: "{dock}", i_iParam2: 0, i_bStart: true }, oneshot: [i_bStart] }
+      Place: { params: [dock], cmd: { i_iProgNo: 20, i_iParam1: "{dock}", i_iParam2: 0, i_bStart: true }, oneshot: [i_bStart] }
+      RunJob: { params: [job, seg], cmd: { i_iProgNo: 31, i_iParam1: "{job}", i_iParam2: "{seg}", i_bStart: true }, oneshot: [i_bStart] }
+      ToBattery: { cmd: { i_iProgNo: 40, i_iParam1: 0, i_iParam2: 0, i_bStart: true }, oneshot: [i_bStart] }
+      ToAttachment: { cmd: { i_iProgNo: 50, i_iParam1: 0, i_iParam2: 0, i_bStart: true }, oneshot: [i_bStart] }
+      ToWait: { cmd: { i_iProgNo: 60, i_iParam1: 0, i_iParam2: 0, i_bStart: true }, oneshot: [i_bStart] }
+      Hold: { cmd: { i_bHold: true }, oneshot: [i_bHold] }
+      Cancel: { cmd: { i_bCancel: true }, oneshot: [i_bCancel] }
+      Ack: { cmd: { i_bAckErr: true }, oneshot: [i_bAckErr] }
+      Clamped: { cmd: { i_bToolClamped: true }, oneshot: [i_bToolClamped] }
+      Released: { cmd: { i_bToolReleased: true }, oneshot: [i_bToolReleased] }
+    status:
+      Ready: o_bReady
+      CanAccept: o_bCanAccept
+      Busy: o_bBusy
+      WaitClamp: o_bWaitClamp
+      WaitRelease: o_bWaitRelease
+      InPos: o_bInPos
+      Running: o_bRunning
+      Suspended: o_bSuspended
+      Done: o_bDone
+      Fault: o_bFault
+      Timeout: o_bTimeout
+      HeartbeatLost: o_bHeartbeatLost
+      ToolRun: o_bToolRun
+      Segment: o_iSegment
+      ErrorCode: o_iErrorCode
+      State: o_iState
+
+  tool_id_pins:
+    archetype: discrete
+    block: FB_AF_ToolId
+    source: FB_AF_ToolId.scl
+    pins_in:
+      i_bPin1: { type: Bool, kind: io }
+      i_bPin2: { type: Bool, kind: io }
+      i_bClamped: { type: Bool, kind: io }
+      i_tSettle: { type: Time, kind: param, init: "T#100ms" }
+    pins_out:
+      o_iToolNo: { type: Int, kind: status }
+      o_bValid: { type: Bool, kind: status }
+    status:
+      ToolNo: o_iToolNo
+      Valid: o_bValid
+
+  battery_mon:
+    archetype: continuous
+    block: FB_AF_BatteryMon
+    source: FB_AF_BatteryMon.scl
+    pins_in:
+      i_rVoltage: { type: Real, kind: io }
+      i_rCurrent: { type: Real, kind: io }
+      i_bToolRunning: { type: Bool, kind: param }
+      i_rJobVmin: { type: Real, kind: param }
+      i_rJobImin: { type: Real, kind: param }
+      i_rLowCurrent: { type: Real, kind: param }
+      i_tLowDelay: { type: Time, kind: param }
+      i_tPlanJobTime: { type: Time, kind: param }
+      i_bJobStart: { type: Bool, kind: cmd }
+      i_bSwapDone: { type: Bool, kind: cmd }
+      i_bResetLow: { type: Bool, kind: cmd }
+    pins_out:
+      o_bCounting: { type: Bool, kind: status }
+      o_tEffJobTime: { type: Time, kind: status }
+      o_tRemaining: { type: Time, kind: status }
+      o_bLowBattery: { type: Bool, kind: status }
+      o_bLowPulse: { type: Bool, kind: status }
+      o_tSinceSwap: { type: Time, kind: status }
+      o_diSwapCount: { type: DInt, kind: status }
+      o_bParamError: { type: Bool, kind: status }
+    actions:
+      JobStart: { cmd: { i_bJobStart: true }, oneshot: [i_bJobStart] }
+      SwapDone: { cmd: { i_bSwapDone: true }, oneshot: [i_bSwapDone] }
+      ResetLow: { cmd: { i_bResetLow: true }, oneshot: [i_bResetLow] }
+    status:
+      Counting: o_bCounting
+      EffJobTime: o_tEffJobTime
+      Remaining: o_tRemaining
+      LowBattery: o_bLowBattery
+      LowPulse: o_bLowPulse
+      SinceLastSwap: o_tSinceSwap
+      SwapCount: o_diSwapCount
+      ParamError: o_bParamError
+
+  # 以下两个是框架自带的，每个工站自动带一份实例
+  req_id:
+    archetype: framework
+    block: FB_AF_ReqId
+    source: FB_AF_ReqId.scl
+    pins_in:
+      i_bNew: { type: Bool, kind: cmd }
+      i_iType: { type: Int, kind: cmd }
+      i_iTool: { type: Int, kind: cmd }
+    pins_out:
+      o_diReqId: { type: DInt, kind: status }
+      o_bValid: { type: Bool, kind: status }
+    actions:
+      New: { params: [type, tool], cmd: { i_iType: "{type}", i_iTool: "{tool}", i_bNew: true }, oneshot: [i_bNew] }
+    status:
+      Id: o_diReqId
+      Valid: o_bValid
+
+  alarm_manager:
+    archetype: framework
+    block: FB_AF_Alarm
+    source: FB_AF_Alarm.scl
+    pins_in:
+      i_bRaise: { type: Bool, kind: cmd }
+      i_iStation: { type: Int, kind: cmd }
+      i_iComponent: { type: Int, kind: cmd }
+      i_iProblem: { type: Int, kind: cmd }
+      i_iExtra: { type: Int, kind: cmd }
+      i_diTaskNo: { type: DInt, kind: cmd }
+      i_diReqId: { type: DInt, kind: cmd }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_bActive: { type: Bool, kind: status }
+      o_First: { type: UDT_AF_Alarm, kind: status }
+      o_diCount: { type: DInt, kind: status }
+    status:
+      Active: o_bActive
+      Station: o_First.Station
+      Component: o_First.Component
+      Problem: o_First.Problem
+      Extra: o_First.Extra
+      Count: o_diCount
+
+  # 通用工业标准 CM 驱动（AF V3.0 扩展）
+  valve_1sol:
+    archetype: discrete
+    block: FB_AF_Valve1Sol
+    source: FB_AF_Valve1Sol.scl
+    home_action: Home
+    pins_in:
+      i_bCmdWork: { type: Bool, kind: cmd }
+      i_bCmdHome: { type: Bool, kind: cmd }
+      i_bAtWork: { type: Bool, kind: io }
+      i_bAtHome: { type: Bool, kind: io }
+      i_tTimeout: { type: Time, kind: param, init: "T#5s" }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_qWork: { type: Bool, kind: io, optional: true }
+      o_bAtWork: { type: Bool, kind: status }
+      o_bAtHome: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bDone: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+      o_bImpossible: { type: Bool, kind: status }
+    actions:
+      Work: { cmd: { i_bCmdWork: true, i_bCmdHome: false } }
+      Home: { cmd: { i_bCmdWork: false, i_bCmdHome: true } }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      AtWork: o_bAtWork
+      AtHome: o_bAtHome
+      Busy: o_bBusy
+      Done: o_bDone
+      Error: o_bError
+      Timeout: o_bTimeout
+      Impossible: o_bImpossible
+
+  motor_dol:
+    archetype: discrete
+    block: FB_AF_Motor
+    source: FB_AF_Motor.scl
+    home_action: Stop
+    pins_in:
+      i_bCmdFwd: { type: Bool, kind: cmd }
+      i_bCmdRev: { type: Bool, kind: cmd }
+      i_bCmdStop: { type: Bool, kind: cmd }
+      i_bRunning: { type: Bool, kind: io }
+      i_bOverload: { type: Bool, kind: io, optional: true, init: "FALSE" }
+      i_bInterlockOk: { type: Bool, kind: param, init: "TRUE" }
+      i_tStartTimeout: { type: Time, kind: param, init: "T#3s" }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_qFwd: { type: Bool, kind: io, optional: true }
+      o_qRev: { type: Bool, kind: io, optional: true }
+      o_bRunning: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_bOverload: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+    actions:
+      Fwd: { cmd: { i_bCmdFwd: true, i_bCmdRev: false, i_bCmdStop: false } }
+      Rev: { cmd: { i_bCmdFwd: false, i_bCmdRev: true, i_bCmdStop: false } }
+      Stop: { cmd: { i_bCmdFwd: false, i_bCmdRev: false, i_bCmdStop: true } }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      Running: o_bRunning
+      Busy: o_bBusy
+      Error: o_bError
+      Overload: o_bOverload
+      Timeout: o_bTimeout
+
+  digital_sensor:
+    archetype: discrete
+    block: FB_AF_DigitalSensor
+    source: FB_AF_DigitalSensor.scl
+    pins_in:
+      i_bRaw: { type: Bool, kind: io }
+      i_bInvert: { type: Bool, kind: param, init: "FALSE" }
+      i_tOnDelay: { type: Time, kind: param, init: "T#20ms" }
+      i_tOffDelay: { type: Time, kind: param, init: "T#20ms" }
+    pins_out:
+      o_bActive: { type: Bool, kind: status }
+      o_bRising: { type: Bool, kind: status }
+      o_bFalling: { type: Bool, kind: status }
+    status:
+      Active: o_bActive
+      Rising: o_bRising
+      Falling: o_bFalling
+
+  analog_in:
+    archetype: continuous
+    block: FB_AF_AnalogIn
+    source: FB_AF_AnalogIn.scl
+    pins_in:
+      i_rRaw: { type: Real, kind: io }
+      i_rScaleMin: { type: Real, kind: param, init: "0.0" }
+      i_rScaleMax: { type: Real, kind: param, init: "100.0" }
+      i_rRawMin: { type: Real, kind: param, init: "0.0" }
+      i_rRawMax: { type: Real, kind: param, init: "27648.0" }
+      i_rHiHi: { type: Real, kind: param, init: "95.0" }
+      i_rHi: { type: Real, kind: param, init: "85.0" }
+      i_rLo: { type: Real, kind: param, init: "15.0" }
+      i_rLoLo: { type: Real, kind: param, init: "5.0" }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_rValue: { type: Real, kind: status }
+      o_bHiHi: { type: Bool, kind: status }
+      o_bHi: { type: Bool, kind: status }
+      o_bLo: { type: Bool, kind: status }
+      o_bLoLo: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+    actions:
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      Value: o_rValue
+      HiHi: o_bHiHi
+      Hi: o_bHi
+      Lo: o_bLo
+      LoLo: o_bLoLo
+      Error: o_bError
+
+  servo_axis:
+    archetype: motion_job
+    block: FB_AF_ServoAxis
+    source: FB_AF_ServoAxis.scl
+    home_action: Stop
+    pins_in:
+      i_bEnable: { type: Bool, kind: cmd }
+      i_bHome: { type: Bool, kind: cmd }
+      i_bMoveAbs: { type: Bool, kind: cmd }
+      i_bMoveRel: { type: Bool, kind: cmd }
+      i_bJogPos: { type: Bool, kind: cmd }
+      i_bJogNeg: { type: Bool, kind: cmd }
+      i_bStop: { type: Bool, kind: cmd }
+      i_rTargetPos: { type: Real, kind: cmd }
+      i_rVelocity: { type: Real, kind: cmd }
+      i_bHwReady: { type: Bool, kind: io }
+      i_bHwHomed: { type: Bool, kind: io }
+      i_bHwInPos: { type: Bool, kind: io }
+      i_bHwFault: { type: Bool, kind: io, optional: true, init: "FALSE" }
+      i_rHwActPos: { type: Real, kind: io, optional: true, init: "0.0" }
+      i_tTimeout: { type: Time, kind: param, init: "T#15s" }
+      i_bReset: { type: Bool, kind: cmd }
+    pins_out:
+      o_qEnable: { type: Bool, kind: io, optional: true }
+      o_qHome: { type: Bool, kind: io, optional: true }
+      o_qMoveAbs: { type: Bool, kind: io, optional: true }
+      o_qMoveRel: { type: Bool, kind: io, optional: true }
+      o_qJogPos: { type: Bool, kind: io, optional: true }
+      o_qJogNeg: { type: Bool, kind: io, optional: true }
+      o_qStop: { type: Bool, kind: io, optional: true }
+      o_rCmdPos: { type: Real, kind: io, optional: true }
+      o_rCmdVel: { type: Real, kind: io, optional: true }
+      o_bReady: { type: Bool, kind: status }
+      o_bHomed: { type: Bool, kind: status }
+      o_bInPos: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+      o_rActPos: { type: Real, kind: status }
+    actions:
+      Enable: { cmd: { i_bEnable: true, i_bStop: false } }
+      Disable: { cmd: { i_bEnable: false, i_bStop: true } }
+      Home: { cmd: { i_bEnable: true, i_bHome: true, i_bStop: false }, oneshot: [i_bHome] }
+      MoveAbs: { params: [pos, vel], cmd: { i_bEnable: true, i_rTargetPos: "{pos}", i_rVelocity: "{vel}", i_bMoveAbs: true, i_bStop: false }, oneshot: [i_bMoveAbs] }
+      MoveRel: { params: [pos, vel], cmd: { i_bEnable: true, i_rTargetPos: "{pos}", i_rVelocity: "{vel}", i_bMoveRel: true, i_bStop: false }, oneshot: [i_bMoveRel] }
+      JogPos: { cmd: { i_bEnable: true, i_bJogPos: true, i_bJogNeg: false, i_bStop: false } }
+      JogNeg: { cmd: { i_bEnable: true, i_bJogPos: false, i_bJogNeg: true, i_bStop: false } }
+      Stop: { cmd: { i_bStop: true, i_bJogPos: false, i_bJogNeg: false }, oneshot: [i_bStop] }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      Ready: o_bReady
+      Homed: o_bHomed
+      InPos: o_bInPos
+      Busy: o_bBusy
+      Error: o_bError
+      Timeout: o_bTimeout
+      ActPos: o_rActPos
+
+  process_device:
+    archetype: process_handshake
+    block: FB_AF_ProcessDevice
+    source: FB_AF_ProcessDevice.scl
+    pins_in:
+      i_bStart: { type: Bool, kind: cmd }
+      i_iJobNo: { type: Int, kind: cmd }
+      i_bAbort: { type: Bool, kind: cmd }
+      i_bReset: { type: Bool, kind: cmd }
+      i_bDevReady: { type: Bool, kind: io }
+      i_bDevBusy: { type: Bool, kind: io, optional: true, init: "FALSE" }
+      i_bDevDone: { type: Bool, kind: io }
+      i_bDevOk: { type: Bool, kind: io }
+      i_bDevNg: { type: Bool, kind: io, optional: true, init: "FALSE" }
+      i_iDevErrCode: { type: Int, kind: io, optional: true, init: "0" }
+      i_tTimeout: { type: Time, kind: param, init: "T#10s" }
+    pins_out:
+      o_qStart: { type: Bool, kind: io, optional: true }
+      o_iCmdJobNo: { type: Int, kind: io, optional: true }
+      o_qAbort: { type: Bool, kind: io, optional: true }
+      o_bReady: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bDone: { type: Bool, kind: status }
+      o_bOk: { type: Bool, kind: status }
+      o_bNg: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_bTimeout: { type: Bool, kind: status }
+      o_iErrorCode: { type: Int, kind: status }
+    actions:
+      Start: { params: [job], cmd: { i_iJobNo: "{job}", i_bStart: true }, oneshot: [i_bStart] }
+      Abort: { cmd: { i_bAbort: true }, oneshot: [i_bAbort] }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      Ready: o_bReady
+      Busy: o_bBusy
+      Done: o_bDone
+      Ok: o_bOk
+      Ng: o_bNg
+      Error: o_bError
+      Timeout: o_bTimeout
+      ErrorCode: o_iErrorCode

@@ -13,11 +13,15 @@ VERSION : 1.0
       tmp_bHostCancel : Bool;                           // 上位机：取消任务，上升沿
       tmp_bHostReset : Bool;                            // 上位机：故障复位，上升沿
       tmp_bAuto : Bool;                                 // 自动运行
+      tmp_bAllAtInitial : Bool;                         // 全部已接入 EM 位于初始步
+      tmp_bAllAtAbort : Bool;                           // 全部已接入 EM 位于中止落点
       tmp_bReset : Bool;                                // 复位
       tmp_bStart : Bool;                                // 启动
       tmp_bStop : Bool;                                 // 停止
       tmp_bHold : Bool;                                 // 保持
       tmp_bUnhold : Bool;                               // 解除保持
+      tmp_bSuspend : Bool;                              // 挂起
+      tmp_bUnsuspend : Bool;                            // 解除挂起
       tmp_bAbort : Bool;                                // 中止
       tmp_bClear : Bool;                                // 清除
    END_VAR
@@ -35,15 +39,20 @@ VERSION : 1.0
       "U1_ST60_Alarms".abortRequest := "Unit1Ems".Em1.cmdAbort;
       "U1_ST60_Alarms".stopRequest := "Unit1Ems".Em1.cmdStop;
       "U1_ST60_Alarms".holdRequest := "Unit1Ems".Em1.cmdHold;
+      "U1_ST60_Alarms".suspendRequest := "Unit1Ems".Em1.cmdSuspend;
       "U1_ST60_Alarms".blockCode := "Unit1Ems".Em1.blockCode;
 
       // ===== 3. 合并 HMI、上位机和 EM 的命令 =====
+      #tmp_bAllAtInitial := (NOT "Unit1Ems".Em1.isLinked) OR "Unit1Ems".Em1.atInitial;
+      #tmp_bAllAtAbort := (NOT "Unit1Ems".Em1.isLinked) OR "Unit1Ems".Em1.atAbortStep;
       #tmp_bAbort := "HmiControlInterface".U1_ST60.cmdAbort OR "U1_ST60_Alarms".abortRequest;
       // 步序没有停止路径时，HMI 的停止只在初始步骤接受
-      #tmp_bStop := ("HmiControlInterface".U1_ST60.cmdStop AND ("U1_ST60_Config".stopEnabled OR "Unit1Ems".Em1.atInitial)) OR "U1_ST60_Alarms".stopRequest;
+      #tmp_bStop := ("HmiControlInterface".U1_ST60.cmdStop AND ("U1_ST60_Config".stopEnabled OR #tmp_bAllAtInitial)) OR "U1_ST60_Alarms".stopRequest;
       #tmp_bHold := ("HmiControlInterface".U1_ST60.cmdHold AND "U1_ST60_Config".holdEnabled) OR "U1_ST60_Alarms".holdRequest;
       #tmp_bUnhold := "HmiControlInterface".U1_ST60.cmdUnhold OR #tmp_bHostReset;
-      #tmp_bClear := "HmiControlInterface".U1_ST60.cmdClear OR "Unit1Ems".Em1.cmdClear OR (#tmp_bHostReset AND "U1_ST60_Config".clearOnHostReset);
+      #tmp_bSuspend := "HmiControlInterface".U1_ST60.cmdSuspend OR "U1_ST60_Alarms".suspendRequest;
+      #tmp_bUnsuspend := "HmiControlInterface".U1_ST60.cmdUnsuspend;
+      #tmp_bClear := "HmiControlInterface".U1_ST60.cmdClear OR ("Unit1Ems".Em1.isLinked AND "Unit1Ems".Em1.cmdClear) OR (#tmp_bHostReset AND "U1_ST60_Config".clearOnHostReset);
       // 停止之后不再自动运行，停稳以后由上位机复位、HMI 复位或 HMI 启动放行
       IF #tmp_bStop THEN
           #stat_bRunInhibit := TRUE;
@@ -51,25 +60,26 @@ VERSION : 1.0
       IF (#instManager.o_iState = 2) AND (#tmp_bHostReset OR "HmiControlInterface".U1_ST60.cmdReset OR "HmiControlInterface".U1_ST60.cmdStart) THEN
           #stat_bRunInhibit := FALSE;
       END_IF;
-      #tmp_bAuto := "U1_ST60_Config".autoRun AND (NOT #stat_bRunInhibit) AND (#instManager.o_iMode = 1);
+      #tmp_bAuto := "U1_ST60_Config".autoRun AND (NOT #stat_bRunInhibit) AND ((#instManager.o_iMode = 1) OR (#instManager.o_iMode = 2));
       #tmp_bReset := "HmiControlInterface".U1_ST60.cmdReset OR #tmp_bAuto;
       #tmp_bStart := "HmiControlInterface".U1_ST60.cmdStart OR #tmp_bAuto;
 
       // ===== 4. 模式与状态管理 =====
       #instManager(
           i_iModeRequest := "HmiControlInterface".U1_ST60.modeRequest,
+          i_wEnabledModes := "U1_ST60_Config".enabledModes,
           i_bCmdReset := #tmp_bReset,
           i_bCmdStart := #tmp_bStart,
           i_bCmdStop := #tmp_bStop,
           i_bCmdHold := #tmp_bHold,
           i_bCmdUnhold := #tmp_bUnhold,
-          i_bCmdSuspend := FALSE,
-          i_bCmdUnsuspend := FALSE,
+          i_bCmdSuspend := #tmp_bSuspend,
+          i_bCmdUnsuspend := #tmp_bUnsuspend,
           i_bCmdAbort := #tmp_bAbort,
           i_bCmdClear := #tmp_bClear,
-          i_bScClearing := "Unit1Ems".Em1.atInitial,
-          i_bScStopping := "Unit1Ems".Em1.atInitial,
-          i_bScAborting := "Unit1Ems".Em1.atAbortStep,
+          i_bScClearing := #tmp_bAllAtInitial,
+          i_bScStopping := #tmp_bAllAtInitial,
+          i_bScAborting := #tmp_bAllAtAbort,
           i_bScResetting := TRUE,
           i_bScStarting := TRUE,
           i_bScHolding := TRUE,
@@ -82,6 +92,8 @@ VERSION : 1.0
       // ===== 5. 写回 Units，清掉用过的 HMI 命令 =====
       "Units".U1_ST60.unitMode := #instManager.o_iMode;
       "Units".U1_ST60.unitState := #instManager.o_iState;
+      "Units".U1_ST60.prevState := #instManager.o_iPrevState;
+      "Units".U1_ST60.transitionCount := #instManager.o_diTransitionCount;
       "Units".U1_ST60.hostStart := #tmp_bHostStart;
       "Units".U1_ST60.hostCancel := #tmp_bHostCancel;
       "Units".U1_ST60.hostReset := #tmp_bHostReset;
@@ -91,6 +103,8 @@ VERSION : 1.0
       "HmiControlInterface".U1_ST60.cmdStop := FALSE;
       "HmiControlInterface".U1_ST60.cmdHold := FALSE;
       "HmiControlInterface".U1_ST60.cmdUnhold := FALSE;
+      "HmiControlInterface".U1_ST60.cmdSuspend := FALSE;
+      "HmiControlInterface".U1_ST60.cmdUnsuspend := FALSE;
       "HmiControlInterface".U1_ST60.cmdAbort := FALSE;
       "HmiControlInterface".U1_ST60.cmdClear := FALSE;
    END_FUNCTION_BLOCK

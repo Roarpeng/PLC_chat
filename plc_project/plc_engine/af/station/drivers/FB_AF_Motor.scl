@@ -1,0 +1,59 @@
+FUNCTION_BLOCK "FB_AF_Motor"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_bCmdFwd : Bool;                      // 正转命令
+      i_bCmdRev : Bool;                      // 反转命令
+      i_bCmdStop : Bool;                     // 停止命令
+      i_bRunning : Bool;                     // 运行反馈
+      i_bOverload : Bool;                    // 热继电器/变频故障（TRUE=故障）
+      i_bInterlockOk : Bool := TRUE;         // 运行许可互锁
+      i_tStartTimeout : Time := T#3s;        // 启动反馈超时
+      i_bReset : Bool;                       // 故障复位
+   END_VAR
+   VAR_OUTPUT
+      o_qFwd : Bool;                         // 正转输出
+      o_qRev : Bool;                         // 反转输出
+      o_bRunning : Bool;                     // 正在运行
+      o_bBusy : Bool;                        // 启动中
+      o_bError : Bool;                       // 故障锁存
+      o_bOverload : Bool;                    // 过载故障
+      o_bTimeout : Bool;                     // 启动超时
+   END_VAR
+   VAR
+      stat_tonStart : TON_TIME;
+   END_VAR
+   VAR_TEMP
+      tmp_bWantRun : Bool;
+   END_VAR
+   BEGIN
+      #o_bRunning := #i_bRunning;
+      IF #i_bReset THEN
+         #o_bError := FALSE;
+         #o_bOverload := FALSE;
+         #o_bTimeout := FALSE;
+      END_IF;
+      IF #i_bOverload THEN
+         #o_bError := TRUE;
+         #o_bOverload := TRUE;
+      END_IF;
+      IF #i_bCmdStop OR #o_bError OR NOT #i_bInterlockOk OR (#i_bCmdFwd AND #i_bCmdRev) THEN
+         #o_qFwd := FALSE;
+         #o_qRev := FALSE;
+      ELSIF #i_bCmdFwd THEN
+         #o_qFwd := TRUE;
+         #o_qRev := FALSE;
+      ELSIF #i_bCmdRev THEN
+         #o_qFwd := FALSE;
+         #o_qRev := TRUE;
+      END_IF;
+      #tmp_bWantRun := #o_qFwd OR #o_qRev;
+      #stat_tonStart(IN := #tmp_bWantRun AND NOT #i_bRunning, PT := #i_tStartTimeout);
+      IF #stat_tonStart.Q THEN
+         #o_bError := TRUE;
+         #o_bTimeout := TRUE;
+         #o_qFwd := FALSE;
+         #o_qRev := FALSE;
+      END_IF;
+      #o_bBusy := #tmp_bWantRun AND NOT #i_bRunning AND NOT #o_bError;
+   END_FUNCTION_BLOCK

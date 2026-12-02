@@ -13,8 +13,10 @@ from . import frame
 from .scope import (
     ALARM_BLOCK,
     ALARM_DRIVER,
+    ALLOCATION_DB,
     CENTRAL_DB,
     CENTRAL_FB,
+    CENTRAL_INIT_FC,
     DATA_DB,
     DIAG_DB,
     HMI_DB,
@@ -40,6 +42,7 @@ __all__ = ["UDT_BLOCKS", "CompileResult", "compile_workspace"]
 
 SCL_DIR = "generated/scl"
 OB_DIR = "generated/ob"
+TAGS_DIR = "generated/tags"
 
 
 @dataclass
@@ -51,6 +54,8 @@ class CompileResult:
     obs: list[dict[str, Any]] = field(default_factory=list)
     units: list[dict[str, Any]] = field(default_factory=list)
     drivers: list[str] = field(default_factory=list)
+    block_groups: dict[str, str] = field(default_factory=dict)
+    tag_table_file: str | None = None
 
 
 def _library_order(sources: dict[str, str]) -> list[str]:
@@ -139,49 +144,66 @@ def compile_workspace(ws: Workspace) -> CompileResult:
         # 文件名带依赖序号，顺序不依赖字母序
         put(f"02_lib_{number:02d}_{block}", sources[block], block)
 
-    put(f"10_Global_{DATA_DB}", frame.data_db(ems), DATA_DB)
-    put(f"10_Global_{UNITS_DB}", frame.units_db(ems), UNITS_DB)
-    put(f"10_Global_{HMI_DB}", frame.hmi_control_db(ems), HMI_DB)
+    unit_groups = frame.group_units(ems)
+    put(f"10_Global_{DATA_DB}", frame.data_db(unit_groups), DATA_DB)
+    put(f"10_Global_{UNITS_DB}", frame.units_db(unit_groups), UNITS_DB)
+    put(f"10_Global_{HMI_DB}", frame.hmi_control_db(unit_groups), HMI_DB)
     put(f"10_Global_{HOST_DB}", frame.host_db(ws), HOST_DB)
     relations = frame.relations_db(ws)
     if relations is not None:
         put(f"10_Global_{RELATIONS_DB}", relations, RELATIONS_DB)
+    allocation = frame.allocation_db(ws, ems)
+    if allocation is not None:
+        put(f"10_Global_{ALLOCATION_DB}", allocation, ALLOCATION_DB)
+    for s_name, s_text in sorted(frame.safety_dbs(ws).items()):
+        put(f"10_Global_{s_name}", s_text, s_name)
     put(f"10_Global_{IO_DB}", frame.io_image_db(ws), IO_DB)
-    put(f"10_Global_{IO_FC}", frame.io_mapping_fc(), IO_FC)
+    put(f"10_Global_{IO_FC}", frame.io_mapping_fc(ws), IO_FC)
     for root, members in sorted(frame.telegram_dbs(ems).items()):
         put(f"10_Global_{root}", global_db(root, members), root)
     put(f"10_Global_{DIAG_DB}", frame.diag_db(ems), DIAG_DB)
 
     alarms: list[dict[str, Any]] = []
     units: list[dict[str, Any]] = []
-    for em in ems:
-        n, sid = em.names, em.st.station
-        put(f"20_{n.unit}_Config", frame.unit_config_db(em), n.unit_config)
-        put(f"20_{n.unit}_Alarms", frame.unit_alarms_db(em), n.unit_alarms)
-        put(f"20_{n.unit}_Ems", frame.ems_db(em), n.ems_db)
-        put(f"21_{n.unit}_CallUnit", frame.call_unit_fb(em) + instance_db(n.call_unit_db, n.call_unit), n.call_unit, n.call_unit_db)
-        put(f"30_{n.em}_ControlNodes", frame.control_nodes_db(em), n.control_nodes)
-        put(f"30_{n.em}_Config", frame.em_config_db(em), n.em_config)
-        put(f"30_{n.em}_HmiInterface", frame.hmi_interface_db(em), n.hmi)
-        if em.has_alarm:
-            put(f"31_{n.em}_Alarms", instance_db(n.em_alarms, ALARM_BLOCK), n.em_alarms)
-        put(f"32_{n.em}_CollectAlarms", frame.collect_alarms_fc(em), n.collect_alarms)
-        put(f"32_{n.em}_StepToString", frame.step_to_string_fc(em), n.step_to_string)
-        put(f"33_{n.em}_Sequence", sequences[sid] + instance_db(n.sequence_db, n.sequence), n.sequence, n.sequence_db)
-        put(f"34_{n.em}_CallEquipment", equipment[sid] + instance_db(n.call_equipment_db, n.call_equipment),
-            n.call_equipment, n.call_equipment_db)
-        alarms += [dict(item, station_id=sid) for item in em.sc.alarms]
-        units.append({
-            "station": sid, "index": n.index, "unit": n.unit, "em": n.em,
-            "sequence": n.sequence, "sequence_file": f"{SCL_DIR}/33_{n.em}_Sequence.scl",
-            "call_equipment": n.call_equipment, "call_equipment_file": f"{SCL_DIR}/34_{n.em}_CallEquipment.scl",
-            "call_unit": n.call_unit, "call_unit_file": f"{SCL_DIR}/21_{n.unit}_CallUnit.scl",
-            "control_nodes": n.control_nodes, "has_alarms": em.has_alarm,
-            "jobs": {"Main": 1, **job_numbers(em.st)},
-            "cms": [device.name for device in em.devices.values()]
-                   + [f"{SIGNAL_PREFIX}{name}" for name in (*em.inputs, *em.outputs)],
-        })
+    for ug in unit_groups:
+        un = ug.names
+        unit_init_file = f"{SCL_DIR}/20_{un.unit}_Init.scl"
+        call_unit_file = f"{SCL_DIR}/21_{un.unit}_CallUnit.scl"
+        put(f"20_{un.unit}_Config", frame.unit_config_db(ug), un.unit_config)
+        put(f"20_{un.unit}_Alarms", frame.unit_alarms_db(ug), un.unit_alarms)
+        put(f"20_{un.unit}_Ems", frame.ems_db(ug), un.ems_db)
+        put(f"20_{un.unit}_Init", frame.unit_init_fc(ug), un.unit_init)
+        put(f"21_{un.unit}_CallUnit", frame.call_unit_fb(ug) + instance_db(un.call_unit_db, un.call_unit), un.call_unit, un.call_unit_db)
+        for em in ug.ems:
+            n, sid = em.names, em.st.station
+            put(f"30_{n.em}_ControlNodes", frame.control_nodes_db(em), n.control_nodes)
+            put(f"30_{n.em}_Config", frame.em_config_db(em), n.em_config)
+            put(f"30_{n.em}_HmiInterface", frame.hmi_interface_db(em), n.hmi)
+            if em.has_alarm:
+                put(f"31_{n.em}_Alarms", instance_db(n.em_alarms, ALARM_BLOCK), n.em_alarms)
+            put(f"32_{n.em}_CollectAlarms", frame.collect_alarms_fc(em), n.collect_alarms)
+            put(f"32_{n.em}_StepToString", frame.step_to_string_fc(em), n.step_to_string)
+            put(f"32_{n.em}_Init", frame.em_init_fc(em), n.em_init)
+            put(f"33_{n.em}_Sequence", sequences[sid] + instance_db(n.sequence_db, n.sequence), n.sequence, n.sequence_db)
+            put(f"34_{n.em}_CallEquipment", equipment[sid] + instance_db(n.call_equipment_db, n.call_equipment),
+                n.call_equipment, n.call_equipment_db)
+            alarms += [dict(item, station_id=sid) for item in em.sc.alarms]
+            units.append({
+                "station": sid, "index": n.index, "unit_index": n.index, "unit_id": n.effective_unit_id,
+                "em_index": n.em_index, "em_member": n.em_member, "shared": em.st.shared,
+                "unit": n.unit, "em": n.em,
+                "sequence": n.sequence, "sequence_file": f"{SCL_DIR}/33_{n.em}_Sequence.scl",
+                "call_equipment": n.call_equipment, "call_equipment_file": f"{SCL_DIR}/34_{n.em}_CallEquipment.scl",
+                "call_unit": n.call_unit, "call_unit_file": call_unit_file,
+                "unit_init": n.unit_init, "unit_init_file": unit_init_file,
+                "em_init": n.em_init, "em_init_file": f"{SCL_DIR}/32_{n.em}_Init.scl",
+                "control_nodes": n.control_nodes, "has_alarms": em.has_alarm,
+                "jobs": {"Main": 1, **job_numbers(em.st)},
+                "cms": [device.name for device in em.devices.values()]
+                       + [f"{SIGNAL_PREFIX}{name}" for name in (*em.inputs, *em.outputs)],
+            })
 
+    put(f"89_{CENTRAL_INIT_FC}", frame.central_init_fc(unit_groups), CENTRAL_INIT_FC)
     put("90_CentralFunctions", frame.central_functions_fb(ws, ems) + instance_db(CENTRAL_DB, CENTRAL_FB), CENTRAL_FB, CENTRAL_DB)
 
     files = {name: text for name, (text, _) in contents.items()}
@@ -191,8 +213,14 @@ def compile_workspace(ws: Workspace) -> CompileResult:
         raise SpecError(f"生成的块重名: {duplicated}。请改工站、设备或数据块的名字", code="name_conflict")
 
     tia_version = ws.cell.profile.get("tia_version", "V19")
-    obs = frame.ob_plan(ems)
+    obs = frame.ob_plan(unit_groups)
     for ob in obs:
         ob["file"] = f"{OB_DIR}/{ob['name']}.xml"
         files[ob["file"]] = frame.ob_xml(ob, tia_version)
-    return CompileResult(files, blocks, alarms, [*UDT_BLOCKS, *types], obs, units, sorted(used))
+    tag_xml = frame.tag_table_xml(ws, tia_version)
+    tag_table_file: str | None = None
+    if tag_xml is not None:
+        tag_table_file = f"{TAGS_DIR}/PLC_IO.xml"
+        files[tag_table_file] = tag_xml
+    block_groups = frame.block_group_map(unit_groups, blocks, [*UDT_BLOCKS, *types], obs, sorted(used))
+    return CompileResult(files, blocks, alarms, [*UDT_BLOCKS, *types], obs, units, sorted(used), block_groups, tag_table_file)

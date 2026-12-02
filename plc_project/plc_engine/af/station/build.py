@@ -38,7 +38,15 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         graph.check_graph(station)
     result = emit.compile_workspace(ws)
     files = dict(sorted(result.files.items()))
-    violations = lint.lint(files, result.blocks, result.units, result.obs, result.drivers)
+    files["generated/block-groups.json"] = json.dumps(result.block_groups, ensure_ascii=False, indent=2) + "\n"
+    violations = lint.lint(
+        files,
+        result.blocks,
+        result.units,
+        result.obs,
+        result.drivers,
+        block_groups=result.block_groups,
+    )
     if violations:
         # 走到这里说明发射器自己出了错，不是蓝图的问题。宁可不出产物，也不交付结构不对的工程
         raise SpecError(
@@ -122,8 +130,11 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "types": result.types,
         "obs": result.obs,
         "af": {
-            "structure": "Automation Framework Basic，自举实现，不依赖西门子官方库",
+            "structure": "Automation Framework V3.0 (Unit / EM / CM, [uu][ee][t])，自举实现，不依赖西门子官方库",
+            "ob_rule": "[uu][ee][t]",
             "units": result.units,
+            "block_groups": result.block_groups,
+            "tag_table": result.tag_table_file,
             "rules": lint.RULES,
             "violations": violations,
         },

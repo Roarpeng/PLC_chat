@@ -92,14 +92,21 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
     source.write_bytes(native_source_bytes(compiled["files"]))
     obs = write_obs(compiled, output)
     expected_obs = {ob["name"]: ob["number"] for ob in compiled["manifest"]["obs"]}
+    tag_table_path: Path | None = None
+    tag_rel = compiled["manifest"].get("af", {}).get("tag_table")
+    if tag_rel and tag_rel in compiled["files"]:
+        tag_table_path = output / "PLC_IO.xml"
+        tag_table_path.write_text(compiled["files"][tag_rel], encoding="utf-8")
+    group_map_path = output / "block-groups.json"
+    group_map_path.write_text(compiled["files"]["generated/block-groups.json"], encoding="utf-8")
 
     receipt: dict = {
-        "scope": "Automation Framework structure (Unit / EM / CM), symbolic IO (no addresses bound)",
+        "scope": "Automation Framework V3.0 (Unit / EM / CM, [uu][ee][t])",
         "cell": ws.cell.name,
         "tia_version": profile["tia_version"],
         "cpu": profile["cpu_type_id"],
         "spec_hash": ws.spec_hash(),
-        "io_binding": "pending",
+        "io_binding": compiled["manifest"]["io_binding"],
         "runtime": "not_executed",
         "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "ob_sha256": {path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in obs},
@@ -109,11 +116,15 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
     }
     before = _tia_portal_pids()
     try:
-        result = openness_cli(
+        cli_args = [
             "build-offline-project", "--dir", str(output), "--name", name,
             "--type-id", profile["cpu_type_id"], "--scl", str(source), "--ob", ";".join(str(path) for path in obs),
-            "--archive-dir", str(output / "archive"), timeout_s=timeout_s,
-        )
+            "--group-map", str(group_map_path),
+            "--archive-dir", str(output / "archive"),
+        ]
+        if tag_table_path is not None:
+            cli_args += ["--tag-table", str(tag_table_path)]
+        result = openness_cli(*cli_args, timeout_s=timeout_s)
         receipt["native"] = result
         receipt["ok"] = bool(result.get("ok"))
         stages = {stage["stage"]: stage.get("result") or {} for stage in result.get("stages", [])}

@@ -8,9 +8,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..af_numbering import SYSTEM_OBS
+from ..af_numbering import (
+    MAX_V3_UNIT_INDEX,
+    SYSTEM_OBS_V3,
+    get_v3_em_ob_numbers,
+    get_v3_unit_ob_numbers,
+)
 from . import expr
-from .spec import SCL_TYPES, DevUse, SpecError, Station, Workspace
+from .spec import NAME_RE, SCL_TYPES, DevUse, SpecError, Station, Workspace, check_identifier
 
 HOST_EDGE = ("Start", "Cancel", "Reset")
 HOST_LABEL = {"Start": "上位机：启动任务", "Cancel": "上位机：取消任务", "Reset": "上位机：故障复位"}
@@ -40,10 +45,15 @@ DATA_DB = "Data"
 UNITS_DB = "Units"
 HMI_DB = "HmiControlInterface"
 RELATIONS_DB = "Relations"
+ALLOCATION_DB = "Allocation"
+ALLOCATION_TYPE = "AF_typeAllocation"
+SAFETY_IN_DB = "DataFromSafety"
+SAFETY_OUT_DB = "DataFromStandard"
 IO_DB = "IoImage"
 IO_FC = "IoMapping"
 CENTRAL_FB = "CentralFunctions"
 CENTRAL_DB = "CentralFunctions_DB"
+CENTRAL_INIT_FC = "CentralFunctions_Init"
 UNIT_STATUS_TYPE = "AF_typeUnitStatus"
 UNIT_COMMANDS_TYPE = "AF_typeUnitCommands"
 EM_INTERFACE_TYPE = "AF_typeEmInterface"
@@ -54,29 +64,67 @@ REACTION_CODE = {"none": 0, "abort": 1, "stop": 2, "hold": 3}
 
 # PackML 的模式和状态编号
 MODE_PRODUCTION = 1
+MODE_MAINTENANCE = 2
 MODE_MANUAL = 3
 STATE_CLEARING = 1
 STATE_STOPPED = 2
+STATE_STARTING = 3
+STATE_IDLE = 4
+STATE_SUSPENDED = 5
 STATE_EXECUTE = 6
 STATE_STOPPING = 7
 STATE_ABORTING = 8
 STATE_ABORTED = 9
+STATE_HOLDING = 10
+STATE_HELD = 11
+STATE_UNHOLDING = 12
+STATE_SUSPENDING = 13
+STATE_UNSUSPENDING = 14
+STATE_RESETTING = 15
+STATE_COMPLETING = 16
+STATE_COMPLETE = 17
 
 
 @dataclass(frozen=True)
 class Names:
-    """Block names of one station: the Unit, its only EM, and everything that belongs to them."""
+    """Block names of one station: its Unit, its EM slot, and everything that belongs to them."""
 
     sid: str
     index: int
+    unit_id: str = ""
+    em_index: int = 1
+
+    @property
+    def effective_unit_id(self) -> str:
+        return self.unit_id or self.sid
 
     @property
     def unit(self) -> str:
-        return f"U{self.index}_{self.sid}"
+        return f"U{self.index}_{self.effective_unit_id}"
 
     @property
     def em(self) -> str:
-        return f"U{self.index}Em1_{self.sid}"
+        return f"U{self.index}Em{self.em_index}_{self.sid}"
+
+    @property
+    def em_member(self) -> str:
+        return f"Em{self.em_index}"
+
+    @property
+    def unit_init(self) -> str:
+        return f"{self.unit}_Init"
+
+    @property
+    def em_init(self) -> str:
+        return f"{self.em}_Init"
+
+    @property
+    def group_unit(self) -> str:
+        return f"02_Units/{self.unit}"
+
+    @property
+    def group_em(self) -> str:
+        return f"02_Units/{self.unit}/{self.em}"
 
     @property
     def unit_config(self) -> str:
@@ -139,38 +187,107 @@ class Names:
         return f"{self.em}_CallEquipment_DB"
 
 
-# ---------------------------------------------------------------- OB numbers
+# ---------------------------------------------------------------- OB numbers (AF V3.0 [uu][ee][t])
 
-CENTRAL_OBS = SYSTEM_OBS["CentralFunctions"]
-# Unit 序号乘 1000 是它的 OB 编号起点，S7-1500 的 OB 编号最大 32767
-MAX_UNIT_INDEX = 32
+CENTRAL_OBS = SYSTEM_OBS_V3["CentralFunctions"]
+MAX_UNIT_INDEX = MAX_V3_UNIT_INDEX
 
 
 def unit_ob_numbers(unit: int) -> tuple[int, int]:
-    """Startup and Main OB of a Unit: ``u000`` and ``u001``.
-
-    The Automation Framework writes the rule for Units 1 to 9. Units 10 to 32 continue it with
-    five digits (Unit 24: 24000 and 24001), which the specification does not cover.
-    """
-    return unit * 1000, unit * 1000 + 1
+    """Startup and Main OB of a Unit in AF V3.0: ``[uu]002`` and ``[uu]003`` (``uu = unit + 10``)."""
+    obs = get_v3_unit_ob_numbers(unit)
+    return obs.startup, obs.main
 
 
 def em_ob_numbers(unit: int, em: int) -> tuple[int, int]:
-    """Startup and Main OB of an Equipment Module: ``uee0`` and ``uee1``."""
-    base = unit * 1000 + em * 10
-    return base, base + 1
+    """Startup and Main OB of an Equipment Module in AF V3.0: ``[uu][ee]6`` and ``[uu][ee]7``."""
+    obs = get_v3_em_ob_numbers(unit, em)
+    return obs.startup, obs.main
 
 
 def station_names(ws: Workspace) -> dict[str, Names]:
-    """Unit numbers follow the sorted station ids. The highest OB number of the CPU limits how many there can be."""
+    """Assign AF V3.0 Unit & EM indices and validate OB ceiling (<= 32767)."""
     ordered = sorted(ws.stations)
-    if len(ordered) > MAX_UNIT_INDEX:
-        raise SpecError(
-            f"一个单元最多 {MAX_UNIT_INDEX} 个工站，现在有 {len(ordered)} 个。"
-            f"Unit 的 OB 编号是 Unit 序号乘 1000，CPU 的 OB 编号最大 32767",
-            code="too_many_stations",
-        )
-    return {sid: Names(sid, number) for number, sid in enumerate(ordered, 1)}
+    has_explicit_unit = any(ws.stations[sid].unit.strip() for sid in ordered)
+    out: dict[str, Names] = {}
+
+    if has_explicit_unit:
+        groups: dict[str, list[str]] = {}
+        for sid in ordered:
+            ukey = ws.stations[sid].unit.strip() or sid
+            groups.setdefault(ukey, []).append(sid)
+        if len(groups) > MAX_UNIT_INDEX:
+            raise SpecError(
+                f"AF V3.0 最多支持 {MAX_UNIT_INDEX} 个独立 Unit（OB 上限 32767），当前有 {len(groups)} 个",
+                code="too_many_stations",
+            )
+        ordered_groups = sorted(groups.items(), key=lambda item: item[1][0])
+        for unit_idx, (ukey, sids) in enumerate(ordered_groups, 1):
+            check_identifier(ukey, f"Unit 名称 {ukey}")
+            used_em = {
+                ws.stations[s].em_index
+                for s in sids
+                if ws.stations[s].em_index is not None
+            }
+            next_em = 1
+            for sid in sids:
+                explicit_em = ws.stations[sid].em_index
+                if explicit_em is not None:
+                    em_idx = explicit_em
+                else:
+                    while next_em in used_em:
+                        next_em += 1
+                    em_idx = next_em
+                    used_em.add(em_idx)
+                    next_em += 1
+                try:
+                    get_v3_unit_ob_numbers(unit_idx)
+                    get_v3_em_ob_numbers(unit_idx, em_idx)
+                except ValueError as exc:
+                    raise SpecError(str(exc), code="too_many_stations", station=sid) from None
+                out[sid] = Names(sid, unit_idx, unit_id=ukey, em_index=em_idx)
+        return out
+
+    if len(ordered) <= MAX_UNIT_INDEX:
+        for unit_idx, sid in enumerate(ordered, 1):
+            em_idx = ws.stations[sid].em_index if ws.stations[sid].em_index is not None else 1
+            try:
+                get_v3_unit_ob_numbers(unit_idx)
+                get_v3_em_ob_numbers(unit_idx, em_idx)
+            except ValueError as exc:
+                raise SpecError(str(exc), code="too_many_stations", station=sid) from None
+            out[sid] = Names(sid, unit_idx, unit_id=sid, em_index=em_idx)
+        return out
+
+    # More than MAX_UNIT_INDEX stations: auto-group by region when every station has a region
+    regions = [ws.stations[sid].region.strip() for sid in ordered]
+    if all(regions):
+        reg_order: list[str] = [r for r in ws.cell.regions if r in regions]
+        for r in regions:
+            if r not in reg_order:
+                reg_order.append(r)
+        if len(reg_order) > MAX_UNIT_INDEX:
+            raise SpecError(
+                f"AF V3.0 最多支持 {MAX_UNIT_INDEX} 个独立 Unit（OB 上限 32767），当前区域数有 {len(reg_order)} 个",
+                code="too_many_stations",
+            )
+        for unit_idx, reg in enumerate(reg_order, 1):
+            sids = [sid for sid in ordered if ws.stations[sid].region.strip() == reg]
+            unit_id = reg if NAME_RE.match(reg) else f"R{unit_idx}"
+            for em_idx, sid in enumerate(sids, 1):
+                try:
+                    get_v3_unit_ob_numbers(unit_idx)
+                    get_v3_em_ob_numbers(unit_idx, em_idx)
+                except ValueError as exc:
+                    raise SpecError(str(exc), code="too_many_stations", station=sid) from None
+                out[sid] = Names(sid, unit_idx, unit_id=unit_id, em_index=em_idx)
+        return out
+
+    raise SpecError(
+        f"AF V3.0 最多支持 {MAX_UNIT_INDEX} 个独立 Unit（[uu][ee][t]，OB 最大 32767），现在有 {len(ordered)} 个工站。"
+        "可通过 region 或 station.unit 将多个工站作为同一 Unit 下的多个 EM",
+        code="too_many_stations",
+    )
 
 
 # ---------------------------------------------------------------- text helpers

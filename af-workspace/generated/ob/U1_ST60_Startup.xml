@@ -16,7 +16,7 @@
       <MemoryLayout>Optimized</MemoryLayout>
       <Name>U1_ST60_Startup</Name>
       <Namespace />
-      <Number>1000</Number>
+      <Number>11002</Number>
       <ProgrammingLanguage>LAD</ProgrammingLanguage>
       <SecondaryType>Startup</SecondaryType>
       <SetENOAutomatically>false</SetENOAutomatically>
@@ -34,7 +34,19 @@
       </MultilingualText>
       <SW.Blocks.CompileUnit ID="5" CompositionName="CompileUnits">
         <AttributeList>
-          <NetworkSource />
+          <NetworkSource><FlgNet xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/FlgNet/v5">
+  <Parts>
+    <Call UId="21">
+      <CallInfo Name="U1_ST60_Init" BlockType="FC" />
+    </Call>
+  </Parts>
+  <Wires>
+    <Wire UId="23">
+      <Powerrail />
+      <NameCon UId="21" Name="en" />
+    </Wire>
+  </Wires>
+</FlgNet></NetworkSource>
           <ProgrammingLanguage>LAD</ProgrammingLanguage>
         </AttributeList>
         <ObjectList>

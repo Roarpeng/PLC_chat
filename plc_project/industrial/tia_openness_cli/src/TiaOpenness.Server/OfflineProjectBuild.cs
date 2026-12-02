@@ -37,8 +37,21 @@ internal static class OfflineProjectBuild
                 .ToList();
             var typeId = Required("type-id");
             var archiveDir = Path.GetFullPath(Required("archive-dir"));
+            options.TryGetValue("tag-table", out var tagTableRaw);
+            var tagTablePath = string.IsNullOrWhiteSpace(tagTableRaw) ? null : Path.GetFullPath(tagTableRaw);
+            options.TryGetValue("group-map", out var groupMapRaw);
+            var groupMapPath = string.IsNullOrWhiteSpace(groupMapRaw) ? null : Path.GetFullPath(groupMapRaw);
             if (!File.Exists(source) || obs.Count == 0 || obs.Any(item => !File.Exists(item)))
                 throw new FileNotFoundException("SCL source and OB XML must exist");
+            if (tagTablePath is not null && !File.Exists(tagTablePath))
+                throw new FileNotFoundException($"Tag table XML not found: {tagTablePath}");
+            if (groupMapPath is not null && !File.Exists(groupMapPath))
+                throw new FileNotFoundException($"Block group map JSON not found: {groupMapPath}");
+            Dictionary<string, string>? groupMap = null;
+            if (groupMapPath is not null)
+            {
+                groupMap = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(groupMapPath));
+            }
             if (Directory.Exists(Path.Combine(directory, name)))
                 throw new IOException("Target project exists. Use a new project name.");
             var created = projects.CreateProject(directory, name);
@@ -46,15 +59,49 @@ internal static class OfflineProjectBuild
             receipt["project"] = created.ProjectPath ?? "";
             var device = projects.CreateDevice(typeId, "AcceptancePLC");
             if (!Record("device", device, device.Ok)) return receipt;
+            if (tagTablePath is not null)
+            {
+                var importedTags = blocks.ImportXml(tagTablePath, overwrite: true, kindHint: "tags");
+                if (!Record("tag_table", importedTags, importedTags.Ok)) return receipt;
+            }
             var generated = blocks.GenerateBlocksFromSource(source);
             if (!Record("source", generated, generated.Ok)) return receipt;
+            var obNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var ob in obs)
             {
-                var imported = blocks.ImportXml(ob, kindHint: "block");
+                var obName = Path.GetFileNameWithoutExtension(ob);
+                obNames.Add(obName);
+                string? obGroup = null;
+                if (groupMap is not null)
+                {
+                    groupMap.TryGetValue(obName, out obGroup);
+                }
+                var imported = blocks.ImportXml(ob, overwrite: true, kindHint: "block", softwareUnit: obGroup);
                 if (!Record("ob", imported, imported.Ok)) return receipt;
             }
             var compiled = blocks.CompilePlcSoftwareStrict();
             if (!Record("compile", compiled, compiled.Ok)) return receipt;
+            if (groupMap is not null && groupMap.Count > 0)
+            {
+                var moveEntries = new List<object>();
+                var allMoved = true;
+                foreach (var entry in groupMap.OrderBy(item => item.Key, StringComparer.Ordinal))
+                {
+                    if (obNames.Contains(entry.Key))
+                    {
+                        continue;
+                    }
+                    var (moved, moveError) = blocks.MoveBlockToGroup(entry.Key, entry.Value);
+                    moveEntries.Add(new { block = entry.Key, group = entry.Value, ok = moved, error = moveError });
+                    if (!moved)
+                    {
+                        allMoved = false;
+                    }
+                }
+                if (!Record("organize", new { ok = allMoved, moved = moveEntries }, allMoved)) return receipt;
+                var compiledOrganized = blocks.CompilePlcSoftwareStrict();
+                if (!Record("compile_organized", compiledOrganized, compiledOrganized.Ok)) return receipt;
+            }
             var saved = projects.SaveProject();
             if (!Record("save", saved, saved.Ok)) return receipt;
             var archived = projects.ArchiveProject(archiveDir, name + ".zap19");

@@ -1,0 +1,31 @@
+FUNCTION_BLOCK "FB_AF_DigitalSensor"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_bRaw : Bool;                         // 原始数字量输入
+      i_bInvert : Bool := FALSE;             // 是否取反（常闭触点）
+      i_tOnDelay : Time := T#20ms;           // 接通防抖滤波时间
+      i_tOffDelay : Time := T#20ms;          // 断开防抖滤波时间
+   END_VAR
+   VAR_OUTPUT
+      o_bActive : Bool;                      // 滤波后有效状态
+      o_bRising : Bool;                      // 上升沿单周期脉冲
+      o_bFalling : Bool;                     // 下降沿单周期脉冲
+   END_VAR
+   VAR
+      stat_tonOn : TON_TIME;
+      stat_tofOff : TOF_TIME;
+      stat_bPrev : Bool;
+   END_VAR
+   VAR_TEMP
+      tmp_bSignal : Bool;
+   END_VAR
+   BEGIN
+      #tmp_bSignal := #i_bRaw XOR #i_bInvert;
+      #stat_tonOn(IN := #tmp_bSignal, PT := #i_tOnDelay);
+      #stat_tofOff(IN := #stat_tonOn.Q, PT := #i_tOffDelay);
+      #o_bActive := #stat_tofOff.Q;
+      #o_bRising := #o_bActive AND NOT #stat_bPrev;
+      #o_bFalling := NOT #o_bActive AND #stat_bPrev;
+      #stat_bPrev := #o_bActive;
+   END_FUNCTION_BLOCK

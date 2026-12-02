@@ -2,7 +2,8 @@ FUNCTION_BLOCK "AF_UnitModeStateManager"
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 1.0
    VAR_INPUT
-      i_iModeRequest : Int;            // 请求的模式：1 生产，3 手动，0 不切换
+      i_iModeRequest : Int;            // 请求的模式：1 生产，2 维护，3 手动，0 不切换
+      i_wEnabledModes : Word := 16#000E; // 允许切换的模式位掩码（bit1 生产，bit2 维护，bit3 手动）
       i_bCmdReset : Bool;              // 命令：复位
       i_bCmdStart : Bool;              // 命令：启动
       i_bCmdStop : Bool;               // 命令：停止
@@ -25,18 +26,25 @@ VERSION : 1.0
       i_bScCompleting : Bool;          // Completing 的动作已完成
    END_VAR
    VAR_OUTPUT
-      o_iMode : Int;                   // 当前模式：1 生产，3 手动
+      o_iMode : Int;                   // 当前模式：1 生产，2 维护，3 手动
       o_iState : Int;                  // 当前状态，PackML 编号
+      o_iPrevState : Int;              // 上一个状态，PackML 编号
       o_bChanged : Bool;               // 本扫描周期状态变过
+      o_diTransitionCount : DInt;      // 累计状态切换次数
+      o_diStateScans : DInt;           // 当前状态持续扫描周期数
    END_VAR
    VAR
       stat_iMode : Int := 1;           // 上电是生产模式
       stat_iState : Int := 2;          // 上电是 Stopped
+      stat_iPrevState : Int := 2;
+      stat_diTransitionCount : DInt := 0;
+      stat_diStateScans : DInt := 0;
    END_VAR
    VAR_TEMP
       tmp_i : Int;
       tmp_iBefore : Int;
       tmp_iAtCall : Int;
+      tmp_wMask : Word;
       tmp_bReset : Bool;
       tmp_bStart : Bool;
       tmp_bStop : Bool;
@@ -84,9 +92,13 @@ VERSION : 1.0
       #tmp_bScCompleting := #i_bScCompleting;
       #tmp_iAtCall := #stat_iState;
 
-      // 模式只在 Stopped、Idle、Aborted 里切换
-      IF ((#i_iModeRequest = 1) OR (#i_iModeRequest = 3)) AND (#i_iModeRequest <> #stat_iMode) THEN
-         IF (#stat_iState = 2) OR (#stat_iState = 4) OR (#stat_iState = 9) THEN
+      // 模式只在 Stopped、Idle、Aborted 里切换，且必须在 i_wEnabledModes 允许掩码中
+      IF (#i_iModeRequest >= 1) AND (#i_iModeRequest <= 15) AND (#i_iModeRequest <> #stat_iMode) THEN
+         #tmp_wMask := WORD#1;
+         FOR #tmp_i := 1 TO #i_iModeRequest DO
+            #tmp_wMask := SHL(IN := #tmp_wMask, N := 1);
+         END_FOR;
+         IF ((#i_wEnabledModes AND #tmp_wMask) <> WORD#0) AND ((#stat_iState = 2) OR (#stat_iState = 4) OR (#stat_iState = 9)) THEN
             #stat_iMode := #i_iModeRequest;
          END_IF;
       END_IF;
@@ -205,7 +217,18 @@ VERSION : 1.0
          END_IF;
       END_FOR;
 
+      IF #stat_iState <> #tmp_iAtCall THEN
+         #stat_iPrevState := #tmp_iAtCall;
+         #stat_diTransitionCount := #stat_diTransitionCount + 1;
+         #stat_diStateScans := 1;
+      ELSE
+         #stat_diStateScans := #stat_diStateScans + 1;
+      END_IF;
+
       #o_iMode := #stat_iMode;
       #o_iState := #stat_iState;
+      #o_iPrevState := #stat_iPrevState;
       #o_bChanged := (#stat_iState <> #tmp_iAtCall);
+      #o_diTransitionCount := #stat_diTransitionCount;
+      #o_diStateScans := #stat_diStateScans;
    END_FUNCTION_BLOCK

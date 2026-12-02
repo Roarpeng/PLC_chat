@@ -1,16 +1,14 @@
-# 31 · 蓝图 → Automation Framework 映射契约（自举）
+# 31 · 蓝图 → Automation Framework V3.0 映射契约（自举）
 
-状态：**已实现**（2026-12-01）。三项待确认已确认：一个工站一个 Unit 加一个 EM；每条报警可以单独指定 Abort、Stop 或 Hold；Unit 上电后没有报警就自动进入 Execute。
-
-KUKA ST60 在博途 V19 上原生编译 0 错误，归档重开后再编译 0 错误，回执在 `evidence/kuka-tool-cell-af-frame-native-receipt.json`。运行行为没有执行验证，见第 13 节。
+状态：**已升级至 AF V3.0**（2026-12-02）。在 2026-12-01 首版基础上完成 V3.0 完整升级：OB 编号切换为 `[uu][ee][t]`、支持一 Unit 多 EM（含 EM0）、PackML 17 态与 3 模式（Production/Maintenance/Manual）、Startup 初始化 FC、6 类通用工业 CM 驱动、实体 IO 绑定与 `PLC_IO.xml` 变量表、标准目录分组与 `AF-01 ~ AF-16` 结构门禁。
 
 ## 0. 基线
 
-- **目标结构**：西门子 Automation Framework Basic V2.2.4 的程序结构。依据是存档的官方手册 `tmp_validate/af_research/AFBasic_manual.txt` 与 `AF_Basic_V2.2_core_topics.txt`。
+- **目标结构**：西门子 Automation Framework V3.0（`tmp_validate/af_research/AF3_manual.txt` 与 `AF_V3.0_arch_topics.txt`）。
 - **自举**：不引用任何官方库类型（`LUC_*`、`LAF_*`、`LPMLV2022_*`、`LBC_*`）。等价功能由本项目手写的库块提供。
-- **为什么是 Basic 而不是 AF V3.0**：两者 OB 编号规则不同。Basic 是 `ueet`（如 1001、1011），V3.0 是 `[uu][ee][t]`（如 11003、11017）。本项目按 `ueet`。
-- **不变的部分**：蓝图 YAML 的语法（只多了两个可选字段，见第 6 节）、图检查、回放、同输入逐字节相同的保证。步序文本除引用落点外与旧发射器逐行相同，有测试对照旧产物。
-- **改变的部分**：发射。旧输出是自定义三层（`FB_AF_Main` → `FB_STxx_Auto` → `FB_AF_*`），已经整体换掉。
+- **OB 编号规则（AF V3.0 `[uu][ee][t]`）**：`uu = unit_index + 10`（Unit 1..22 对应 `11..32`，S7-1500 OB 上限 `32767`）；`ee = 00`（Unit）或 `00..99`（EM0..EM99）；Unit `t = 2(Startup)/3(Main)/4(ProDiag)`，EM `t = 6(Startup)/7(Main)/8(ProDiag)`。中央 `Main=1, Startup=100, ProDiag=250`，`Safety ProDiag=251`，`Global Main=252`。
+- **不变的部分**：蓝图 YAML 主体语法（新增向后兼容的可选字段）、图检查、回放、同输入逐字节相同的保证。步序文本除引用落点外与旧发射器逐行相同。
+- **改变的部分**：全面按 AF V3.0 发射，包含 `CentralFunctions_Init` / `U{n}_*_Init` / `U{n}Em{m}_*_Init`、`Allocation`（共享 EM 仲裁）、`DataFromSafety`/`DataFromStandard` 安全边界、真实 `IoMapping` 赋值、SimaticML `PLC_IO.xml` 与 `block-groups.json` 目录树分组。
 
 代码在 `plc_engine/af/station/`：
 
@@ -20,7 +18,7 @@ KUKA ST60 在博途 V19 上原生编译 0 错误，归档重开后再编译 0 �
 | `sequence.py` | 步序引擎，生成 EM 的 Sequence |
 | `frame.py` | Unit、EM、CM、Global、Central Functions、OB |
 | `emit.py` | 把上面的结果排成文件 |
-| `lint.py` | 结构检查 AF-01 到 AF-10，不通过就不出产物 |
+| `lint.py` | 结构检查 AF-01 到 AF-16，不通过就不出产物 |
 | `drivers/AF_UnitModeStateManager.scl` | 手写的 PackML 模式与状态管理块 |
 
 ## 1. 对象映射
@@ -48,29 +46,29 @@ SCL 文件名的前缀就是导入顺序，合并成一个外部源文件交给�
 | 文件 | 归属 | 块 |
 |---|---|---|
 | `00_UDT` | 数据类型 | 机器人报文和报警的类型 |
-| `01_AF_Types` | 数据类型 | `AF_typeUnitStatus`、`AF_typeUnitCommands`、`AF_typeEmInterface`，每个驱动一个 `AF_type<驱动名>`，信号 CM 的类型 |
+| `01_AF_Types` | 数据类型 | `AF_typeUnitStatus`、`AF_typeUnitCommands`、`AF_typeEmInterface`、`AF_typeAllocation`（有共享 EM 时），每个驱动一个 `AF_type<驱动名>`，信号 CM 的类型 |
 | `02_lib_*` | 库（原样拷贝） | `AF_UnitModeStateManager`、用到的 `FB_AF_*` 驱动 |
-| `10_Global_*` | Global | `Data`、`Units`、`HmiControlInterface`、`DB_Host`、`Relations`、`IoImage`、`IoMapping`、报文 DB、`DB_AF_OPC_Diag` |
-| `20_U{n}_*` | Unit | `Config`、`Alarms`、`Unit{n}Ems`（EM 上报给 Unit 的接口） |
+| `10_Global_*` | Global | `Data`、`Units`、`HmiControlInterface`、`DB_Host`、`Relations`、`Allocation`、`DataFromSafety`、`DataFromStandard`、`IoImage`、`IoMapping`、报文 DB、`DB_AF_OPC_Diag` |
+| `20_U{n}_*` | Unit | `Config`、`Alarms`、`Unit{n}Ems`（EM 上报给 Unit 的接口）、`Init`（启动初始化 FC） |
 | `21_U{n}_*` | Unit | FB `CallUnit` + 实例 DB |
-| `30_U{n}Em1_*` | EM | DB `ControlNodes`、`Config`、`HmiInterface` |
-| `31_U{n}Em1_*` | EM | 报警块的实例 DB `Alarms`（工站有报警时才有） |
-| `32_U{n}Em1_*` | EM | FC `CollectAlarms`、FC `StepToString` |
-| `33_U{n}Em1_*` | EM | FB `Sequence` + 实例 DB |
-| `34_U{n}Em1_*` | EM | FB `CallEquipment` + 实例 DB |
-| `90_CentralFunctions` | Central Functions | FB `CentralFunctions` + 实例 DB |
+| `30_U{n}Em{m}_*` | EM | DB `ControlNodes`、`Config`、`HmiInterface` |
+| `31_U{n}Em{m}_*` | EM | 报警块的实例 DB `Alarms`（工站有报警时才有） |
+| `32_U{n}Em{m}_*` | EM | FC `CollectAlarms`、FC `StepToString`、FC `Init` |
+| `33_U{n}Em{m}_*` | EM | FB `Sequence` + 实例 DB |
+| `34_U{n}Em{m}_*` | EM | FB `CallEquipment` + 实例 DB |
+| `90_CentralFunctions*` | Central Functions | FB `CentralFunctions` + 实例 DB + FC `CentralFunctions_Init` |
 
-OB 在 `generated/ob/` 下，每个一份 SimaticML，导入时带编号：
+OB 在 `generated/ob/` 下，每个一份 SimaticML，导入时按 AF V3.0 `[uu][ee][t]` 编号（`uu = unit_index + 10`）：
 
 | OB | 编号 | 内容 |
 |---|---|---|
-| `Main`、`Startup` | 1、100 | 调用 `CentralFunctions`；Startup 是空的 |
-| `U{n}_{STxx}_Startup`、`_Main` | `n000`、`n001` | Main 调用 `CallUnit`；Startup 是空的 |
-| `U{n}Em1_{STxx}_Startup`、`_Main` | `n010`、`n011` | Main 调用 `CallEquipment`；Startup 是空的 |
+| `Main`、`Startup` | 1、100 | `Main` 调用 `CentralFunctions_DB`；`Startup` 调用 `CentralFunctions_Init` |
+| `U{n}_{Unit}_Startup`、`_Main` | `[uu]002`、`[uu]003` | `Startup` 调用 `U{n}_{Unit}_Init`；`Main` 调用 `CallUnit_DB` |
+| `U{n}Em{m}_{STxx}_Startup`、`_Main` | `[uu][ee]6`、`[uu][ee]7` | `Startup` 调用 `U{n}Em{m}_{STxx}_Init`；`Main` 调用 `CallEquipment_DB` |
 
-循环 OB 按编号从小到大执行，所以每个周期的顺序是：Central Functions → Unit 1 → Unit 1 的 EM → Unit 2 → Unit 2 的 EM。
+循环 OB 按编号从小到大执行，所以每个周期的顺序是：Central Functions → Unit 1 → Unit 1 的 EM0..EMk → Unit 2 → Unit 2 的 EM0..EMk。
 
-**工站多于 9 个**：手册的编号规则只写到 Unit 9。第 10 到第 32 个工站按同一个算式延续成五位数（Unit 24 是 24000、24001，它的 EM1 是 24010、24011）。上限 32 来自 S7-1500 的 OB 编号最大 32767。这一段手册没有覆盖，是本项目的延伸。原有的 24 工站产线验收用例依赖它。
+**工站多于 22 个**：S7-1500 的 OB 编号最大为 32767，因此独立 Unit 上限为 22（Unit 22 → `uu = 32`）。超过 22 个工站时可通过 `station.unit` 或 `region` 将多个工站作为同一 Unit 下的多个 EM（`em_index = 0..99`）。
 
 ## 3. 每个扫描周期的执行顺序
 
@@ -102,11 +100,11 @@ OB 在 `generated/ob/` 下，每个一份 SimaticML，导入时带编号：
 
 驱动的实例是 `CallEquipment` 的静态变量 `inst<设备名>`。数组设备（如 3 个工具位）每个元素接的 IO 不同，调用按元素展开。单周期命令在 CM 调用之后清零。
 
-**IO**：程序只读写 `IoImage.In` 和 `IoImage.Out`。`%I`、`%Q` 地址只允许出现在 `IoMapping` 里。IO 还没有绑定，`IoMapping` 现在是空的，这是第二步的工作。届时输出经 `IoMapping` 写到 `%Q` 会晚一个周期，因为 OB1 在 Unit 和 EM 的 OB 之前执行。
+**IO**：程序只读写 `IoImage.In` 和 `IoImage.Out`。`%I`、`%Q` 地址只允许出现在 `IoMapping` 里；对已绑定物理地址的信号，编译器自动生成 `IoMapping` 中的 `%I/%Q` 赋值与 SimaticML 变量表 `generated/tags/PLC_IO.xml`（配合 `generated/block-groups.json` 目录树），未绑定信号暂留空等待第 ③ 步绑定。输出经 `IoMapping` 写到 `%Q` 会晚一个周期，因为 OB1 在 Unit 和 EM 的 OB 之前执行。
 
 ## 5. PackML 模式与状态
 
-`AF_UnitModeStateManager` 是手写库块，状态值用 PackML 标准编号：Clearing 1、Stopped 2、Starting 3、Idle 4、Suspended 5、Execute 6、Stopping 7、Aborting 8、Aborted 9、Holding 10、Held 11、Unholding 12、Suspending 13、Unsuspending 14、Resetting 15、Completing 16、Complete 17。模式：生产 1、手动 3。
+`AF_UnitModeStateManager` 是手写库块，状态值用 PackML 标准编号：Clearing 1、Stopped 2、Starting 3、Idle 4、Suspended 5、Execute 6、Stopping 7、Aborting 8、Aborted 9、Holding 10、Held 11、Unholding 12、Suspending 13、Unsuspending 14、Resetting 15、Completing 16、Complete 17。模式：生产 1、维护 2、手动 3。
 
 步序在哪些状态下运行，由编译器按图算出：
 
@@ -178,43 +176,46 @@ HMI 的停止命令：工站有 `stop_step` 时任何步骤都接受，步序被
 
 **修掉的一个旧缺陷**：报警把步序从子流程中间带走时，旧发射器不清返回栈，作废的返回地址留在栈里，多次以后会把栈占满。现在步序在 `initial_step`、`fault_step`、`stop_step` 清栈，回放同步改了。
 
-## 10. 与官方 AF 的偏差
+## 10. 与官方 AF V3.0 的现状对齐与留白
 
-| 偏差 | 原因 |
+| 项 | 当前状态 |
 |---|---|
-| 不使用官方库块 | 选定自举 |
-| Unit 10 到 32 用五位 OB 编号 | 手册只写到 Unit 9（第 2 节） |
-| `DB_Host` 保留原名，没有并进 `HmiControlInterface` | 上位机协议不变 |
-| 不生成 ProDiag OB | 该类 OB 的 XML 在本机 V19 上没有验证过 |
-| 块不分文件夹 | 新建工程的桥接命令没有建组能力，需要改 C# 桥接程序。块名带前缀体现归属 |
-| 没有 Job 选择块 | 子流程是步序内的调用，Job 号只用于显示 |
-| 没有 EM 解除链接、信号灯、模式历史与时间统计 | 首版不做 |
-| Sequence 用 SCL 的 CASE，不是 S7-Graph | 官方同时提供 SCL 模板 |
-| 没有 HMI 画面 | 只生成 `HmiControlInterface` 与 `HmiInterface` 数据接口 |
-| Startup OB 是空的 | 目前没有需要在启动时做的事 |
+| 库块实现 | 自举手写（不依赖官方加密库） |
+| OB 编号规则 | 已切换至 AF V3.0 `[uu][ee][t]`（Unit 1..22，OB `<= 32767`） |
+| 目录树分组 | 已通过 `block-groups.json` + C# 桥接按 `00_Global` / `01_CentralFunctions` / `02_Units` / `99_Library` 分组 |
+| `DB_Host` | 保留原名以兼容上位机协议 |
+| ProDiag OB | 本机 V19 尚无 ProDiag XML 验证，留待后续需要时启用 |
+| Sequence 语言 | 用 SCL 的 `CASE`，符合官方 SCL 模板路线 |
+| HMI 画面 | 生成标准 `HmiControlInterface` 与 `HmiInterface` 数据接口 |
 
 ## 11. KUKA ST60 的结果
 
-- Unit `U1_ST60`，OB 1000、1001。EM `U1Em1_ST60`，OB 1010、1011。中央 OB 1、100。
+- Unit `U1_ST60`，OB `11002`（Startup）、`11003`（Main）。EM `U1Em1_ST60`，OB `11016`（Startup）、`11017`（Main）。中央 OB `1`、`100`。
 - Job：1 主流程，2 PICK，3 PLACE，4 SWAP_NOW。
 - CM：`Robot`、`Dock[1..3]`、`Clamp`、`ToolId`、`Batt`、`Req`，信号 CM `Sig_BattSt_SwapDone`、`Sig_Batt_Voltage`、`Sig_Batt_Current`、`Sig_EE_Trigger`。
-- 43 个文件：31 个 SCL、6 个 OB、6 个清单与表格。15 个数据类型，33 个 FB、FC、DB，6 个 OB。
+- 46 个文件：34 个 SCL、6 个 OB、6 个清单与表格（含 `block-groups.json`）。15 个数据类型，36 个 FB/FC/DB，6 个 OB。
 - 全部报警的反应都是中止，与改造前的行为一致。
 
-## 12. 结构检查
+## 12. 结构检查（AF-01 ~ AF-16）
 
 `lint.py` 在每次编译后检查产物，有违规就报 `af_structure` 并且不出产物。结果写在 `manifest.json` 的 `af` 里。
 
 - **AF-01** 数据单向流动：一个 EM 的块只能引用自己的 ControlNodes，EM 以外的块不引用任何 ControlNodes。
 - **AF-02** Sequence 只发命令：不出现 IO 地址、IO 映像、驱动实例和驱动块。
 - **AF-03** 手动模式：CM 的命令在 CallEquipment 里按 Unit 的模式切到 HMI 接口。
-- **AF-04** OB 齐全，编号符合 `ueet` 规则，XML 能被解析。
+- **AF-04** OB 齐全，编号符合 AF V3.0 `[uu][ee][t]` 规则（且不超过 32767），XML 能被解析。
 - **AF-05** 生成的程序不包含也不改动安全程序。
 - **AF-06** Sequence 只读写本 EM 的 ControlNodes，报警块只读。
-- **AF-07** 每个 Unit、EM 的块齐全。
+- **AF-07** 每个 Unit、EM 及全局/中央块齐全。
 - **AF-08** CallEquipment 的八段顺序；IO 映像的输出只在第 6 段写，上报只在第 8 段写。
 - **AF-09** 模式与状态只由 `AF_UnitModeStateManager` 给出，只在 CallUnit 里写进 `Units`。
 - **AF-10** EM 不写 `Units` 和 Unit 的 HMI 接口，Unit 不碰 EM 的 ControlNodes。
+- **AF-11** 物理地址 `%I/%Q` 只允许出现在 `IoMapping` 中。
+- **AF-12** 所有 Startup OB 必须实质调用对应 `*_Init` 初始化块。
+- **AF-13** 同 Unit 内多个 EM 之间保持完全隔离，不得跨 EM 访问 `ControlNodes`、`Alarms` 或 `Sequence_DB`。
+- **AF-14** 所有非 UDT 程序块和 OB 必须归属于 AF V3.0 标准目录分组。
+- **AF-15** 存在共享 EM 时必须生成 `Allocation` 仲裁数据块。
+- **AF-16** 安全边界隔离：标准程序禁止写入 `DataFromSafety`。
 
 ## 13. 验收
 
