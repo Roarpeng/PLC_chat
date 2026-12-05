@@ -1,0 +1,150 @@
+{
+  "io_table": "PLC_IO.pdf",
+  "io_table_sha256": "aa1acfe3d0fb1ba47928bc7720f2ce55f2332116a059c48a65f7e2476a8adb2e",
+  "io_table_note": "HR001 PLC tag table, printed from TIA Portal; real addresses of the HR001 machine",
+  "entries_in_table": 113,
+  "bound": [
+    {
+      "signal": "EE_Clamp",
+      "tag": "QZ07ExtEvt",
+      "address": "%Q5.7",
+      "dir": "Q",
+      "comment": "Z7 快换盘锁紧电磁阀",
+      "source_row": 93
+    },
+    {
+      "signal": "EE_Unclamp",
+      "tag": "QZ07RetEvt",
+      "address": "%Q5.6",
+      "dir": "Q",
+      "comment": "Z7 快换盘松开电磁阀",
+      "source_row": 94
+    },
+    {
+      "signal": "EE_Locked",
+      "tag": "IZ07ExtPos",
+      "address": "%I3.5",
+      "dir": "I",
+      "comment": "机器人快换盘夹紧",
+      "source_row": 27
+    },
+    {
+      "signal": "Dock1_ToolPosA",
+      "tag": "AStation_ToolOn1",
+      "address": "%I2.4",
+      "dir": "I",
+      "comment": "A 工位夹具 有无检测1",
+      "source_row": 4
+    },
+    {
+      "signal": "Dock1_ToolPosB",
+      "tag": "AStation_ToolOn2",
+      "address": "%I2.5",
+      "dir": "I",
+      "comment": "A 工位夹具 有无检测2",
+      "source_row": 3
+    },
+    {
+      "signal": "Dock1_ProtExt",
+      "tag": "QZ04ExtEvt",
+      "address": "%Q4.6",
+      "dir": "Q",
+      "comment": "A 工位防尘盖夹紧缸 伸出电磁阀",
+      "source_row": 88
+    },
+    {
+      "signal": "Dock1_ProtRet",
+      "tag": "QZ04RetEvt",
+      "address": "%Q4.7",
+      "dir": "Q",
+      "comment": "A 工位防尘盖夹紧缸 缩回电磁阀",
+      "source_row": 89
+    },
+    {
+      "signal": "Dock2_ToolPosA",
+      "tag": "BStation_ToolOn1",
+      "address": "%I2.2",
+      "dir": "I",
+      "comment": "B 工位夹具 有无检测1",
+      "source_row": 8
+    },
+    {
+      "signal": "Dock2_ToolPosB",
+      "tag": "BStation_ToolOn2",
+      "address": "%I2.3",
+      "dir": "I",
+      "comment": "B 工位夹具有无检测2",
+      "source_row": 7
+    },
+    {
+      "signal": "Dock2_ProtExt",
+      "tag": "QZ03ExtEvt",
+      "address": "%Q4.4",
+      "dir": "Q",
+      "comment": "B 工位防尘盖夹紧缸 伸出电磁阀",
+      "source_row": 67
+    },
+    {
+      "signal": "Dock2_ProtRet",
+      "tag": "QZ03RetEvt",
+      "address": "%Q4.5",
+      "dir": "Q",
+      "comment": "B 工位左防尘盖夹紧缸 缩回电磁阀",
+      "source_row": 68
+    }
+  ],
+  "unbound": [
+    {
+      "signal": "Dock3_ProtExt",
+      "note": "HR001 的 C 工位没有气缸输出，表里没有对应点位"
+    },
+    {
+      "signal": "Dock3_ProtRet",
+      "note": "HR001 的 C 工位没有气缸输出，表里没有对应点位"
+    },
+    {
+      "signal": "Dock3_ToolPosA",
+      "note": "HR001 只有 A、B 两个工位有在位检测，C 工位没有"
+    },
+    {
+      "signal": "Dock3_ToolPosB",
+      "note": "HR001 只有 A、B 两个工位有在位检测，C 工位没有"
+    },
+    {
+      "signal": "EE_ToolPin1",
+      "note": "候选 IFixtureIOCode01 夹具 IO 快插编码 1：是夹具编码针，蓝图里是工具识别针，编码方案不同，待确认"
+    },
+    {
+      "signal": "EE_ToolPin2",
+      "note": "候选 IFixtureIOCode02 夹具 IO 快插编码 2：同上，待确认"
+    },
+    {
+      "signal": "EE_Trigger",
+      "note": "候选 QWaterContactor 水钻电源接触器：HR001 用接触器启动水钻，蓝图里是扳机气缸，含义不同，待确认"
+    },
+    {
+      "signal": "Batt_Voltage",
+      "note": "表里没有电压模拟量；仅有的模拟量是 IW10 比例阀输出、IW12 推力缸长度，含义不符"
+    },
+    {
+      "signal": "Batt_Current",
+      "note": "表里没有电流模拟量；仅有的模拟量是 IW10 比例阀输出、IW12 推力缸长度，含义不符"
+    },
+    {
+      "signal": "BattSt_SwapDone",
+      "note": "表里没有换电位信号"
+    }
+  ],
+  "guard_checks": {
+    "address_not_in_table": "unsourced_io_address",
+    "input_signal_bound_to_an_output": "io_direction_mismatch",
+    "bool_signal_bound_to_an_analog_word": "io_type_mismatch"
+  },
+  "compile": {
+    "io_binding": "pending",
+    "spec_hash": "59d1fcc5d6150415dbd71cffaebe29f4385e0f095d6da6285a5b67b56499ffb4",
+    "af_violations": [],
+    "tag_table_tags": 11,
+    "unbound_markers_in_io_mapping": 10
+  }
+}

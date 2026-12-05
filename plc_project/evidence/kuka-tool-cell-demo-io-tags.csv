@@ -1,0 +1,27 @@
+Name,Data type,Logical address,Station,Comment
+T1_GuardExtend,Bool,%Q0.0,工具休息工位 1,1 号工具位保护气缸伸出
+T1_GuardRetract,Bool,%Q0.1,工具休息工位 1,1 号工具位保护气缸缩回
+T1_ToolPresentS1,Bool,%I0.0,工具休息工位 1,1 号工具位在位传感器 1
+T1_ToolPresentS2,Bool,%I0.1,工具休息工位 1,1 号工具位在位传感器 2
+T2_GuardExtend,Bool,%Q0.2,工具休息工位 2,2 号工具位保护气缸伸出
+T2_GuardRetract,Bool,%Q0.3,工具休息工位 2,2 号工具位保护气缸缩回
+T2_ToolPresentS1,Bool,%I0.2,工具休息工位 2,2 号工具位在位传感器 1
+T2_ToolPresentS2,Bool,%I0.3,工具休息工位 2,2 号工具位在位传感器 2
+T3_GuardExtend,Bool,%Q0.4,工具休息工位 3,3 号工具位保护气缸伸出
+T3_GuardRetract,Bool,%Q0.5,工具休息工位 3,3 号工具位保护气缸缩回
+T3_ToolPresentS1,Bool,%I0.4,工具休息工位 3,3 号工具位在位传感器 1
+T3_ToolPresentS2,Bool,%I0.5,工具休息工位 3,3 号工具位在位传感器 2
+EE_Clamp,Bool,%Q0.6,机器臂末端,快换盘夹紧
+EE_Unclamp,Bool,%Q0.7,机器臂末端,快换盘松开
+EE_ClampLocked,Bool,%I0.6,机器臂末端,快换盘夹紧到位
+EE_ToolPin1,Bool,%I0.7,机器臂末端,工具识别针 1
+EE_ToolPin2,Bool,%I1.0,机器臂末端,工具识别针 2
+EE_Trigger,Bool,%Q1.0,机器臂末端,扳机，工具启停
+BattVoltage,Real,%ID64,机器臂末端,电池输出电压
+BattCurrent,Real,%ID68,机器臂末端,电池输出电流
+SwapStation_Done,Bool,%I1.1,换电位,换电位换电完成
+CabinetDoorClosed,Bool,%I1.2,单元级,控制柜柜门关闭（不参与蓝图）
+Spare_DI_1,Bool,%I1.3,单元级,备用输入（不参与蓝图）
+TowerLamp_Green,Bool,%Q1.1,单元级,三色灯绿色（不参与蓝图）
+Spare_DQ_1,Bool,%Q1.2,单元级,备用输出（不参与蓝图）
+,,,,演示点表：KUKA 工具单元是需求文档定义的示例单元，本表地址为示意值，不是电气设计的真实地址。生成日期 2026-12-05。

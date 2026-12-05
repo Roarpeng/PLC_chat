@@ -6,7 +6,7 @@
 
 | 层 | 核心文件 | 职责 |
 |---|---|---|
-| 编译与回放内核 | `plc_engine/af/af_numbering.py`, `plc_engine/af/station/{spec,scope,frame,emit,graph,replay,source_map,build,lint}.py` | AF V3.0 `[uu][ee][t]` 编号、PackML 17 态与 3 模式、6 类通用 CM 驱动、`IoMapping` + `PLC_IO.xml` + `block-groups.json`、`AF-01 ~ AF-16` 合规门禁、多站回放与诊断定位 |
+| 编译与回放内核 | `plc_engine/af/station/{spec,scope,numbering,frame,emit,graph,replay,source_map,build,lint}.py` | AF V3.0 `[uu][ee][t]` 编号、PackML 17 态与 3 模式、6 类通用 CM 驱动、`IoMapping` + `PLC_IO.xml` + `block-groups.json`、`AF-01 ~ AF-16` 合规门禁、多站回放与诊断定位 |
 | 项目与蓝图服务 | `gateway/app/services/plc/blueprint_projects.py`, `station_review.py`, `blueprint_nl.py`, `blueprint_docs.py`, `blueprint_io_binder.py`, `blueprint_synthesizer.py` | 多格式工程资料（Excel IO / 博途 PDF / 上位机通信表 / DB 源）解析与溯源；两阶段 NL-to-Blueprint 合成（`/blueprint/analyze`、`/blueprint/generate`、3 轮自愈 + 确定性回退）；1 对 1 物理 IO 绑定与防捏造校验；多对话 3-way `rebase` |
 | 网关 API | `gateway/app/routers/station_workspace.py` | `/api/v1/plc/af-workspace/projects*` 全套端点（含 `/documents*`、`/io-bindings*`、`/host-comm/apply`、`/blueprint/analyze`、`/blueprint/generate`、回放对比与 V19 原生交付） |
 | 设计规范与前端入口 | `DESIGN.md`, `frontend/src/App.tsx`, `frontend/src/state/stationWorkspace.ts` | 工业制图设计系统 Token、响应式断点与 P2/P3 全套类型安全 API 客户端 |
@@ -32,8 +32,12 @@
 
 | 套件 | 命令 | 结果 |
 |---|---|---|
-| AF 核心、编译器、资料解析、NL 合成与 API 契约 | `cd plc_project; uv run pytest tests/unit/test_af_engine.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/contracts/test_blueprint_docs_and_io.py tests/contracts/test_blueprint_synthesizer.py -q` | **124 passed, 1 skipped** |
-| TIA Openness CLI (C#) | `cd plc_project; dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal` | **106 passed** |
+| Python 全量（含存量链冻结守卫 `test_greenfield_legacy_guard.py`；2026-12-05 复测） | `cd plc_project; uv run pytest -q` | **1339 passed, 2 skipped, 2 xfailed** |
+| AF 核心、编译器、资料解析、NL 合成与 API 契约 | `cd plc_project; uv run pytest tests/unit/test_af_engine.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/contracts/test_blueprint_docs_and_io.py tests/contracts/test_blueprint_synthesizer.py -q` | **126 passed, 1 skipped**（2026-12-05 复测） |
+| TIA Openness CLI (C#) | `cd plc_project; dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal` | **107 passed**（2026-12-05 复测） |
+| V19 原生构建（KUKA 工程，演示点表绑定 IO） | `cd plc_project; uv run python -m tools.build_station_v19 --workspace <绑定后的工作区> --output <目录> --name <工程名>` | **14 个阶段全部通过；首次编译 0 错误 13 警告，归档重开再编译 0 错误 1 警告**（2026-12-05，`evidence/kuka-tool-cell-v3-bound-demo-native-receipt.json`） |
+| V19 原生构建（KUKA 工程，HR001 真实点表，11/21 绑定） | 同上 | **14 个阶段全部通过；首次编译 0 错误 13 警告，归档重开再编译 0 错误 1 警告**（2026-12-05，`evidence/kuka-tool-cell-v3-hr001io-native-receipt.json`） |
+| 博途打印 PDF 变量表解析（HR001 `PLC_IO.pdf`，113 点） | 第 ③ 步的资料上传路径 `blueprint_docs.parse_tia_pdf_bytes` | **与 `PLCTags.xml` 逐点一致：名称、地址、数据类型 113/113，注释去掉空白后零差异** |
 | 前端类型与生产构建 | `cd plc_project/frontend; npm run build` (`tsc -b && vite build`) | **0 错误** |
 | 前端 4 步工作台与组件测试 | `cd plc_project/frontend; npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx src/shell/BlueprintSteps.test.tsx` | **12 passed** |
 | Microsoft Edge 端到端实测 | `edge-devtools` MCP (`http://localhost:5173/`, `1440x900` + 移动端视口) | **Console 0 报错 · Network 0 失败 · 无横向溢出** |

@@ -1,0 +1,201 @@
+{
+  "io_table": "kuka-tool-cell-demo-io-tags.csv",
+  "io_table_note": "demo table: illustrative addresses, not an electrical design",
+  "entries_in_table": 25,
+  "unused_entries": [
+    "CabinetDoorClosed",
+    "Spare_DI_1",
+    "TowerLamp_Green",
+    "Spare_DQ_1"
+  ],
+  "suggestion_summary": {
+    "total": 21,
+    "bound": 0,
+    "pending": 21,
+    "suggested_high": 21,
+    "conflicts": 0
+  },
+  "verdicts": [
+    {
+      "signal": "Dock1_ProtExt",
+      "expected_tag": "T1_GuardExtend",
+      "suggested_tag": "T1_GuardExtend",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock1_ProtRet",
+      "expected_tag": "T1_GuardRetract",
+      "suggested_tag": "T1_GuardRetract",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock1_ToolPosA",
+      "expected_tag": "T1_ToolPresentS1",
+      "suggested_tag": "T1_ToolPresentS1",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock1_ToolPosB",
+      "expected_tag": "T1_ToolPresentS2",
+      "suggested_tag": "T1_ToolPresentS2",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock2_ProtExt",
+      "expected_tag": "T2_GuardExtend",
+      "suggested_tag": "T2_GuardExtend",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock2_ProtRet",
+      "expected_tag": "T2_GuardRetract",
+      "suggested_tag": "T2_GuardRetract",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock2_ToolPosA",
+      "expected_tag": "T2_ToolPresentS1",
+      "suggested_tag": "T2_ToolPresentS1",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock2_ToolPosB",
+      "expected_tag": "T2_ToolPresentS2",
+      "suggested_tag": "T2_ToolPresentS2",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock3_ProtExt",
+      "expected_tag": "T3_GuardExtend",
+      "suggested_tag": "T3_GuardExtend",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock3_ProtRet",
+      "expected_tag": "T3_GuardRetract",
+      "suggested_tag": "T3_GuardRetract",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock3_ToolPosA",
+      "expected_tag": "T3_ToolPresentS1",
+      "suggested_tag": "T3_ToolPresentS1",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Dock3_ToolPosB",
+      "expected_tag": "T3_ToolPresentS2",
+      "suggested_tag": "T3_ToolPresentS2",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "EE_Clamp",
+      "expected_tag": "EE_Clamp",
+      "suggested_tag": "EE_Clamp",
+      "score": 0.98,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "EE_Unclamp",
+      "expected_tag": "EE_Unclamp",
+      "suggested_tag": "EE_Unclamp",
+      "score": 0.98,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "EE_Locked",
+      "expected_tag": "EE_ClampLocked",
+      "suggested_tag": "EE_ClampLocked",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "EE_ToolPin1",
+      "expected_tag": "EE_ToolPin1",
+      "suggested_tag": "EE_ToolPin1",
+      "score": 0.98,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "EE_ToolPin2",
+      "expected_tag": "EE_ToolPin2",
+      "suggested_tag": "EE_ToolPin2",
+      "score": 0.98,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "EE_Trigger",
+      "expected_tag": "EE_Trigger",
+      "suggested_tag": "EE_Trigger",
+      "score": 0.98,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Batt_Voltage",
+      "expected_tag": "BattVoltage",
+      "suggested_tag": "BattVoltage",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "Batt_Current",
+      "expected_tag": "BattCurrent",
+      "suggested_tag": "BattCurrent",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    },
+    {
+      "signal": "BattSt_SwapDone",
+      "expected_tag": "SwapStation_Done",
+      "suggested_tag": "SwapStation_Done",
+      "score": 0.94,
+      "confidence": "high",
+      "verdict": "correct"
+    }
+  ],
+  "guard_checks": {
+    "invented_address_not_in_table": "unsourced_io_address",
+    "direction_mismatch": "io_direction_mismatch",
+    "two_signals_one_address": "duplicate_io_address"
+  },
+  "bound": {
+    "io_binding": "bound",
+    "spec_hash": "ba229435a4ca559c48f0f0fc8a457f38e5a29dbe28417856ea040324e40d7093",
+    "source_sha256": "5b43931bb3c65c42cbf9b0c5ed3380db0df73556bf50af253db059954735c120",
+    "af_violations": [],
+    "tag_table_tags": 21,
+    "unbound_markers_in_io_mapping": 0
+  }
+}

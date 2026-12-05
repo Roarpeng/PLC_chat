@@ -63,8 +63,10 @@ python tools/devctl.py up web       # 前端 :5173
 
 ```bash
 cd plc_project
-uv run pytest tests/unit/test_af_engine.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/contracts/test_blueprint_docs_and_io.py tests/contracts/test_blueprint_synthesizer.py -q  # 124 passed, 1 skipped
-dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal  # 106 passed
+uv run pytest -q  # 全量：1339 passed, 2 skipped, 2 xfailed（含存量链冻结守卫 tests/unit/test_greenfield_legacy_guard.py）
+uv run pytest tests/unit/test_af_engine.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_compiler.py tests/unit/test_af_station_replay.py tests/contracts/test_blueprint_projects.py tests/contracts/test_af_workspace_api.py tests/contracts/test_blueprint_docs_and_io.py tests/contracts/test_blueprint_synthesizer.py -q  # AF 核心子集：126 passed, 1 skipped
+dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal  # 107 passed
+dotnet build industrial/tia_openness_cli/src/TiaOpenness.Server/TiaOpenness.Server.csproj -c Release  # 改过 C# 源码后必须执行：原生构建用的是 Release，dotnet test 只产出 Debug
 cd frontend && npm run build && npx vitest run --config vite.config.ts src/shell/BlueprintWorkspace.test.tsx src/shell/BlueprintSteps.test.tsx  # tsc/vite + 12 passed
 ```
 
@@ -74,7 +76,7 @@ cd frontend && npm run build && npx vitest run --config vite.config.ts src/shell
 
 「场景回放」用相同的扫描输入比较已保存版本与草稿，自动定位首次差异，并可查看机器人命令。内置 KUKA 正常任务和换电续作场景，其他工站可编辑 JSON 扫描输入。「工程详情」提供 YAML、SCL、信号和报警表，源码仍可直接编辑与导入。
 
-版本快照与构建回执保存在 `af-workspace/.studio/`，页面刷新后会恢复当前工程入口、步骤和本机草稿。历史版本先载入为草稿，审查保存后应用。原生构建只接受已保存的版本，新建 V19 工程后提供归档下载与 SHA-256 校验。交付记录同时核对规格哈希和生成源码哈希。现场 IO 绑定和 PLC/PLCSIM 运行验收待后续完成。
+版本快照与构建回执保存在 `af-workspace/.studio/`，页面刷新后会恢复当前工程入口、步骤和本机草稿。历史版本先载入为草稿，审查保存后应用。原生构建只接受已保存的版本，新建 V19 工程后提供归档下载与 SHA-256 校验。交付记录同时核对规格哈希和生成源码哈希。IO 绑定链路已跑通到 V19 原生归档：完整绑定（21/21）用的是一份演示点表，地址是示意值（`evidence/kuka-tool-cell-v3-bound-demo-native-receipt.json`）；HR001 的真实点表只对上了 11/21 个信号（`evidence/kuka-tool-cell-v3-hr001io-native-receipt.json`）。现场 IO 绑定和 PLC/PLCSIM 运行验收待后续完成。
 
 预检输出 `generated/source-map.json`，可按 SCL 行号定位到 YAML 步骤。`plc_engine.af.station.replay.StationReplay` 使用同一份解析后的工站规格做离线步序回放；这只验证工艺决策和命令顺序，现场驱动及 PLC 扫描结果待后续验收。
 

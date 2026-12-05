@@ -57,6 +57,8 @@
 
 原生编译需要本机装了博途 V19，并且已经确认过 Openness 的访问授权。
 
+改过 `industrial/tia_openness_cli` 的 C# 源码后，要先执行 `dotnet build industrial/tia_openness_cli/src/TiaOpenness.Server/TiaOpenness.Server.csproj -c Release`。原生构建优先使用 Release 二进制，而 `dotnet test` 只产出 Debug。
+
 也可启动网关和前端后进入「工站工程工作台」，地址 `http://127.0.0.1:5173/?workspace=station`。页面读取仓库根目录 `af-workspace/` 的同一份规格，左侧选择工站和步骤，中央审查行为与修改提案，工程详情中可看 YAML、SCL、信号和报警。
 
 输入“完成反馈连续保持半秒”可修改所选步骤的确认时间，也可用参数表编辑名称、等待条件、超时和后继步骤。自然语言解析目前支持明确的单项时间或名称修改，含糊请求会返回补充提示。提案预检通过后展示前后值、基准版本、同名步骤和 YAML 差异，点击「保存为新版本」才修改工程。若其他编辑器更新了规格，旧版本保存会被拒绝。
@@ -143,6 +145,39 @@
 
 ## 8. 边界与下一步
 
+### 2026-12-05 冻结链守卫修复、IO 绑定端到端与原生交付修复
+
+- `b7a6fd6`（12-02）把 AF V3.0 `[uu][ee][t]` 编号规则追加进了 `plc_engine/af/af_numbering.py`。这个文件在存量链零 diff 冻结清单里（`docs/greenfield/02-architecture.md` §2.3「一行不动、不删除、不再开发」），`test_greenfield_legacy_guard.py` 从该提交起失败。
+- 修法是迁出，不是刷新基线：编号规则原样搬到 `plc_engine/af/station/numbering.py`，只借用冻结文件的 `AfObNumbers`；`af_numbering.py` 恢复为基线字节，sha256 与 `legacy_baseline.json` 一致，基线清单没有改动。
+- 后端全量测试：1339 通过、2 项缺官方 AF V1.2 启动模板而跳过、2 项已知缺陷预期失败，0 失败，耗时 231.94 秒（含当天新增的 5 条测试：原生构建回执 3 条、IO 绑定类型校验 2 条）。README 的测试段从只列 AF 子集改为先列全量。
+
+**IO 绑定端到端（第 ③→④ 步）**
+
+- 仓库里没有 KUKA 单元的真实 IO 表，接口文档第 8 节只有逻辑信号清单。这次用一份演示点表 `evidence/kuka-tool-cell-demo-io-tags.csv` 跑通，地址是示意值，不是电气设计的真实地址。表里 25 个点位，其中 4 个是不参与蓝图的干扰点。
+- 绑定走的是第 ③ 步的服务函数：推荐 21/21 正确且高置信，干扰点全部没有被使用；臆造地址、方向不符、两个信号占同一地址这三项都被拒，错误码分别是 `unsourced_io_address`、`io_direction_mismatch`、`duplicate_io_address`。绑定在独立的副本上做，`af-workspace/` 没有改动。
+- 原生构建产物是 `evidence/KUKA_ToolCell_AF_v3_bound_demo_20261205.zap19`（SHA-256 `c030b9095e75fdd7ac1b1e1714f2cda99879f21e6075c05da34b3917b0cfe5f3`）和 `evidence/kuka-tool-cell-v3-bound-demo-native-receipt.json`。博途 V19 的 14 个阶段全部通过，`PLC_IO.xml` 导入成功；首次编译 0 错误 13 警告，目录分组后归档重开再编译 0 错误 1 警告；42 个程序块齐全，OB 编号符合 `[uu][ee][t]`。生成的程序没有在 PLC 或仿真上运行。
+
+**原生交付路径上此前没有被真机验证过的问题**
+
+- Release 桥接二进制停在 12-01，不含 12-02 加入的变量表导入。原生构建优先用 Release，`dotnet test` 只产出 Debug，所以 C# 的 106 项测试通过并不代表原生构建用的是新代码。
+- V3.0 的中央 OB 叫 `Main` / `Startup`。带分组导入时 `ImportOptions.Override` 覆盖不到根组里出厂默认的 OB1，博途报重名。离线构建现在在导入 OB 之前清除新建工程里的同名默认块，回执多一个 `defaults` 阶段。
+- 目录分组用「导出 → 删除 → 再导入」移动块。被移走块的引用方随即变成未编译状态，轮到它时导不出，第一次运行 36 个块里有 10 个失败。现在移动失败时先编译再重试一次。
+- 后两个问题与 IO 绑定无关。`b7a6fd6`（12-02）之后的 V3.0 产物此前没有做过原生构建，仓库和界面作业记录里上一份回执都是 12-01 或更早。修复后用规范的 `af-workspace/`（未绑定）重建也通过：13 个阶段全部通过，首次编译 0 错误 12 警告，归档重开再编译 0 错误 0 警告，回执在 `evidence/kuka-tool-cell-v3-unbound-native-receipt.json`。
+- 遗留一条警告没有完全定位：绑定工程归档重开再编译时报「使用了硬件组态中不存在的输入/输出」。未绑定工程没有这条警告，所以它来自绑定的 IO 地址。HR001 真实点表那次的来源是明确的（见下一节）；演示点表那次的具体地址没有定位。
+
+**真实 IO 表（HR001 的 `PLC_IO`）**
+
+- 用户提供的是 HR001 的博途打印版变量表 `PLC_IO.pdf`（113 个点位，SHA-256 `aa1acfe3d0fb1ba47928bc7720f2ce55f2332116a059c48a65f7e2476a8adb2e`），走的是工作台的博途 PDF 解析路径。解析结果与同目录 `PLCTags.xml` 逐点核对：名称、地址、数据类型 113 个全部一致，注释去掉空白后零差异（打印件在换行处多出空格）。
+- 这张表和蓝图不是同一套设计，需求文档写明不沿用 HR001 工程。HR001 只有 A、B 两个工位有在位检测和夹紧缸，没有电池电压、电流模拟量，没有换电位和扳机。所以 21 个逻辑信号只绑了语义站得住的 11 个：快换盘 3 个对应 Z7（`QZ07ExtEvt`、`QZ07RetEvt`、`IZ07ExtPos`），1、2 号工具位对应 A、B 工位（`AStation_ToolOn1/2`、`BStation_ToolOn1/2`、`QZ04ExtEvt/RetEvt`、`QZ03ExtEvt/RetEvt`）。其余 10 个保持未绑定，原因逐条记在 `evidence/kuka-tool-cell-hr001io-bind-report.json`。工具识别针和扳机各有近似候选，要确认后再绑。
+- 推荐器在真实数据上召回很低：21 个信号只有 1 个得到高置信推荐。`EE_Clamp`「快换盘夹紧」和 `QZ07ExtEvt`「快换盘锁紧电磁阀」是同一个动作，因为「夹紧」「锁紧」字面不同、中文又没有分词，得分不到 0.05。另有几个低分推荐是错的，把 1 号工具位的传感器推荐成了 B 工位。演示点表上的 21/21 是因为注释照抄了蓝图标签。改进推荐器之前，真实项目的第 ③ 步要靠人工在下拉框里选。
+- 真实数据暴露了绑定器的一个漏洞，已修复：应用绑定时只校验地址格式、方向和来源，不校验点位的数据类型，Bool 信号可以绑到 `%IW10` 这样的 Int 字。现在类型不兼容报 `io_type_mismatch`，手工地址的形态也要与类型一致（`io_address_form_mismatch`）。变量表同时改为沿用点表的数据类型：Real 信号读 Int 字点位时，PLC 里的点位仍是 Int。
+- 原生构建通过：`evidence/KUKA_ToolCell_AF_v3_hr001io_20261205.zap19`（SHA-256 `45007730c954bbd1801b66d0584ba943403f9386f9b8a52844e98129c8010ef6`）和 `evidence/kuka-tool-cell-v3-hr001io-native-receipt.json`。14 个阶段全部通过，首次编译 0 错误 13 警告，归档重开再编译 0 错误 1 警告。回执里 `io_binding` 如实记为 `pending`。那条警告在这次来源明确：HR001 的点位在 `%I2`–`%I3`、`%Q4`–`%Q5`，离线工程只建了 CPU，这些地址超出 1511C 自带的 IO 范围。真实机床上它们接在扩展模块上。
+
+**PLCSIM**
+
+- 本机 PLCSIM Advanced V8.0 可用：API 装配、仿真引擎、虚拟网卡都在，注册实例成功（许可有效），`PowerOn()` 9 秒进入 Booting。
+- 生成的程序仍然没有运行过。装载程序只能通过博途下载，桥接程序没有下载命令，要用 Openness 的 `DownloadProvider` 新开发。仿真实例与工程 CPU 型号如何匹配、实例 IP 与虚拟网卡如何绑定，都还没有验证。
+
 ### 2026-11-30 项目蓝图工作台全量开发与多端验证
 
 依据仓库根目录 `docs/af_plc_blueprint_requirements.html`，在工站编译器与单站工作台基础上完成了**项目蓝图工作台**全量开发（详述见 [30-blueprint-workbench.md](./30-blueprint-workbench.md)）：
@@ -171,14 +206,14 @@
 没做到的：
 
 - 没有在 PLC 或仿真上运行过；离线回放、浏览器预检和博途原生编译不能代替运行验收。
-- IO 没有绑定。`FC_ST60_IO` 是空的，信号映像数据块没有任何读写。
+- 现场 IO 没有完整绑定。`af-workspace/` 里的规范工程信号表没有地址。HR001 真实点表只对上了 11/21 个信号（见 2026-12-05 条目），其余 10 个在 HR001 上没有对应点位。完整绑定的样例用的是演示点表，地址是示意值。
 - 上位机接口块 `DB_Host` 是按字段清单拟的，不是上位机实际提供的那块 DB。换电位只有一个占位信号。
 - 图检查只查跳转目标、可达性和走不出的环，没有孤立步检查，也没有自动归航。
 - 每次原生验收都新建一个工程，没有按块哈希做增量同步。
 - 报警历史和请求流水号断电后是否保持，没有验证。接口文档里说的 16 条请求记录没有实现，目前只保留最近一个请求编号。
 - v3.0 骨架里的模式、互锁、归航三个块没有单独生成，相关逻辑都在 `FB_ST60_Auto` 里。
 - `af-workspace/` 还是产品仓库里的普通目录，没有做成独立的 Git 仓库，也没有提交与回退引擎。
-- Agent、气泡内 SVG、OPC UA、EPLAN 解析没有开始。
+- 蓝图对话的 NL 合成（`blueprint_nl.py`、`blueprint_synthesizer.py`）和多格式资料解析（`blueprint_docs.py`）已经实现并有契约测试。Git 提交与回退引擎、EPLAN 解析、OPC UA 客户端没有开始。气泡内 SVG 改成了 React Flow 画布。
 
 实现时有几处是按默认做法定的，清单在接口文档第 10 节，需要逐条确认。
 

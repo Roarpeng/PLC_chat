@@ -1,0 +1,1096 @@
+{
+  "scope": "Automation Framework V3.0 (Unit / EM / CM, [uu][ee][t])",
+  "cell": "KUKA_ToolCell",
+  "tia_version": "V19",
+  "cpu": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5",
+  "spec_hash": "59d1fcc5d6150415dbd71cffaebe29f4385e0f095d6da6285a5b67b56499ffb4",
+  "io_binding": "pending",
+  "runtime": "not_executed",
+  "source_sha256": "8c8d601772032405a7e4ae0d1cc31dfccc335a362af1f3653bf9ac2ade24d90c",
+  "ob_sha256": {
+    "Main": "0cfe7055a2f54479d70ba47abaf088052f74981a004e179b891c3344051cb4cc",
+    "Startup": "713c3ab11ff4935555c3ee7defdb0217cb751b25d2a2ee2bd58ee965bc2ef793",
+    "U1_ST60_Startup": "70e678d0400a4a14802f41526364a00e9c4e4d6b457c93004ae45c3fba95e621",
+    "U1_ST60_Main": "2fa8e5b63bc5f796026f75cb10aee669d31ef93cc793c4978cb19963a6f3f956",
+    "U1Em1_ST60_Startup": "ee706806df85c35305db61bb642f6a4292ee9e20258002807da5c419a8797c45",
+    "U1Em1_ST60_Main": "57092fbf8a08c02222f57a779a37fe1e0b2fa6ece32c7376383b40baca199c7b"
+  },
+  "expected_types": [
+    "UDT_RobotCmd",
+    "UDT_RobotSts",
+    "UDT_AF_Alarm",
+    "AF_typeUnitStatus",
+    "AF_typeUnitCommands",
+    "AF_typeEmInterface",
+    "AF_typeInputBool",
+    "AF_typeInputReal",
+    "AF_typeOutputBool",
+    "AF_typeActuator2Pos",
+    "AF_typeBatteryMon",
+    "AF_typeDock",
+    "AF_typeReqId",
+    "AF_typeRobotJob",
+    "AF_typeToolId"
+  ],
+  "expected_obs": {
+    "Main": 1,
+    "Startup": 100,
+    "U1_ST60_Startup": 11002,
+    "U1_ST60_Main": 11003,
+    "U1Em1_ST60_Startup": 11016,
+    "U1Em1_ST60_Main": 11017
+  },
+  "ok": true,
+  "native": {
+    "ok": true,
+    "stages": [
+      {
+        "stage": "create",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO\\KUKA_ToolCell_HR001_IO.ap19",
+          "projectName": "KUKA_ToolCell_HR001_IO",
+          "api": "Projects.Create(DirectoryInfo, String)",
+          "message": "Created via Projects.Create(DirectoryInfo, String)"
+        }
+      },
+      {
+        "stage": "device",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "api": "Devices.CreateWithItem(typeIdentifier, name, deviceName)",
+          "deviceName": "AcceptancePLC",
+          "typeIdentifier": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5",
+          "orderNumber": "6ES7 511-1AK01-0AB0",
+          "version": "V2.5",
+          "message": "Device 'AcceptancePLC' (OrderNumber:6ES7 511-1AK01-0AB0/V2.5) created successfully."
+        }
+      },
+      {
+        "stage": "tag_table",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\PLC_IO.xml",
+          "overwrite": true,
+          "kind": "tags",
+          "importedNames": [
+            "PLC_IO"
+          ],
+          "api": "Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 tags item(s): PLC_IO."
+        }
+      },
+      {
+        "stage": "source",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "sclPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO.scl",
+          "sourceName": "KUKA_ToolCell_HR001_IO.scl",
+          "overwrite": true,
+          "generatedNames": [],
+          "api": "ExternalSourceGroup.ExternalSources.CreateFromFile + GenerateBlocksFromSource",
+          "message": "Generated blocks from KUKA_ToolCell_HR001_IO.scl (GenerateBlocksFromSource)."
+        }
+      },
+      {
+        "stage": "defaults",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "removed": [
+            "Main"
+          ]
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\ob\\Main.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "Main"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): Main."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\ob\\Startup.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "Startup"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): Startup."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\ob\\U1_ST60_Startup.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "U1_ST60_Startup"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): U1_ST60_Startup."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\ob\\U1_ST60_Main.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "U1_ST60_Main"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): U1_ST60_Main."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\ob\\U1Em1_ST60_Startup.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "U1Em1_ST60_Startup"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): U1Em1_ST60_Startup."
+        }
+      },
+      {
+        "stage": "ob",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "xmlPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\ob\\U1Em1_ST60_Main.xml",
+          "overwrite": true,
+          "kind": "block",
+          "importedNames": [
+            "U1Em1_ST60_Main"
+          ],
+          "api": "BlockGroup.Blocks.Import(FileInfo, ImportOptions.Override)",
+          "message": "Imported 1 item(s): U1Em1_ST60_Main."
+        }
+      },
+      {
+        "stage": "compile",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "apiAvailable": true,
+          "state": "Warning",
+          "errorCount": 0,
+          "warningCount": 13,
+          "messages": [
+            {
+              "state": "Warning",
+              "path": "5",
+              "line": "",
+              "description": "The parameter '#o_diCount' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "20",
+              "line": "",
+              "description": "The parameter '#o_bActive' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "64",
+              "line": "",
+              "description": "The parameter '#o_bTimeout' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "30",
+              "line": "",
+              "description": "The parameter '#o_bError' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "31",
+              "line": "",
+              "description": "The parameter '#o_bError' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "32",
+              "line": "",
+              "description": "The parameter '#o_bError' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "20",
+              "line": "",
+              "description": "The parameter '#o_tEffJobTime' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "26",
+              "line": "",
+              "description": "The parameter '#o_tEffJobTime' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "29",
+              "line": "",
+              "description": "The parameter '#o_tEffJobTime' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "34",
+              "line": "",
+              "description": "The parameter '#o_bLowBattery' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "45",
+              "line": "",
+              "description": "The parameter '#o_diSwapCount' might not be initialized."
+            },
+            {
+              "state": "Warning",
+              "path": "286",
+              "line": "",
+              "description": "The sign or the accuracy of the value may be lost."
+            },
+            {
+              "state": "Warning",
+              "path": "",
+              "line": "",
+              "description": "Inputs or outputs are used that do not exist in the configured hardware."
+            }
+          ],
+          "inconsistentBlocks": [
+            "Compiling finished (errors: 0; warnings: 13)"
+          ],
+          "message": "Compile State=Warning errors=0 warnings=13"
+        }
+      },
+      {
+        "stage": "organize",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "moved": [
+            {
+              "block": "AF_UnitModeStateManager",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "CentralFunctions",
+              "group": "01_CentralFunctions",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "CentralFunctions_DB",
+              "group": "01_CentralFunctions",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "CentralFunctions_Init",
+              "group": "01_CentralFunctions",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "DB_AF_OPC_Diag",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "DB_Host",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "DB_Robot",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "Data",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "FB_AF_Actuator2Pos",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "FB_AF_Alarm",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "FB_AF_BatteryMon",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "FB_AF_Dock",
+              "group": "99_Library",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "FB_AF_ReqId",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "FB_AF_RobotJob",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "FB_AF_ToolId",
+              "group": "99_Library",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "HmiControlInterface",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "IoImage",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "IoMapping",
+              "group": "00_Global",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1Em1_ST60_Alarms",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1Em1_ST60_CallEquipment",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1Em1_ST60_CallEquipment_DB",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1Em1_ST60_CollectAlarms",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1Em1_ST60_Config",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1Em1_ST60_ControlNodes",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1Em1_ST60_HmiInterface",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1Em1_ST60_Init",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1Em1_ST60_Sequence",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1Em1_ST60_Sequence_DB",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1Em1_ST60_StepToString",
+              "group": "02_Units/U1_ST60/U1Em1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1_ST60_Alarms",
+              "group": "02_Units/U1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1_ST60_CallUnit",
+              "group": "02_Units/U1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1_ST60_CallUnit_DB",
+              "group": "02_Units/U1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "U1_ST60_Config",
+              "group": "02_Units/U1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "U1_ST60_Init",
+              "group": "02_Units/U1_ST60",
+              "ok": true,
+              "retried": true
+            },
+            {
+              "block": "Unit1Ems",
+              "group": "02_Units/U1_ST60",
+              "ok": true,
+              "retried": false
+            },
+            {
+              "block": "Units",
+              "group": "00_Global",
+              "ok": true,
+              "retried": false
+            }
+          ]
+        }
+      },
+      {
+        "stage": "compile_organized",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "apiAvailable": true,
+          "state": "Warning",
+          "errorCount": 0,
+          "warningCount": 1,
+          "messages": [
+            {
+              "state": "Warning",
+              "path": "",
+              "line": "",
+              "description": "Inputs or outputs are used that do not exist in the configured hardware."
+            }
+          ],
+          "inconsistentBlocks": [
+            "Compiling finished (errors: 0; warnings: 1)"
+          ],
+          "message": "Compile State=Warning errors=0 warnings=1"
+        }
+      },
+      {
+        "stage": "save",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO\\KUKA_ToolCell_HR001_IO.ap19",
+          "projectName": "KUKA_ToolCell_HR001_IO",
+          "message": "Project saved."
+        }
+      },
+      {
+        "stage": "archive",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO\\KUKA_ToolCell_HR001_IO.ap19",
+          "archivePath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\archive\\KUKA_ToolCell_HR001_IO.zap19",
+          "message": "Project archived to C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\archive\\KUKA_ToolCell_HR001_IO.zap19"
+        }
+      },
+      {
+        "stage": "close",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "api": "Project.Close()",
+          "message": "Project closed."
+        }
+      },
+      {
+        "stage": "reopen",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "projectPath": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO\\KUKA_ToolCell_HR001_IO.ap19",
+          "projectName": "KUKA_ToolCell_HR001_IO",
+          "plcName": "AcceptancePLC",
+          "deviceName": "AcceptancePLC",
+          "message": "Project opened via TIA Openness."
+        }
+      },
+      {
+        "stage": "blocks",
+        "ok": true,
+        "result": {
+          "ok": true,
+          "plcName": "AcceptancePLC",
+          "count": 42,
+          "blocks": [
+            {
+              "name": "Main",
+              "type": "OB",
+              "path": "01_CentralFunctions/Main",
+              "programmingLanguage": "LAD",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "Startup",
+              "type": "OB",
+              "path": "01_CentralFunctions/Startup",
+              "programmingLanguage": "LAD",
+              "number": 100,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Main",
+              "type": "OB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Main",
+              "programmingLanguage": "LAD",
+              "number": 11017,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Startup",
+              "type": "OB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Startup",
+              "programmingLanguage": "LAD",
+              "number": 11016,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_Main",
+              "type": "OB",
+              "path": "02_Units/U1_ST60/U1_ST60_Main",
+              "programmingLanguage": "LAD",
+              "number": 11003,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_Startup",
+              "type": "OB",
+              "path": "02_Units/U1_ST60/U1_ST60_Startup",
+              "programmingLanguage": "LAD",
+              "number": 11002,
+              "knowHowProtected": false
+            },
+            {
+              "name": "AF_UnitModeStateManager",
+              "type": "FB",
+              "path": "99_Library/AF_UnitModeStateManager",
+              "programmingLanguage": "SCL",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "CentralFunctions",
+              "type": "FB",
+              "path": "01_CentralFunctions/CentralFunctions",
+              "programmingLanguage": "SCL",
+              "number": 12,
+              "knowHowProtected": false
+            },
+            {
+              "name": "CentralFunctions_Init",
+              "type": "FC",
+              "path": "01_CentralFunctions/CentralFunctions_Init",
+              "programmingLanguage": "SCL",
+              "number": 6,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Actuator2Pos",
+              "type": "FB",
+              "path": "99_Library/FB_AF_Actuator2Pos",
+              "programmingLanguage": "SCL",
+              "number": 2,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Alarm",
+              "type": "FB",
+              "path": "99_Library/FB_AF_Alarm",
+              "programmingLanguage": "SCL",
+              "number": 3,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_BatteryMon",
+              "type": "FB",
+              "path": "99_Library/FB_AF_BatteryMon",
+              "programmingLanguage": "SCL",
+              "number": 4,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_Dock",
+              "type": "FB",
+              "path": "99_Library/FB_AF_Dock",
+              "programmingLanguage": "SCL",
+              "number": 8,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_ReqId",
+              "type": "FB",
+              "path": "99_Library/FB_AF_ReqId",
+              "programmingLanguage": "SCL",
+              "number": 5,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_RobotJob",
+              "type": "FB",
+              "path": "99_Library/FB_AF_RobotJob",
+              "programmingLanguage": "SCL",
+              "number": 6,
+              "knowHowProtected": false
+            },
+            {
+              "name": "FB_AF_ToolId",
+              "type": "FB",
+              "path": "99_Library/FB_AF_ToolId",
+              "programmingLanguage": "SCL",
+              "number": 7,
+              "knowHowProtected": false
+            },
+            {
+              "name": "IoMapping",
+              "type": "FC",
+              "path": "00_Global/IoMapping",
+              "programmingLanguage": "SCL",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_CallEquipment",
+              "type": "FB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_CallEquipment",
+              "programmingLanguage": "SCL",
+              "number": 11,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_CollectAlarms",
+              "type": "FC",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_CollectAlarms",
+              "programmingLanguage": "SCL",
+              "number": 3,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Init",
+              "type": "FC",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Init",
+              "programmingLanguage": "SCL",
+              "number": 4,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Sequence",
+              "type": "FB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Sequence",
+              "programmingLanguage": "SCL",
+              "number": 10,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_StepToString",
+              "type": "FC",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_StepToString",
+              "programmingLanguage": "SCL",
+              "number": 5,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_CallUnit",
+              "type": "FB",
+              "path": "02_Units/U1_ST60/U1_ST60_CallUnit",
+              "programmingLanguage": "SCL",
+              "number": 9,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_Init",
+              "type": "FC",
+              "path": "02_Units/U1_ST60/U1_ST60_Init",
+              "programmingLanguage": "SCL",
+              "number": 2,
+              "knowHowProtected": false
+            },
+            {
+              "name": "CentralFunctions_DB",
+              "type": "DB",
+              "path": "01_CentralFunctions/CentralFunctions_DB",
+              "programmingLanguage": "DB",
+              "number": 18,
+              "knowHowProtected": false
+            },
+            {
+              "name": "Data",
+              "type": "DB",
+              "path": "00_Global/Data",
+              "programmingLanguage": "DB",
+              "number": 4,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_AF_OPC_Diag",
+              "type": "DB",
+              "path": "00_Global/DB_AF_OPC_Diag",
+              "programmingLanguage": "DB",
+              "number": 1,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_Host",
+              "type": "DB",
+              "path": "00_Global/DB_Host",
+              "programmingLanguage": "DB",
+              "number": 2,
+              "knowHowProtected": false
+            },
+            {
+              "name": "DB_Robot",
+              "type": "DB",
+              "path": "00_Global/DB_Robot",
+              "programmingLanguage": "DB",
+              "number": 3,
+              "knowHowProtected": false
+            },
+            {
+              "name": "HmiControlInterface",
+              "type": "DB",
+              "path": "00_Global/HmiControlInterface",
+              "programmingLanguage": "DB",
+              "number": 5,
+              "knowHowProtected": false
+            },
+            {
+              "name": "IoImage",
+              "type": "DB",
+              "path": "00_Global/IoImage",
+              "programmingLanguage": "DB",
+              "number": 6,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Alarms",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Alarms",
+              "programmingLanguage": "DB",
+              "number": 15,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_CallEquipment_DB",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_CallEquipment_DB",
+              "programmingLanguage": "DB",
+              "number": 17,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Config",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Config",
+              "programmingLanguage": "DB",
+              "number": 12,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_ControlNodes",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_ControlNodes",
+              "programmingLanguage": "DB",
+              "number": 13,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_HmiInterface",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_HmiInterface",
+              "programmingLanguage": "DB",
+              "number": 14,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1Em1_ST60_Sequence_DB",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1Em1_ST60/U1Em1_ST60_Sequence_DB",
+              "programmingLanguage": "DB",
+              "number": 16,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_Alarms",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1_ST60_Alarms",
+              "programmingLanguage": "DB",
+              "number": 8,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_CallUnit_DB",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1_ST60_CallUnit_DB",
+              "programmingLanguage": "DB",
+              "number": 11,
+              "knowHowProtected": false
+            },
+            {
+              "name": "U1_ST60_Config",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/U1_ST60_Config",
+              "programmingLanguage": "DB",
+              "number": 9,
+              "knowHowProtected": false
+            },
+            {
+              "name": "Unit1Ems",
+              "type": "DB",
+              "path": "02_Units/U1_ST60/Unit1Ems",
+              "programmingLanguage": "DB",
+              "number": 10,
+              "knowHowProtected": false
+            },
+            {
+              "name": "Units",
+              "type": "DB",
+              "path": "00_Global/Units",
+              "programmingLanguage": "DB",
+              "number": 7,
+              "knowHowProtected": false
+            }
+          ],
+          "byType": {
+            "OB": 6,
+            "FB": 12,
+            "DB": 18,
+            "FC": 6
+          }
+        }
+      }
+    ],
+    "project": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO\\KUKA_ToolCell_HR001_IO.ap19",
+    "_exit_code": 0
+  },
+  "compile": {
+    "state": "Warning",
+    "errorCount": 0,
+    "warningCount": 13,
+    "messages": [
+      {
+        "state": "Warning",
+        "path": "5",
+        "line": "",
+        "description": "The parameter '#o_diCount' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "20",
+        "line": "",
+        "description": "The parameter '#o_bActive' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "64",
+        "line": "",
+        "description": "The parameter '#o_bTimeout' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "30",
+        "line": "",
+        "description": "The parameter '#o_bError' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "31",
+        "line": "",
+        "description": "The parameter '#o_bError' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "32",
+        "line": "",
+        "description": "The parameter '#o_bError' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "20",
+        "line": "",
+        "description": "The parameter '#o_tEffJobTime' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "26",
+        "line": "",
+        "description": "The parameter '#o_tEffJobTime' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "29",
+        "line": "",
+        "description": "The parameter '#o_tEffJobTime' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "34",
+        "line": "",
+        "description": "The parameter '#o_bLowBattery' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "45",
+        "line": "",
+        "description": "The parameter '#o_diSwapCount' might not be initialized."
+      },
+      {
+        "state": "Warning",
+        "path": "286",
+        "line": "",
+        "description": "The sign or the accuracy of the value may be lost."
+      },
+      {
+        "state": "Warning",
+        "path": "",
+        "line": "",
+        "description": "Inputs or outputs are used that do not exist in the configured hardware."
+      }
+    ]
+  },
+  "expected_program_blocks": [
+    "AF_UnitModeStateManager",
+    "CentralFunctions",
+    "CentralFunctions_DB",
+    "CentralFunctions_Init",
+    "DB_AF_OPC_Diag",
+    "DB_Host",
+    "DB_Robot",
+    "Data",
+    "FB_AF_Actuator2Pos",
+    "FB_AF_Alarm",
+    "FB_AF_BatteryMon",
+    "FB_AF_Dock",
+    "FB_AF_ReqId",
+    "FB_AF_RobotJob",
+    "FB_AF_ToolId",
+    "HmiControlInterface",
+    "IoImage",
+    "IoMapping",
+    "Main",
+    "Startup",
+    "U1Em1_ST60_Alarms",
+    "U1Em1_ST60_CallEquipment",
+    "U1Em1_ST60_CallEquipment_DB",
+    "U1Em1_ST60_CollectAlarms",
+    "U1Em1_ST60_Config",
+    "U1Em1_ST60_ControlNodes",
+    "U1Em1_ST60_HmiInterface",
+    "U1Em1_ST60_Init",
+    "U1Em1_ST60_Main",
+    "U1Em1_ST60_Sequence",
+    "U1Em1_ST60_Sequence_DB",
+    "U1Em1_ST60_Startup",
+    "U1Em1_ST60_StepToString",
+    "U1_ST60_Alarms",
+    "U1_ST60_CallUnit",
+    "U1_ST60_CallUnit_DB",
+    "U1_ST60_Config",
+    "U1_ST60_Init",
+    "U1_ST60_Main",
+    "U1_ST60_Startup",
+    "Unit1Ems",
+    "Units"
+  ],
+  "missing_blocks": [],
+  "ob_numbers": {
+    "Main": 1,
+    "Startup": 100,
+    "U1_ST60_Startup": 11002,
+    "U1_ST60_Main": 11003,
+    "U1Em1_ST60_Startup": 11016,
+    "U1Em1_ST60_Main": 11017
+  },
+  "wrong_ob_numbers": {},
+  "project": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\KUKA_ToolCell_HR001_IO\\KUKA_ToolCell_HR001_IO.ap19",
+  "archive": "C:\\Users\\vboxuser\\AppData\\Local\\Temp\\af-real-io-20261205\\native\\archive\\KUKA_ToolCell_HR001_IO.zap19",
+  "archive_sha256": "45007730c954bbd1801b66d0584ba943403f9386f9b8a52844e98129c8010ef6",
+  "compile_after_reopen": {
+    "state": "Warning",
+    "errorCount": 0,
+    "warningCount": 1,
+    "messages": [
+      {
+        "state": "Warning",
+        "path": "",
+        "line": "",
+        "description": "Inputs or outputs are used that do not exist in the configured hardware."
+      }
+    ]
+  },
+  "tia_instances_stopped": []
+}
