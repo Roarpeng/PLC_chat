@@ -41,6 +41,18 @@ public class OfflineProjectBuildTests
     }
 
     [Fact]
+    public void DeletingFactoryDefaultBlocksFailsClosedWithoutAnOpenProject()
+    {
+        using var connection = new TiaConnection();
+        var projects = new ProjectService(connection);
+        var result = new BlockService(projects).DeleteBlocksAnywhere(new[] { "Main", " Startup " });
+        Assert.False(result.Ok);
+        Assert.Empty(result.Removed);
+        Assert.Contains("No project open", result.Error!);
+        Assert.False(connection.IsConnected);
+    }
+
+    [Fact]
     public void MissingTagTableOrGroupMapFailsClosedBeforeConnectingToPortal()
     {
         var root = Path.Combine(Path.GetTempPath(), "tool-cell-" + Guid.NewGuid().ToString("N"));

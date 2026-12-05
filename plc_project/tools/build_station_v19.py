@@ -78,6 +78,19 @@ def write_obs(compiled: dict, output: Path) -> list[Path]:
     return paths
 
 
+def _stage_failure(result: dict) -> str:
+    """Message of the first failed native stage. ``organize`` has no overall error; it records failures per block."""
+    failed = next((stage for stage in result.get("stages", []) if not stage.get("ok")), {})
+    failed_result = failed.get("result") or {}
+    failure = failed_result.get("error") or {}
+    if not failure and failed_result.get("moved"):
+        failure = {"message": "; ".join(
+            f"{item['block']} → {item['group']}: {item.get('error')}"
+            for item in failed_result["moved"] if not item.get("ok")
+        )}
+    return f"{failed.get('stage', '原生构建')}阶段失败：{failure.get('message') or result.get('error') or failure}"
+
+
 def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dict:
     output = output.resolve()
     project_dir = output / name
@@ -135,9 +148,7 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
         program_blocks = sorted(set(compiled["manifest"]["blocks"]) - set(compiled["manifest"]["types"]) | set(expected_obs))
         receipt["expected_program_blocks"] = program_blocks
         if not receipt["ok"]:
-            failed = next((stage for stage in result.get("stages", []) if not stage.get("ok")), {})
-            failure = (failed.get("result") or {}).get("error") or {}
-            receipt["error"] = f"{failed.get('stage', '原生构建')}阶段失败：{failure.get('message') or result.get('error') or failure}"
+            receipt["error"] = _stage_failure(result)
         else:
             listing = stages.get("blocks", {})
             actual = sorted(block["name"] for block in listing.get("blocks", []))

@@ -69,8 +69,16 @@ internal static class OfflineProjectBuild
             var obNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var ob in obs)
             {
+                obNames.Add(Path.GetFileNameWithoutExtension(ob));
+            }
+            // ImportOptions.Override only replaces a same-name block inside the target group, and a new
+            // CPU ships with OB1 "Main" in the root group. The project was created above, so any block
+            // found under an OB name is a factory default.
+            var defaults = blocks.DeleteBlocksAnywhere(obNames);
+            if (!Record("defaults", new { defaults.Ok, defaults.Removed, defaults.Error }, defaults.Ok)) return receipt;
+            foreach (var ob in obs)
+            {
                 var obName = Path.GetFileNameWithoutExtension(ob);
-                obNames.Add(obName);
                 string? obGroup = null;
                 if (groupMap is not null)
                 {
@@ -92,7 +100,16 @@ internal static class OfflineProjectBuild
                         continue;
                     }
                     var (moved, moveError) = blocks.MoveBlockToGroup(entry.Key, entry.Value);
-                    moveEntries.Add(new { block = entry.Key, group = entry.Value, ok = moved, error = moveError });
+                    // A move re-imports the block, which leaves every block that refers to it uncompiled, and an
+                    // uncompiled block cannot be exported for its own move. Compile, then try that block once more.
+                    var retried = false;
+                    if (!moved)
+                    {
+                        retried = true;
+                        blocks.CompilePlcSoftwareStrict();
+                        (moved, moveError) = blocks.MoveBlockToGroup(entry.Key, entry.Value);
+                    }
+                    moveEntries.Add(new { block = entry.Key, group = entry.Value, ok = moved, retried, error = moveError });
                     if (!moved)
                     {
                         allMoved = false;
