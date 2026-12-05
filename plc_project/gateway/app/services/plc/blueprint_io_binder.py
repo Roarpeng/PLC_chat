@@ -292,6 +292,7 @@ def apply_io_bindings(
             sig.pop("tag_name", None)
             sig.pop("source_file", None)
             sig.pop("source_row", None)
+            sig.pop("data_type", None)
             continue
 
         normed = blueprint_docs._normalize_io_address(raw_addr)
@@ -318,6 +319,22 @@ def apply_io_bindings(
                 file="cell.yaml",
             )
 
+        sig_type = str(sig.get("type") or "Bool")
+        doc_type = str(doc_entry.get("data_type") or "") if doc_entry is not None else ""
+        if doc_type and not _type_compatible(sig_type, doc_type):
+            raise SpecError(
+                f"信号 {sig_name}: 类型为 {sig_type}，不能绑定数据类型为 {doc_type} 的点位 {addr}",
+                code="io_type_mismatch",
+                file="cell.yaml",
+            )
+        if (sig_type == "Bool") != ("." in addr):
+            # Bool 点位是位地址，其余类型是字节、字或双字地址
+            raise SpecError(
+                f"信号 {sig_name}: 类型为 {sig_type}，不能绑定地址 {addr}",
+                code="io_address_form_mismatch",
+                file="cell.yaml",
+            )
+
         sig["address"] = addr
         tag_name = str(item.get("tag_name") or "").strip()
         if tag_name:
@@ -329,10 +346,16 @@ def apply_io_bindings(
 
         if doc_entry is not None:
             sig["source_file"] = str(doc_entry.get("source_file") or "")
+            # 变量表沿用点表的数据类型：Real 信号绑到 Int 的字点位时，点位在 PLC 里仍是 Int
+            if doc_type and doc_type != sig_type:
+                sig["data_type"] = doc_type
+            else:
+                sig.pop("data_type", None)
             if doc_entry.get("source_row") is not None:
                 sig["source_row"] = int(doc_entry["source_row"])
         elif is_manual:
             sig["source_file"] = "manual"
+            sig.pop("data_type", None)
             sig.pop("source_row", None)
 
     updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}

@@ -317,3 +317,60 @@ def test_kuka_end_to_end_excel_io_binding_generates_iomapping_and_tag_table() ->
     tag_xml = compiled["files"]["generated/tags/PLC_IO.xml"]
     assert tag_xml.count("<SW.Tags.PlcTag ") == len(ws.cell.signals)
     assert "<LogicalAddress>%I0.0</LogicalAddress>" in tag_xml
+
+
+def test_binding_rejects_type_and_form_mismatch_and_keeps_the_table_data_type() -> None:
+    import yaml
+
+    from gateway.app.services.plc import blueprint_io_binder
+    from plc_engine.af.station import build as af_build
+    from plc_engine.af.station.spec import SpecError
+
+    facts = blueprint_docs.parse_io_spreadsheet_bytes(_make_xlsx({"IO": [
+        ["Name", "Logical Address", "Data Type", "Comment"],
+        ["ThrustLength", "%IW12", "Int", "推力缸长度"],
+        ["IZ07ExtPos", "%I3.5", "Bool", "机器人快换盘夹紧"],
+    ]}), "HR001_IO.xlsx")
+    files = {rel: (KUKA_WORKSPACE / rel).read_text(encoding="utf-8") for rel in
+             ("cell.yaml", "af-driver-registry.yaml", "stations/ST60.yaml")}
+
+    def rejected(items: list[dict], **options: object) -> str:
+        with pytest.raises(SpecError) as caught:
+            blueprint_io_binder.apply_io_bindings(files, items, facts, **options)  # type: ignore[arg-type]
+        return caught.value.diagnostics[0]["code"]
+
+    # Type decides, not only direction: a Bool signal cannot take an Int word, a Real signal cannot take a Bool bit.
+    assert rejected([{"signal": "EE_ToolPin1", "address": "%IW12"}]) == "io_type_mismatch"
+    assert rejected([{"signal": "Batt_Voltage", "address": "%I3.5"}]) == "io_type_mismatch"
+    # A manual address still has to be a bit for Bool and a byte, word or dword for anything else.
+    assert rejected([{"signal": "EE_ToolPin1", "address": "%IW40", "manual": True}], allow_manual=True) == "io_address_form_mismatch"
+    assert rejected([{"signal": "Batt_Voltage", "address": "%I9.0", "manual": True}], allow_manual=True) == "io_address_form_mismatch"
+
+    # A Real signal may read an Int word; the PLC tag keeps the data type of the IO table.
+    updated = blueprint_io_binder.apply_io_bindings(files, [{"signal": "Batt_Voltage", "address": "%IW12"}], facts)
+    assert yaml.safe_load(updated["cell.yaml"])["signals"]["Batt_Voltage"]["data_type"] == "Int"
+    compiled = af_build.compile_workspace(Workspace.from_files(updated))
+    tag_xml = compiled["files"]["generated/tags/PLC_IO.xml"]
+    assert "<DataTypeName>Int</DataTypeName>" in tag_xml
+    assert "<LogicalAddress>%IW12</LogicalAddress>" in tag_xml
+    assert '"IoImage".In.Batt_Voltage := "ThrustLength";' in compiled["files"]["generated/scl/10_Global_IoMapping.scl"]
+
+
+def test_signal_io_data_type_needs_an_address_and_a_known_type() -> None:
+    import yaml
+
+    from plc_engine.af.station.spec import SpecError
+
+    cell = yaml.safe_load((KUKA_WORKSPACE / "cell.yaml").read_text(encoding="utf-8"))
+    files = {rel: (KUKA_WORKSPACE / rel).read_text(encoding="utf-8") for rel in
+             ("cell.yaml", "af-driver-registry.yaml", "stations/ST60.yaml")}
+
+    def code(data_type: str, address: str) -> str:
+        cell["signals"]["EE_Trigger"].update({"address": address, "data_type": data_type})
+        files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
+        with pytest.raises(SpecError) as caught:
+            Workspace.from_files(files)
+        return caught.value.diagnostics[0]["code"]
+
+    assert code("Struct", "%Q5.7") == "invalid_io_data_type"
+    assert code("Int", "") == "invalid_io_data_type"

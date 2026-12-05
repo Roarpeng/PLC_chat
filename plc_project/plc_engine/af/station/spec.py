@@ -43,6 +43,7 @@ _NUM_TYPES = frozenset({"Int", "DInt", "Real", "IntLit"})
 _INT_TYPES = frozenset({"Int", "DInt", "IntLit"})
 _STATION_YAML_RE = re.compile(r"^stations/[^/]+\.yaml$")
 _IO_ADDRESS_RE = re.compile(r"^%([IQ])([BWD]?)(\d+(?:\.\d+)?)$")
+_IO_DATA_TYPES = frozenset({"Bool", "Byte", "Word", "DWord", "Int", "DInt", "UInt", "UDInt", "SInt", "USInt", "Real", "LReal", "Time"})
 
 
 class SpecError(ValueError):
@@ -173,6 +174,8 @@ class SignalSpec(Strict):
     tag_name: str = ""
     source_file: str = ""
     source_row: int | None = None
+    # 点表里这个点位的数据类型，为空表示与逻辑信号同类型
+    data_type: str = ""
 
 
 class ParamSpec(Strict):
@@ -920,6 +923,13 @@ class Workspace:
                 if tag_name in seen_tags:
                     raise SpecError(f"{where}: 符号名 {tag_name} 重复（{seen_tags[tag_name]} 与 {name}）", code="duplicate_io_tag", file="cell.yaml")
                 seen_tags[tag_name] = name
+            io_type = signal.data_type.strip()
+            if io_type and (not addr or io_type not in _IO_DATA_TYPES):
+                raise SpecError(
+                    f"{where}: 信号 {name} 的点位数据类型 {signal.data_type!r} 不合法（需先有地址，类型为 Bool/Int/Word/Real 等）",
+                    code="invalid_io_data_type",
+                    file="cell.yaml",
+                )
             if signal.dir == "Q":
                 if len(self.stations) > 1 and not signal.owner_station:
                     raise SpecError(f"{where}: 多工站输出 {name} 必须指定 owner_station", code="missing_owner", file="cell.yaml")

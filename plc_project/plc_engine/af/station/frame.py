@@ -968,7 +968,7 @@ def tag_table_xml(ws: Workspace, tia_version: str) -> str | None:
         lines += [
             f'      <SW.Tags.PlcTag ID="{next_id}" CompositionName="Tags">',
             "        <AttributeList>",
-            f"          <DataTypeName>{escape(scl_type(signal.type))}</DataTypeName>",
+            f"          <DataTypeName>{escape(signal.data_type.strip() or scl_type(signal.type))}</DataTypeName>",
             f"          <LogicalAddress>{escape(addr)}</LogicalAddress>",
             f"          <Name>{escape(tag)}</Name>",
             "        </AttributeList>",
