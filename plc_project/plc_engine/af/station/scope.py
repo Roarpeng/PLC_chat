@@ -8,13 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..af_numbering import (
+from . import expr
+from .numbering import (
     MAX_V3_UNIT_INDEX,
     SYSTEM_OBS_V3,
     get_v3_em_ob_numbers,
     get_v3_unit_ob_numbers,
 )
-from . import expr
 from .spec import NAME_RE, SCL_TYPES, DevUse, SpecError, Station, Workspace, check_identifier
 
 HOST_EDGE = ("Start", "Cancel", "Reset")

@@ -418,16 +418,16 @@ def test_more_units_than_af_v3_ob_numbers_allow_are_rejected() -> None:
 
 
 def test_ob_numbers_match_the_af_v3_allocator_for_all_22_units() -> None:
-    from plc_engine.af import af_numbering
+    from plc_engine.af.station.numbering import get_v3_em_ob_numbers, get_v3_unit_ob_numbers
     from plc_engine.af.station.scope import CENTRAL_OBS, em_ob_numbers, unit_ob_numbers
 
     assert (CENTRAL_OBS["Main"], CENTRAL_OBS["Startup"]) == (1, 100)
     for unit in range(1, 23):
-        expected = af_numbering.get_v3_unit_ob_numbers(unit)
+        expected = get_v3_unit_ob_numbers(unit)
         assert unit_ob_numbers(unit) == (expected.startup, expected.main)
         for em in (0, 1, 2, 75):
             if (unit + 10) * 1000 + em * 10 + 8 <= 32767:
-                expected_em = af_numbering.get_v3_em_ob_numbers(unit, em)
+                expected_em = get_v3_em_ob_numbers(unit, em)
                 assert em_ob_numbers(unit, em) == (expected_em.startup, expected_em.main)
 
 

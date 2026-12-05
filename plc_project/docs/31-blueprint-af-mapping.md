@@ -7,6 +7,7 @@
 - **目标结构**：西门子 Automation Framework V3.0（`tmp_validate/af_research/AF3_manual.txt` 与 `AF_V3.0_arch_topics.txt`）。
 - **自举**：不引用任何官方库类型（`LUC_*`、`LAF_*`、`LPMLV2022_*`、`LBC_*`）。等价功能由本项目手写的库块提供。
 - **OB 编号规则（AF V3.0 `[uu][ee][t]`）**：`uu = unit_index + 10`（Unit 1..22 对应 `11..32`，S7-1500 OB 上限 `32767`）；`ee = 00`（Unit）或 `00..99`（EM0..EM99）；Unit `t = 2(Startup)/3(Main)/4(ProDiag)`，EM `t = 6(Startup)/7(Main)/8(ProDiag)`。中央 `Main=1, Startup=100, ProDiag=250`，`Safety ProDiag=251`，`Global Main=252`。
+- **编号规则的落位**：V3.0 编号规则放在 `plc_engine/af/station/numbering.py`。`plc_engine/af/af_numbering.py` 是存量链冻结文件（`docs/greenfield/02-architecture.md` §2.3「一行不动、不删除、不再开发」，由 `tests/unit/test_greenfield_legacy_guard.py` 逐字节校验），不往里追加 V3.0 代码。
 - **不变的部分**：蓝图 YAML 主体语法（新增向后兼容的可选字段）、图检查、回放、同输入逐字节相同的保证。步序文本除引用落点外与旧发射器逐行相同。
 - **改变的部分**：全面按 AF V3.0 发射，包含 `CentralFunctions_Init` / `U{n}_*_Init` / `U{n}Em{m}_*_Init`、`Allocation`（共享 EM 仲裁）、`DataFromSafety`/`DataFromStandard` 安全边界、真实 `IoMapping` 赋值、SimaticML `PLC_IO.xml` 与 `block-groups.json` 目录树分组。
 
@@ -14,6 +15,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| `numbering.py` | AF V3.0 OB 编号规则 `[uu][ee][t]`（第 0 节） |
 | `scope.py` | 块名、OB 编号、引用落点 |
 | `sequence.py` | 步序引擎，生成 EM 的 Sequence |
 | `frame.py` | Unit、EM、CM、Global、Central Functions、OB |
