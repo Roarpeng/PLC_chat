@@ -271,11 +271,23 @@ def _label(ws: Workspace, name: str) -> str:
     return signal.label or f"{ws.cell.stations.get(signal.station, signal.station)} {signal.component}"
 
 
+def _device_comment(device: DevUse) -> str:
+    base = "请求编号" if device.spec.driver == "req_id" and not device.spec.label else (device.spec.label or device.name)
+    ids = [x for x in device.device_ids if x]
+    locs = list(dict.fromkeys(x for x in device.locations if x))
+    if not ids and not locs:
+        return base
+    meta = ", ".join(ids)
+    if locs:
+        loc_text = ", ".join(locs)
+        meta = f"{meta} @ {loc_text}" if meta else f"@ {loc_text}"
+    return f"{base} [{meta}]"
+
+
 def control_nodes_db(em: Em) -> str:
     ws = em.ws
     members = [
-        decl(device.name, array_type(driver_type(device.driver), device),
-             "请求编号" if device.spec.driver == "req_id" and not device.spec.label else (device.spec.label or device.name))
+        decl(device.name, array_type(driver_type(device.driver), device), _device_comment(device))
         for device in em.devices.values()
     ]
     members += [decl(f"{SIGNAL_PREFIX}{name}", scl_type(signal_type("I", ws.cell.signals[name].type)), _label(ws, name))
@@ -511,8 +523,7 @@ def call_equipment_fb(em: Em) -> str:
     ]
 
     statics = [
-        decl(f"inst{device.name}", array_type(device.driver.block, device),
-             "请求编号" if device.spec.driver == "req_id" and not device.spec.label else (device.spec.label or device.name))
+        decl(f"inst{device.name}", array_type(device.driver.block, device), _device_comment(device))
         for device in em.devices.values()
     ]
     temps = [

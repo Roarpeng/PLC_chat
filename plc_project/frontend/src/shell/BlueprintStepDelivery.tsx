@@ -29,7 +29,7 @@ export interface BlueprintStepDeliveryProps {
   onDownload: (job: ExtendedNativeJob) => Promise<void>;
   onLocateStep: (station: string, step: number) => void;
   onLocateProvider: (provider: ReplayProviderRef) => void;
-  onGoStep: (step: "blueprint" | "binding") => void;
+  onGoStep: (step: "blueprint" | "binding" | "runtime") => void;
   onError: (message: string) => void;
 }
 
@@ -86,6 +86,9 @@ export function BlueprintStepDelivery({
             </button>
             <button type="button" onClick={() => onGoStep("binding")}>
               返回调整 IO 绑定
+            </button>
+            <button type="button" className="bp-primary" onClick={() => onGoStep("runtime")}>
+              下一步：调试运行 →
             </button>
           </div>
         </div>

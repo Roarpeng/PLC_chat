@@ -54,6 +54,25 @@ def conversations_root(settings: Any | None = None) -> Path:
     return root
 
 
+def trash_root(settings: Any | None = None) -> Path:
+    """删除的项目和对话先挪到这里，列表里看不到，误删可以用 ``restore_project`` 找回；不自动清理。"""
+    root = _base_dir(settings) / "trash"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _move_to_trash(path: Path, bucket: str, settings: Any | None = None) -> None:
+    """``<bucket>/<时间>-<随机串>-<原名>``；原目录里有文件被占用时挪不动，如实报错而不是删一半。"""
+    root = trash_root(settings) / bucket
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.localtime())
+    target = root / f"{stamp}-{uuid.uuid4().hex[:6]}-{path.name}"
+    try:
+        shutil.move(str(path), str(target))
+    except (OSError, shutil.Error) as exc:
+        raise ValueError(f"{path.name} 的文件被占用，暂时无法删除：{exc}") from exc
+
+
 def _valid_id(entity_id: str) -> bool:
     return bool(_ID_RE.match(entity_id or ""))
 
@@ -187,12 +206,16 @@ def put_project(project: dict[str, Any], settings: Any | None = None) -> dict[st
 
 
 def delete_project(project_id: str, settings: Any | None = None) -> int | None:
-    """级联删除工程及其全部 conversations;返回级联删除的对话数(None=非法 id)。
+    """删除工程及其全部 conversations(挪进回收站);返回级联删除的对话数(None=非法 id)。
 
-    幂等:目录已不存在时返回 0 且不报错。
+    幂等:目录已不存在时返回 0 且不报错。删掉的东西在 ``trash/`` 里,``restore_project`` 可以找回。
     """
     if not _valid_id(project_id):
         return None
+    # 先挪工程目录：它的文件被占用时直接报错，对话还留在原处，不会出现“工程在、对话没了”
+    project_dir = projects_root(settings) / project_id
+    if project_dir.exists():
+        _move_to_trash(project_dir, "projects", settings)
     cascaded = 0
     for meta in _all_conversation_metas(settings):
         if str(meta.get("project_id") or "") != project_id:
@@ -200,10 +223,26 @@ def delete_project(project_id: str, settings: Any | None = None) -> int | None:
         cid = str(meta.get("id") or "")
         if not _valid_id(cid):
             continue
-        shutil.rmtree(conversations_root(settings) / cid, ignore_errors=True)
+        _move_to_trash(conversations_root(settings) / cid, "conversations", settings)
         cascaded += 1
-    shutil.rmtree(projects_root(settings) / project_id, ignore_errors=True)
     return cascaded
+
+
+def restore_project(project_id: str, settings: Any | None = None) -> bool:
+    """把最近一次删掉的工程(连同它的 conversations)挪回原处;工程还在、或回收站里没有时返回 False。"""
+    if not _valid_id(project_id) or get_project(project_id, settings) is not None:
+        return False
+    trashed = sorted(trash_root(settings).glob(f"projects/*-{project_id}"), reverse=True)
+    if not trashed:
+        return False
+    shutil.move(str(trashed[0]), str(projects_root(settings) / project_id))
+    for candidate in trash_root(settings).glob("conversations/*"):
+        meta = _read_json(candidate / "meta.json")
+        if meta is not None and str(meta.get("project_id") or "") == project_id:
+            # 回收站里的名字是「时间-随机串-原名」；原名自己可能带连字符（cv-…），只切掉前两段
+            shutil.move(str(candidate), str(conversations_root(settings) / candidate.name.split("-", 2)[2]))
+    _refresh_project_meta(project_id, settings)
+    return True
 
 
 # ---------------- Conversation CRUD ----------------

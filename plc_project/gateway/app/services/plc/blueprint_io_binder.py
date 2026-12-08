@@ -174,6 +174,7 @@ def build_io_binding_view(
             "score": score,
             "confidence": _confidence_bucket(score),
             "reason": reason,
+            "source": "rule",
             "source_file": entry.get("source_file", ""),
             "source_row": entry.get("source_row"),
         }
@@ -203,6 +204,7 @@ def build_io_binding_view(
                     "score": 0.75,
                     "confidence": "medium",
                     "reason": "AI 语义推荐匹配",
+                    "source": "llm",
                     "source_file": entry.get("source_file", ""),
                     "source_row": entry.get("source_row"),
                 }

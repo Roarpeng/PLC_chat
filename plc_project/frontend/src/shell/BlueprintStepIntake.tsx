@@ -8,6 +8,12 @@ import type {
 
 export const CRAFT_PRESETS: { id: string; title: string; prompt: string }[] = [
   {
+    id: "process_workstations",
+    title: "调度节点 + 物理工位（同型工位多实例）",
+    prompt:
+      "调度节点负责协调所有工位。工具休息工位1、工具休息工位2、工具休息工位3 各有保护气缸（双电控）和工具在位传感器；换电位有换电完成反馈传感器。",
+  },
+  {
     id: "single_4dev",
     title: "单站多设备（气缸+视觉+传送带+光电）",
     prompt: "ST01 主工位包括上料气缸、视觉拍照、传送带和光电传感器，检测到物料到位后夹紧并拍照检测，传送带出料。",
@@ -42,6 +48,20 @@ const DRIVER_LABEL: Record<string, string> = {
   process_device: "工艺检测设备",
   robot_job: "工业机器人",
 };
+
+/** 分析预览顶上的结构说明：调度节点只发请求、等回执，几类物理工位各有步序，共几个实例。 */
+export function structureSummary(
+  analysis: Pick<BlueprintAnalysis, "structure"> & Partial<Pick<BlueprintAnalysis, "process" | "stations" | "calls">>,
+): string {
+  if (analysis.structure !== "process") return "";
+  const types = analysis.stations || [];
+  const instances = types.reduce((sum, st) => sum + (st.instances?.length ?? 0), 0);
+  return (
+    `结构：调度节点${analysis.process?.name ? `「${analysis.process.name}」` : ""}只发请求、等回执；` +
+    `${types.length} 类物理工位各有自己的步序，共 ${instances} 个实例；` +
+    `调度节点依次发出 ${(analysis.calls || []).length} 次请求。`
+  );
+}
 
 export interface BlueprintStepIntakeProps {
   prompt: string;
@@ -82,6 +102,8 @@ export function BlueprintStepIntake({
   const ioCount = facts?.io_entries?.length ?? 0;
   const hostCount = facts?.host_comm?.length ?? 0;
   const dbCount = facts?.db_blocks?.length ?? 0;
+  // IO 表里没有被采用的变量（%M 中间变量等）：单独报数，不进物理 IO 点位。
+  const nonIoCount = documents.reduce((sum, doc) => sum + (doc.stats.non_io_count ?? 0), 0);
   const collisions = facts?.collisions ?? [];
 
   const handleFileList = async (files: FileList | null) => {
@@ -128,7 +150,7 @@ export function BlueprintStepIntake({
             rows={5}
             value={prompt}
             disabled={busy}
-            placeholder="例如：ST01 上料工位包含上料气缸、光电传感器和视觉拍照；安全门断开触发受控停止..."
+            placeholder="例如：调度节点负责协调所有工位；工具位1、工具位2、工具位3 各有保护气缸和工具在位传感器。也可以写：ST01 上料工位包含上料气缸、光电传感器和视觉拍照；安全门断开触发受控停止..."
             onChange={(e) => onPromptChange(e.target.value)}
           />
         </label>
@@ -160,8 +182,25 @@ export function BlueprintStepIntake({
               </span>
             </div>
             <p className="bp-muted">{analysis.project_summary}</p>
+            {analysis.structure === "process" && (
+              <p className="bp-sub-notice" data-structure="process">
+                {structureSummary(analysis)}
+              </p>
+            )}
 
             <div className="bp-station-list">
+              {analysis.structure === "process" && (
+                <article className="bp-mini-card" data-node-role="process">
+                  <div className="bp-mini-card__head">
+                    <strong>调度节点 · {analysis.process?.name || "单元调度"}</strong>
+                    <span className="bp-mono-tag">工位 0 · 只经端口协调</span>
+                  </div>
+                  <p className="bp-muted">
+                    依次请求：
+                    {(analysis.calls || []).map((call) => call.title).join(" → ") || "（没有可请求的服务）"}
+                  </p>
+                </article>
+              )}
               {(analysis.stations || []).map((st) => (
                 <article key={st.id} className="bp-mini-card">
                   <div className="bp-mini-card__head">
@@ -169,10 +208,19 @@ export function BlueprintStepIntake({
                       {st.id} · {st.name}
                     </strong>
                     <span className="bp-mono-tag">
-                      {st.unit} / EM{st.em_index}
+                      {st.unit} / EM{st.em_index ?? "自动"}
                       {st.stop_step ? ` · Stop:${st.stop_step}` : ""}
                     </span>
                   </div>
+                  {(st.instances || []).length > 0 && (
+                    <div className="bp-chip-row">
+                      {(st.instances || []).map((inst) => (
+                        <span key={inst.id} className="bp-badge">
+                          {inst.id} · 工位 {inst.number} · {inst.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="bp-chip-row">
                     {(st.devices || []).map((dev) => (
                       <span key={dev.id} className="bp-badge">
@@ -180,9 +228,35 @@ export function BlueprintStepIntake({
                       </span>
                     ))}
                   </div>
+                  {(st.services || []).length > 0 && (
+                    <div className="bp-chip-row">
+                      <span className="bp-muted">服务：</span>
+                      {(st.services || []).map((svc) => (
+                        <span key={svc.key} className="bp-badge">
+                          {svc.title}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </article>
               ))}
             </div>
+
+            {(analysis.device_preview || []).length > 0 && (
+              <div className="bp-mini-card">
+                <div className="bp-mini-card__head">
+                  <strong>物理设备唯一编号与位置分配</strong>
+                  <span className="bp-mono-tag">{(analysis.device_preview || []).length} 台设备实例</span>
+                </div>
+                <div className="bp-chip-row">
+                  {(analysis.device_preview || []).map((item) => (
+                    <span key={item.device_id} className="bp-badge" title={`${item.station_name} · ${item.device}`}>
+                      <code>{item.device_id}</code> · {item.label} @ {item.location}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {(analysis.matched_io_preview || []).length > 0 && (
               <div className="bp-sub-notice">
@@ -297,6 +371,10 @@ export function BlueprintStepIntake({
             <strong>{ioCount}</strong>
           </div>
           <div className="bp-kpi">
+            <span>非 IO 变量 · 未采用</span>
+            <strong>{nonIoCount}</strong>
+          </div>
+          <div className="bp-kpi">
             <span>上位机字段</span>
             <strong>{hostCount}</strong>
           </div>
@@ -324,10 +402,18 @@ export function BlueprintStepIntake({
                   <strong>{doc.filename}</strong>
                   <div className="bp-doc-item__meta">
                     <span className="bp-badge">{DOC_KIND_LABEL[doc.doc_kind] || doc.doc_kind}</span>
-                    {doc.stats.io_count > 0 && <span>IO {doc.stats.io_count} 条</span>}
-                    {doc.stats.host_count > 0 && <span>上位机 {doc.stats.host_count} 条</span>}
-                    {doc.stats.db_count > 0 && <span>DB {doc.stats.db_count} 个</span>}
+                    {doc.stats.io_count > 0 && <span>IO 变量 {doc.stats.io_count} 个</span>}
+                    {(doc.stats.non_io_count ?? 0) > 0 && (
+                      <span>非 IO 变量 {doc.stats.non_io_count} 个 · 未采用</span>
+                    )}
+                    {doc.stats.host_comm_count > 0 && <span>上位机字段 {doc.stats.host_comm_count} 个</span>}
+                    {doc.stats.db_count > 0 && <span>DB 契约 {doc.stats.db_count} 个</span>}
                   </div>
+                  {(doc.warnings || []).map((warning) => (
+                    <div key={warning} className="bp-doc-item__warning">
+                      {warning}
+                    </div>
+                  ))}
                 </div>
                 <button
                   type="button"

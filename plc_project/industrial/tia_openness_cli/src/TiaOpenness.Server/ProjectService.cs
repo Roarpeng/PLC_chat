@@ -173,6 +173,35 @@ public sealed class ProjectService
         }
     }
 
+    /// <summary>
+    /// 工程属性“编译块时支持仿真”（Openness：ProjectBase.IsSimulationDuringBlockCompilationEnabled）。
+    /// S7-PLCSIM Advanced 手册 3.6 / 6.1.3：下载到仿真实例的前提；Openness 新建的工程默认是关的
+    /// （2026-12-05 实测）。enable 为 null 时只读；改动不落盘，随工程的保存 / 关闭一起决定去留。
+    /// </summary>
+    public (bool Ok, bool Enabled, bool Changed, string? Error) SimulationSupport(bool? enable = null)
+    {
+        if (_project is null) return (false, false, false, "no project is open");
+        try
+        {
+            var property = _project.GetType().GetProperty("IsSimulationDuringBlockCompilationEnabled");
+            if (property is null || !property.CanWrite)
+            {
+                return (false, false, false, "this TIA Portal version does not expose the simulation support property");
+            }
+            var enabled = property.GetValue(_project) is true;
+            if (enable is { } wanted && wanted != enabled)
+            {
+                property.SetValue(_project, wanted);
+                return (true, property.GetValue(_project) is true, true, null);
+            }
+            return (true, enabled, false, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, false, false, OpennessMutate.Unwrap(ex).Message);
+        }
+    }
+
     /// <summary>Official <c>Projects.Create(DirectoryInfo, string)</c> when present.</summary>
     public CreateProjectResult CreateProject(string targetDirectory, string projectName)
     {

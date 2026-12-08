@@ -8,10 +8,13 @@
 #
 # 说明：
 # - idle_timeout 按进程存活时长计（v1 语义）：到时即视为闲置可回收。
-# - openness 桥不需要登记——网关每次操作自行 spawn、干完退出（spawn-per-call）。
+# - openness 桥不需要登记——编译/写回走一次性 CLI，网关每次操作自行 spawn、干完退出。
+# - 调试运行（第 ⑤ 步：仿真实例、下载、OPC UA 监控）没有一次性替代：网关按需把
+#   TiaOpenness.Server serve 拉成自己的子进程（127.0.0.1:8791），用完即关工程、不持锁。
 
 [services.gateway]
-start = "uv run --no-project --with fastapi --with uvicorn --with pydantic-settings --with python-multipart --with httpx --with pyyaml --with openpyxl -- python -m uvicorn gateway.app.main:app --host 127.0.0.1 --port 8000 --log-level warning"
+# asyncua 只给调试运行的 OPC UA 只读监控用，pymupdf 只给博途打印 PDF 点表解析用（对应 pyproject 的 runtime / pdf extra）。
+start = "uv run --no-project --with fastapi --with uvicorn --with pydantic-settings --with python-multipart --with httpx --with pyyaml --with openpyxl --with asyncua --with pymupdf -- python -m uvicorn gateway.app.main:app --host 127.0.0.1 --port 8000 --log-level warning"
 cwd = "."
 health = "http://127.0.0.1:8000/health"
 health_timeout = 120
@@ -23,6 +26,8 @@ RESEARCHOS_TIA_OPENNESS_EXE = "industrial/tia_openness_cli/src/TiaOpenness.Serve
 # 常驻 Openness 会话（8791）与一次性 CLI 写回会争抢同一个 .apXX 工程：
 # 会话持有工程时，后续一次性 CLI 再打开会被 TIA 拒绝，导致导入失败（真机复现）。
 # 在「写入/编译也走会话 API」落地前，默认关闭常驻会话，全流程走一次性 CLI。
+# 例外：调试运行（第 ⑤ 步）只有常驻会话这一条路，按需拉起并在每次用完后关工程；
+# 要整体关掉调试运行用 RESEARCHOS_TIA_RUNTIME=0。
 RESEARCHOS_TIA_SESSION = "0"
 # 博图真机操作耗时，默认 900s 偏紧；TIA 冷启动单次可达 30s+
 COMPILE_JOB_TIMEOUT_S = "1500"

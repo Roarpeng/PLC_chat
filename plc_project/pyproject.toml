@@ -34,6 +34,16 @@ agent = [
     "langchain-core>=0.3.0",
     "langgraph>=0.2.60",
 ]
+# 调试闭环的 OPC UA 监控客户端；网关按需导入，没装时监控接口返回 runtime_unavailable。
+runtime = [
+    "asyncua>=1.1.0",
+]
+# 博途打印 PDF 的点表/DB 解析（gateway pdf_import.py 按需导入；tests/contracts/test_blueprint_docs_and_io.py 必需）。
+# 此前靠手工 uv pip install 进 .venv，一次 uv sync 就会被清掉，所以显式声明。上限 <2：2.x 会连带拉入
+# pymupdf-layout / pymupdf4llm 等一串包，解析点表用不上。
+pdf = [
+    "pymupdf>=1.24.0,<2",
+]
 
 [project.scripts]
 plc-cli = "agents.plc.tia_cli:main"

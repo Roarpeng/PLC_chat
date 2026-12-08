@@ -71,6 +71,44 @@ def test_project_crud_roundtrip(tmp_path, monkeypatch):
     assert project_store.get_project("prj-aaa111bbb222") is None
 
 
+def test_deleted_project_is_kept_in_trash_and_can_be_restored(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
+    project_store.put_project(_proj())
+    project_store.put_conversation(_conv("cv-111111111111", "prj-aaa111bbb222"))
+    assert project_store.delete_project("prj-aaa111bbb222") == 1
+    # 列表和读取都看不到它了，但文件没有抹掉
+    assert project_store.list_projects() == []
+    assert project_store.get_project("prj-aaa111bbb222") is None
+    assert list(project_store.trash_root().glob("projects/*-prj-aaa111bbb222"))
+
+    # 误删可恢复：工程和它的对话都回到原处
+    assert project_store.restore_project("prj-aaa111bbb222") is True
+    restored = project_store.get_project("prj-aaa111bbb222")
+    assert restored is not None and restored["canvas"]["blocks"]["B1"]["name"] == "B1"
+    assert restored["conversation_count"] == 1
+    assert project_store.list_projects()[0]["name"] == "HR001"
+    assert project_store.get_conversation("cv-111111111111") is not None
+    # 工程还在、或回收站里没有：没有东西可恢复
+    assert project_store.restore_project("prj-aaa111bbb222") is False
+    assert project_store.restore_project("prj-zzz000000000") is False
+
+
+def test_deleting_a_project_whose_files_are_in_use_reports_it_without_touching_conversations(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
+    project_store.put_project(_proj())
+    project_store.put_conversation(_conv("cv-111111111111", "prj-aaa111bbb222"))
+    monkeypatch.setattr(project_store.shutil, "move", lambda *_args, **_kw: (_ for _ in ()).throw(OSError("locked")))
+    try:
+        project_store.delete_project("prj-aaa111bbb222")
+    except ValueError as exc:
+        assert "被占用" in str(exc)
+    else:
+        raise AssertionError("文件被占用时应当报错")
+    # 工程和对话都还在原处，没有删掉一半
+    assert project_store.get_project("prj-aaa111bbb222") is not None
+    assert project_store.get_conversation("cv-111111111111") is not None
+
+
 def test_conversation_crud_and_count_sync(tmp_path, monkeypatch):
     monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
     project_store.put_project(_proj())

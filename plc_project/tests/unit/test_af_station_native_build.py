@@ -1,7 +1,17 @@
 """Native build receipt helpers that can be checked without TIA Portal."""
 from __future__ import annotations
 
+import pytest
+
 from tools import build_station_v19
+
+
+def test_build_refuses_a_project_path_tia_would_reject_before_touching_anything(tmp_path) -> None:
+    """TIA 限制“工程目录 + 工程名”不超过 143 个字符；在碰工作区和博途之前就报出来。"""
+    deep = tmp_path / ("x" * 120) / ("y" * 40)
+    with pytest.raises(ValueError, match="143"):
+        build_station_v19.build(tmp_path / "no-such-workspace", deep, "AF_33b5bcce2c76")
+    assert not deep.exists()
 
 
 def test_stage_failure_keeps_the_stage_error() -> None:

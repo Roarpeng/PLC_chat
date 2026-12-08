@@ -3,14 +3,31 @@ import { GATEWAY_BASE, GatewayError, requestPlc } from "../lib/plcGateway";
 export const STATION_API = "/api/v1/plc/af-workspace";
 export type WorkspaceFiles = Record<string, string>;
 export interface StepStatement { set?: string; value?: unknown; call?: string; index?: string | number; args?: unknown[]; if?: string; do?: StepStatement[] }
-export interface StepHandler { if: string; do?: StepStatement[]; goto?: number; call?: string; return?: number; alarm?: { component: string; problem: string; station?: string | number; extra?: string | number } }
+export type StepAlarm = {
+  component: string; problem: string; station?: string | number | null; extra?: string | number | null;
+  /** Unit 对这条报警的反应（abort / stop / hold）；不写就是 abort。步骤编辑器只带着它，不改它。 */
+  reaction?: string | null;
+  /** 可选：显式关联物理设备键名，便于故障精确反查设备 ID 与物理位置 */
+  device?: string | null;
+};
+export interface StepHandler { if: string; do?: StepStatement[]; goto?: number; call?: string; return?: number; alarm?: StepAlarm | null }
 export interface StationStep {
   step: number; name: string; do: StepStatement[]; then: StepStatement[];
   wait?: string; stable?: string; stable_ms: number; timeout_ms?: number; after?: string;
-  on_timeout?: { alarm?: { component: string; problem: string; station?: string | number; extra?: string | number }; goto?: number };
+  on_timeout?: { alarm?: StepAlarm; goto?: number } | null;
   next?: number; call?: string; return: boolean; tool_on: boolean; no_guard?: boolean; when: StepHandler[];
 }
-export interface Station { station: string; name: string; file: string; steps: StationStep[]; sequences: Record<string, number> }
+export interface Station {
+  station: string; name: string; file: string; steps: StationStep[]; sequences: Record<string, number>;
+  /** process：调度节点，只经端口请求物理工位、等回执，不直接操作设备 */
+  role?: "station" | "process";
+  /** 这个工站所属的工位类型；有值说明它是类型的一个实例，步序和同类型的其它实例共用 */
+  station_type?: string | null;
+  /** 工位类型的名字（如「工具休息工位」） */
+  station_type_name?: string | null;
+  /** 同类型的全部实例（含自己） */
+  instances?: { station: string; number: number; name: string }[];
+}
 export interface StationPort {
   id?: string;
   direction: "in" | "out";
@@ -28,7 +45,8 @@ export interface StationLink {
 export interface ReferenceEntry {
   reference?: string;
   provider: string;
-  uses: { station: string; step: number; field: string }[];
+  /** step 为 null 表示用在工站级配置里（常驻监视 guards 等），不属于某一步 */
+  uses: { station: string; step: number | null; field: string }[];
   count?: number;
 }
 export interface BlueprintNodeMeta {
@@ -130,8 +148,30 @@ export interface BlueprintStation extends Station {
   fault_step?: number;
   ports: Record<string, StationPort>;
   guards?: StepHandler[];
+  /** 工站自己的变量（名 → 类型）和执行元件（名 → 驱动），步骤编辑器拿来当输入提示。 */
+  vars?: Record<string, string>;
+  devices?: Record<string, {
+    driver: string;
+    label?: string;
+    count?: number | null;
+    device_id?: string | string[];
+    location?: string | string[];
+    component?: string;
+  }>;
 }
-export interface BlueprintProject extends Omit<StationProject, "stations"> { stations: BlueprintStation[] }
+export interface BlueprintProject extends Omit<StationProject, "stations"> {
+  stations: BlueprintStation[];
+  device_index?: Record<string, {
+    device_id: string;
+    station: string;
+    station_name?: string;
+    device: string;
+    index?: number | null;
+    driver: string;
+    label: string;
+    location: string;
+  }>;
+}
 export interface BlueprintRecord {
   project_id: string; name: string; source: string; imported_objects: string[]; pending_relations: string[];
   object_states?: ImportedObjectState[];
@@ -190,16 +230,10 @@ export function blueprintApi<T>(projectId: string, path = "", method = "GET", bo
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
 }
-export interface Workspace { files: WorkspaceFiles; spec_hash: string; project: StationProject }
 export interface SourceLocation { scl_file: string; scl_line: number; yaml_file: string; yaml_line: number; step?: number; field?: string }
 export interface StationPreview {
   spec_hash: string; source_sha256: string; project: StationProject; manifest: { blocks: string[] }; alarms: Record<string, unknown>[];
   scl: WorkspaceFiles; signals_csv: string; source_map: { entries: SourceLocation[] };
-}
-export interface Proposal {
-  kind: "proposal"; base_hash: string; prompt: string; files: WorkspaceFiles; station: string; step: number;
-  name: string; changes: { field: string; label: string; before: unknown; after: unknown }[];
-  similar_steps: { step: number; name: string }[]; diff: string; preview: StationPreview;
 }
 export interface Version { spec_hash: string; parent: string; label: string; created_at: string }
 export interface CompileReceipt { state?: string; errorCount?: number; warningCount?: number; messages?: { state: string; path: string; line: string; description: string }[] }
@@ -209,7 +243,8 @@ export interface NativeJob {
   receipt?: { ok: boolean; compile?: CompileReceipt; compile_after_reopen?: CompileReceipt;
     archive_sha256?: string; source_sha256?: string; spec_hash?: string; error?: string; io_binding?: string; runtime?: string };
 }
-export interface ReplayScan { step: number; name: string; state: string; alarm: string; tool_on: boolean; actions: { call: string; args: unknown[]; index?: number }[] }
+/** 回放/在线监控共用的“一个工站一个扫描周期”的状态。blocked 只在在线快照里有（网关按“步在跑、等待条件为假”算出）。 */
+export interface ReplayScan { step: number; name: string; state: string; alarm: string; tool_on: boolean; actions: { call: string; args: unknown[]; index?: number }[]; blocked?: boolean }
 export interface ReplayResult { spec_hash: string; station: string; final_step: number; vars: Record<string, unknown>; trace: ReplayScan[] }
 
 function toDiagnostic(raw: unknown): BlueprintDiagnostic | null {
@@ -280,25 +315,7 @@ export function parseGatewayDetail(err: unknown): { message: string; diagnostics
   return { message, diagnostics };
 }
 
-export function postStation<T>(path: string, body: unknown): Promise<T> {
-  return requestPlc<T>(`${STATION_API}${path}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-}
-
-export function sameFiles(first: WorkspaceFiles, second: WorkspaceFiles): boolean {
-  return Object.keys(first).length === Object.keys(second).length &&
-    Object.keys(first).every(name => first[name] === second[name]);
-}
-
-export function firstTraceDifference(first: ReplayResult, second: ReplayResult): number {
-  const length = Math.max(first.trace.length, second.trace.length);
-  for (let index = 0; index < length; index += 1) {
-    if (JSON.stringify(first.trace[index]) !== JSON.stringify(second.trace[index])) return index;
-  }
-  return -1;
-}
-
+/** 回放预置场景：KUKA 工具单元 130 个扫描周期；battery 为真时第 20 周期出现一次电池低脉冲。 */
 export function kukaScans(battery: boolean): Record<string, unknown>[] {
   return Array.from({ length: 130 }, (_, index) => ({
     dt_ms: 100,
@@ -316,20 +333,6 @@ export function kukaScans(battery: boolean): Record<string, unknown>[] {
   }));
 }
 
-export async function downloadArchive(job: NativeJob): Promise<void> {
-  const response = await fetch(`${GATEWAY_BASE}${STATION_API}/native/${job.job_id}/archive`);
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(String(body?.detail || "工程归档下载失败"));
-  }
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `工程_${job.spec_hash.slice(0, 12)}.zap19`;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 // ---------------------------------------------------------------------------
 // P2 / P3: Engineering Documents, Provenance Facts, IO Binding & NL Synthesizer
 // ---------------------------------------------------------------------------
@@ -345,10 +348,24 @@ export interface ProjectDocument {
   uploaded_at: string;
   stats: {
     io_count: number;
+    /** IO 表里没有被采用的非 IO 变量数（%M 中间变量等）；这个字段之前的资料没有。 */
+    non_io_count?: number;
     db_count: number;
-    host_count: number;
+    host_comm_count: number;
     collision_count?: number;
   };
+  /** 解析时的提醒，不阻断上传（例如像物理 IO 但写法不合法的地址）。 */
+  warnings?: string[];
+}
+
+/** 资料解析结果的一句话摘要：只说真实提取到的东西；没被采用的非 IO 变量单独报数。 */
+export function documentParseSummary(stats: ProjectDocument["stats"]): string {
+  const parts = [`IO 变量 ${stats.io_count} 个`];
+  const nonIo = stats.non_io_count ?? 0;
+  if (nonIo > 0) parts.push(`非 IO 变量 ${nonIo} 个（未采用）`);
+  if (stats.host_comm_count > 0) parts.push(`上位机字段 ${stats.host_comm_count} 个`);
+  if (stats.db_count > 0) parts.push(`DB 契约 ${stats.db_count} 个`);
+  return parts.join("，");
 }
 
 export interface IoEntry {
@@ -405,6 +422,16 @@ export interface IoSuggestion {
   reason: string;
   source_file: string;
   source_row?: number;
+  /** rule 是规则按符号名/关键词对上的，llm 是 AI 语义推荐。 */
+  source?: "rule" | "llm";
+}
+
+/** 一条绑定是自动绑上去的依据：按符号名对上的，还是 AI 语义匹配的。 */
+export interface IoAutoBinding {
+  address: string;
+  method: "ai" | "rule";
+  score?: number;
+  reason?: string;
 }
 
 export interface IoBindingRow {
@@ -420,6 +447,17 @@ export interface IoBindingRow {
   source_row?: number | null;
   status: "bound" | "suggested" | "unbound" | "conflict";
   suggestion?: IoSuggestion | null;
+  /** 地址还是自动绑定时的那一个才有值；人工改绑之后为 null。 */
+  auto_binding?: IoAutoBinding | null;
+}
+
+export interface IoAutoBindingResult {
+  applied: (IoAutoBinding & { signal: string; tag_name: string })[];
+  skipped: "" | "no_spec" | "no_match";
+  spec_hash: string;
+  io_binding?: Record<string, unknown> | null;
+  binding_view?: IoBindingView | null;
+  error?: string;
 }
 
 export interface IoBindingView {
@@ -435,6 +473,51 @@ export interface IoBindingView {
   host_comm: HostCommItem[];
   db_blocks: Record<string, unknown>[];
   collisions: Record<string, unknown>[];
+}
+
+export interface IoPickGroups {
+  /** 还没被任何信号绑定的点位，排在下拉的前面。 */
+  free: IoEntry[];
+  /** 已经绑给别的信号的点位，排在最后；owner 是现在占用它的信号。 */
+  taken: { entry: IoEntry; owner: string }[];
+}
+
+/**
+ * 手工选地址时候选的顺序：没绑过的在前，已经绑了的在底部。
+ * 本信号自己当前绑的地址不算“被别人占用”，仍然排在前面，免得一打开下拉就跳走。
+ */
+export function orderEntriesForPicking(
+  entries: IoEntry[],
+  rows: Pick<IoBindingRow, "signal" | "address">[],
+  signal: string,
+): IoPickGroups {
+  const owners = new Map<string, string[]>();
+  for (const row of rows) {
+    const address = row.address.trim().toUpperCase();
+    if (!address || row.signal === signal) continue;
+    owners.set(address, [...(owners.get(address) ?? []), row.signal]);
+  }
+  const free: IoEntry[] = [];
+  const taken: { entry: IoEntry; owner: string }[] = [];
+  for (const entry of entries) {
+    const owner = owners.get(entry.logical_address.trim().toUpperCase());
+    if (owner) taken.push({ entry, owner: owner.join("、") });
+    else free.push(entry);
+  }
+  return { free, taken };
+}
+
+/** 自动绑定结果的一句话摘要：只说真实发生的事，没绑上新点位时返回空串。 */
+export function describeAutoBinding(result: IoAutoBindingResult | null | undefined): string {
+  if (!result) return "";
+  if (result.error) return `自动绑定没有完成：${result.error}`;
+  if (!result.applied?.length) return "";
+  const ai = result.applied.filter((item) => item.method === "ai").length;
+  const rule = result.applied.length - ai;
+  const parts: string[] = [];
+  if (rule) parts.push(`符号名匹配 ${rule} 个`);
+  if (ai) parts.push(`AI 语义 ${ai} 个`);
+  return `已自动绑定 ${result.applied.length} 个（${parts.join("、")}）`;
 }
 
 export interface BlueprintClarificationOption {
@@ -455,16 +538,35 @@ export interface BlueprintAnalysis {
   source: "llm" | "deterministic";
   project_summary: string;
   af_version: string;
+  /** process：调度节点 + 物理工位（工位类型与实例）；line：相邻工位直接握手 */
+  structure?: "process" | "line";
+  process?: { id?: string; name?: string; number?: number } | null;
+  /** 调度节点依次发出的请求 */
+  calls?: { station: string; service: string; title?: string }[];
   stations: {
     id: string;
     number: number;
     name: string;
     unit: string;
-    em_index: number;
+    /** 调度结构下由编译器按顺序分配，这里为空 */
+    em_index: number | null;
     shared?: boolean;
     stop_step?: number | null;
     fault_step?: number;
+    /** 这个工位类型的实例 */
+    instances?: { id: string; number: number; name: string }[];
+    /** 物理工位对调度节点暴露的服务（动作 + 完成回执） */
+    services?: { key: string; device: string; name: string; title: string; phase: string }[];
     devices: { id: string; driver: string; label: string; io_pins: Record<string, string> }[];
+  }[];
+  device_preview?: {
+    device_id: string;
+    station: string;
+    station_name: string;
+    device: string;
+    driver: string;
+    label: string;
+    location: string;
   }[];
   handshakes: Record<string, unknown>[];
   safety: { inputs?: Record<string, string>; outputs?: Record<string, string>; reaction: string; stop_step?: number | null };
@@ -497,6 +599,8 @@ export interface BlueprintGenerateResult {
   repair_log: string[];
   fallback_used?: string | null;
   auto_bound_io: Record<string, unknown>[];
+  /** 生成后 AI 语义补绑的那一轮；生成时没开自动绑定则没有。 */
+  auto_binding?: IoAutoBindingResult | null;
   compiled_summary?: {
     af_version: string;
     stations: string[];
@@ -513,7 +617,13 @@ export async function uploadDocument(
   projectId: string,
   file: File,
   docKind: DocKind = "auto",
-): Promise<{ document: ProjectDocument; documents: ProjectDocument[]; facts: DocumentListPayload["facts"] }> {
+): Promise<{
+  document: ProjectDocument;
+  documents: ProjectDocument[];
+  facts: DocumentListPayload["facts"];
+  /** 传的是 IO 表时，解析完顺手自动绑定的结果；其它资料没有这一项。 */
+  auto_binding?: IoAutoBindingResult;
+}> {
   const form = new FormData();
   form.append("file", file);
   form.append("doc_kind", docKind);
@@ -535,6 +645,7 @@ export async function uploadDocument(
     document: ProjectDocument;
     documents: ProjectDocument[];
     facts: DocumentListPayload["facts"];
+    auto_binding?: IoAutoBindingResult;
   };
 }
 
@@ -571,6 +682,18 @@ export function applyHostComm(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ items, label }),
+  });
+}
+
+/**
+ * 再跑一轮自动绑定：只绑拿得准的（符号名一致、AI 语义匹配，一对一且方向/类型兼容），
+ * 已经绑过的不动。蓝图改过、新加了信号之后用它补绑。
+ */
+export function autoBindIo(projectId: string, useLlm = true, label = "自动 IO 绑定"): Promise<IoAutoBindingResult> {
+  return requestPlc<IoAutoBindingResult>(`${STATION_API}/projects/${projectId}/io-bindings/auto`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ use_llm: useLlm, label }),
   });
 }
 

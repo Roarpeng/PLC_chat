@@ -35,6 +35,26 @@ def test_blank_project_gets_identity_then_two_station_handshake() -> None:
                if step == 10 and (index == 0 or steps[index - 1] != 10)) == 2
 
 
+def test_a_deleted_project_is_kept_in_the_trash_and_can_be_restored() -> None:
+    project = bp.create_project("KUKA 工具单元", "kuka")
+    pid = project["project_id"]
+    bp.create_conversation(pid, "创建工艺")
+
+    assert bp.delete_project(pid) == {"deleted": pid, "conversations_removed": 1}
+    assert [item["project_id"] for item in bp.list_projects()] == []
+    with pytest.raises(SpecError):
+        bp.read_project(pid)
+
+    # 误删之后：工程文件、版本和对话都还在回收站里，恢复后原样回来
+    restored = bp.restore_project(pid)
+    assert restored["restored"] is True
+    assert restored["project"]["spec_hash"] == project["spec_hash"]
+    assert [item["project_id"] for item in bp.list_projects()] == [pid]
+    assert len(bp.conversations(pid)) == 1
+    # 工程已经回来了，再恢复一次没有东西可恢复
+    assert bp.restore_project(pid) == {"restored": False, "project": None}
+
+
 def test_scoped_wait_insertion_uses_linked_port_and_preserves_saved_version() -> None:
     project = bp.create_project("插入等待")
     pid = project["project_id"]
@@ -639,4 +659,230 @@ def test_ac08_versioned_builds_and_historical_archive_download(monkeypatch) -> N
     archive_file = bp.archive(pid, job_rec["job_id"])
     assert archive_file.read_bytes() == b"zap19-v1-snapshot"
     assert any(j["job_id"] == job_rec["job_id"] and j["is_historical"] for j in bp.jobs(pid))
+
+
+def test_native_build_output_is_shorter_than_the_job_folder() -> None:
+    """TIA 拒绝创建“工程目录 + 工程名”超过 143 个字符的工程。任务目录 af_blueprint/jobs/<32 位任务号> 在默认
+    数据目录下就有 127 个字符，拼上工程名必超限；原生输出改放到项目目录下更短的 native/<任务号前 16 位>。"""
+    pid = bp.create_project("KUKA 交付", "kuka")["project_id"]
+    job_id = "33b5bcce2c764d76b88fcc8051b1ea14"
+    output = bp._native_output(pid, job_id)
+    job_folder = bp._root(pid) / "jobs" / job_id
+    assert output == project_store.projects_root() / pid / "native" / job_id[:16]
+    # af_blueprint\jobs\<32 位> 比 native\<16 位> 长 27 个字符；默认数据目录下工程路径因此是 117 而不是 144。
+    assert len(str(output)) == len(str(job_folder)) - 27
+    # 仍在项目目录下：删除项目时随之清掉。
+    assert output.is_relative_to(project_store.projects_root() / pid)
+
+    # 归档只能从该任务自己的目录里取：别的任务目录下的归档路径会被拒绝。
+    stray = project_store.projects_root() / pid / "native" / "ffffffffffffffff" / "archive" / "x.zap19"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"other job")
+    bp._write(bp._root(pid) / "jobs" / job_id / "job.json", {
+        "project_id": pid, "job_id": job_id, "state": "done", "created_at": "2026-12-05T00:00:00Z",
+        "receipt": {"ok": True, "archive": str(stray), "archive_sha256": ""},
+    })
+    with pytest.raises(SpecError, match="不属于该任务"):
+        bp.archive(pid, job_id)
+
+
+def test_step_insert_edit_move_and_delete_keep_station_comments() -> None:
+    """站内直接编辑走的四种操作：插入、多字段修改（含清掉字段）、在链里挪动、删除。工站文件里的注释一行不丢。"""
+    import yaml
+
+    project = bp.create_project("KUKA 步序编辑", "kuka")
+    pid = project["project_id"]
+    chat = bp.create_conversation(pid, "步序编辑")
+    station_file = "stations/ST60.yaml"
+
+    def station_text() -> str:
+        return bp.read_project(pid)["files"][station_file]
+
+    def comments(text: str) -> list[str]:
+        return [line for line in text.splitlines() if line.lstrip().startswith("#")]
+
+    def steps(text: str) -> dict[int, dict]:
+        return {step["step"]: step for step in yaml.safe_load(text)["steps"]}
+
+    def apply(head: str, operation: dict) -> str:
+        proposal = bp.propose(pid, chat["id"], head, operation)
+        return bp.apply(pid, chat["id"], proposal["proposal_id"])["spec_hash"]
+
+    head = project["spec_hash"]
+    base_comments = comments(station_text())
+    original_numbers = set(steps(station_text()))
+    assert len(base_comments) > 20
+
+    # 插入：31 → 32 变成 31 → 35 → 32，新步骤接上原来的顺序出口
+    head = apply(head, {"kind": "insert_step", "station": "ST60", "after_step": 31,
+                        "new_step": {"step": 35, "name": "新步骤", "do": [], "then": []}})
+    after_insert = steps(station_text())
+    assert after_insert[31]["next"] == 35
+    assert after_insert[35] == {"step": 35, "name": "新步骤", "do": [], "then": [], "next": 32}
+    assert comments(station_text()) == base_comments
+    # 新步骤紧跟着第 31 步，原来隔在两步之间的空行留在它后面
+    new_block, remainder = station_text().split("    next: 35\n", 1)[1].split("\n\n", 1)
+    assert new_block == '  - step: 35\n    name: 新步骤\n    do: []\n    then: []\n    next: 32'
+    assert remainder.startswith("  - step: 32\n")
+
+    # 一次改多个字段：名称、等待条件、稳定时间、超时和离开动作
+    head = apply(head, {"kind": "edit_step", "station": "ST60", "step": 35, "changes": {
+        "name": "等待机器人在位", "wait": "Robot.InPos", "stable_ms": 100,
+        "timeout_ms": 30000, "on_timeout": {"alarm": {"component": "机器人程序", "problem": "动作超时"}},
+        "then": [{"call": "Robot.Hold"}]}})
+    edited = steps(station_text())[35]
+    assert edited["name"] == "等待机器人在位" and edited["wait"] == "Robot.InPos" and edited["stable_ms"] == 100
+    assert edited["on_timeout"]["alarm"]["problem"] == "动作超时" and edited["then"] == [{"call": "Robot.Hold"}]
+    assert comments(station_text()) == base_comments
+
+    # 清掉字段（传 null）同样只动那几行，不再把整个文件重写一遍
+    head = apply(head, {"kind": "edit_step", "station": "ST60", "step": 35, "changes": {
+        "timeout_ms": None, "on_timeout": None, "then": [], "stable_ms": 0}})
+    cleared = steps(station_text())[35]
+    assert "timeout_ms" not in cleared and "on_timeout" not in cleared
+    assert cleared["then"] == [] and cleared["stable_ms"] == 0 and cleared["next"] == 32
+    assert comments(station_text()) == base_comments
+
+    # 挪动顺序：50 → 51 → 52 变成 50 → 52 → 51。中间状态会有步骤走不到，所以三处顺序出口一次改完
+    before_move = steps(station_text())
+    assert (before_move[50]["next"], before_move[51]["next"], before_move[52]["next"]) == (51, 52, 53)
+    head = apply(head, {"kind": "set_step_exits", "station": "ST60", "edits": [
+        {"step": 50, "next": 52}, {"step": 51, "next": 53}, {"step": 52, "next": 51}]})
+    moved = steps(station_text())
+    assert (moved[50]["next"], moved[51]["next"], moved[52]["next"]) == (52, 53, 51)
+    assert comments(station_text()) == base_comments
+    with pytest.raises(SpecError, match="走不到"):
+        bp.propose(pid, chat["id"], head, {"kind": "set_step_exits", "station": "ST60", "edits": [
+            {"step": 50, "next": 53}, {"step": 51, "next": 53}, {"step": 52, "next": 53}]})
+
+    # 删除：前后的顺序出口自动接上，其余步骤原样
+    head = apply(head, {"kind": "delete_step", "station": "ST60", "step": 35})
+    deleted = steps(station_text())
+    assert set(deleted) == original_numbers and deleted[31]["next"] == 32
+    assert comments(station_text()) == base_comments
+
+    # 步号重复或插入位置没有顺序出口时整份草案不出台
+    with pytest.raises(SpecError, match="已存在"):
+        bp.propose(pid, chat["id"], head, {"kind": "insert_step", "station": "ST60", "after_step": 31,
+                                           "new_step": {"step": 32, "name": "重复"}})
+    with pytest.raises(SpecError, match="顺序出口"):
+        bp.propose(pid, chat["id"], head, {"kind": "insert_step", "station": "ST60", "after_step": 999,
+                                           "new_step": {"step": 36, "name": "无出口"}})
+    assert bp.read_project(pid)["spec_hash"] == head
+
+
+def test_editing_one_handler_or_action_keeps_the_other_rows_and_comments() -> None:
+    """步骤编辑器整栏提交动作 / 处理器列表：只重写变掉的条目，其余条目和它们之间的注释原样保留。"""
+    import copy
+
+    import yaml
+
+    project = bp.create_project("KUKA 列表编辑", "kuka")
+    pid = project["project_id"]
+    chat = bp.create_conversation(pid, "列表编辑")
+
+    def station_text() -> str:
+        return bp.read_project(pid)["files"]["stations/ST60.yaml"]
+
+    def comments(text: str) -> list[str]:
+        return [line for line in text.splitlines() if line.lstrip().startswith("#")]
+
+    def step(number: int, field: str):
+        return next(item for item in yaml.safe_load(station_text())["steps"] if item["step"] == number)[field]
+
+    def apply(head: str, number: int, changes: dict) -> str:
+        proposal = bp.propose(pid, chat["id"], head, {"kind": "edit_step", "station": "ST60", "step": number, "changes": changes})
+        return bp.apply(pid, chat["id"], proposal["proposal_id"])["spec_hash"]
+
+    head = project["spec_hash"]
+    base_comments = comments(station_text())
+    handlers = step(11, "when")
+    assert len(handlers) == 5
+
+    # 只改第 4 条处理器：前 3 条、最后一条和夹在中间的两行注释都不动
+    edited = copy.deepcopy(handlers)
+    edited[3]["alarm"]["extra"] = "JobNo"
+    head = apply(head, 11, {"when": edited})
+    assert step(11, "when") == edited and comments(station_text()) == base_comments
+
+    # 末尾加一条、中间删一条
+    appended = copy.deepcopy(edited) + [{"if": "Host.Cancel", "goto": 950}]
+    head = apply(head, 11, {"when": appended})
+    assert step(11, "when") == appended and comments(station_text()) == base_comments
+    removed = [item for index, item in enumerate(appended) if index != 1]
+    head = apply(head, 11, {"when": removed})
+    assert step(11, "when") == removed and comments(station_text()) == base_comments
+
+    # 原样提交一遍：文件一个字节都不变
+    unchanged = apply(head, 11, {"when": copy.deepcopy(removed)})
+    assert unchanged == head and step(11, "when") == removed
+
+    # 动作列表同理（步骤 10 有 9 条置位动作）
+    actions = step(10, "do")
+    assert len(actions) == 9
+    edited_actions = copy.deepcopy(actions)
+    edited_actions[4]["value"] = 1
+    head = apply(head, 10, {"do": edited_actions})
+    assert step(10, "do") == edited_actions and comments(station_text()) == base_comments
+
+    # 整栏清空：写成空列表；只有这一栏内部的注释跟着去掉，文件其余注释都在
+    text = station_text()
+    inner = [line.strip() for line in text[text.index("step: 11"):text.index("step: 12")].splitlines()
+             if line.strip().startswith("#") and not line.strip().startswith("# ====")]
+    assert len(inner) == 2, inner
+    head = apply(head, 11, {"when": []})
+    assert step(11, "when") == []
+    lost = [item.strip() for item in base_comments if item not in comments(station_text())]
+    assert sorted(lost) == sorted(inner)
+    assert len(comments(station_text())) == len(base_comments) - len(inner)
+
+
+def test_added_fields_follow_the_last_field_of_their_own_step() -> None:
+    """新加的字段紧跟在这一步最后一个字段后面，不隔着空行、也不贴到下一步跟前。"""
+    project = bp.create_project("KUKA 追加字段", "kuka")
+    pid = project["project_id"]
+    chat = bp.create_conversation(pid, "追加字段")
+    original = bp.read_project(pid)["files"]["stations/ST60.yaml"]
+    before_block = original.split("  - step: 31\n", 1)[1].split("\n\n", 1)[0]
+    assert before_block.splitlines()[-1] == "    next: 32"
+
+    proposal = bp.propose(pid, chat["id"], project["spec_hash"], {
+        "kind": "edit_step", "station": "ST60", "step": 31,
+        "changes": {"wait": "Robot.Running AND Robot.InPos", "stable_ms": 300},
+    })
+    text = proposal["files"]["stations/ST60.yaml"]
+    block = text.split("  - step: 31\n", 1)[1].split("\n\n", 1)[0]
+    lines = block.splitlines()
+    assert [line.strip() for line in lines if line.strip().startswith("wait: ")] == ['wait: "Robot.Running AND Robot.InPos"']
+    assert lines[-1] == "    stable_ms: 300"
+    # 步骤之间仍然隔着一个空行，下一步原样
+    after = text.split("    stable_ms: 300\n", 1)[1]
+    assert after.startswith("\n  - step: 32\n")
+
+
+def test_literals_keep_the_source_style_and_never_change_their_value() -> None:
+    """改写的值按源文件惯用的行内写法输出；写不准的一律退回 JSON，重新解析必须等于原值。"""
+    import yaml
+
+    from gateway.app.services.plc import station_review
+
+    handler = {"if": "NOT Robot.CanAccept", "alarm": {"component": "机器人本体", "problem": "外部故障", "extra": "Robot.State"}}
+    assert station_review._literal(handler) == (
+        '{ if: "NOT Robot.CanAccept", alarm: { component: 机器人本体, problem: 外部故障, extra: Robot.State } }'
+    )
+    assert station_review._literal({"if": "ToolId.Valid", "do": [{"set": "HandTool", "value": "ToolId.ToolNo"}]}) == (
+        '{ if: ToolId.Valid, do: [ { set: HandTool, value: ToolId.ToolNo } ] }'
+    )
+    assert station_review._literal([{"call": "Dock.Open", "index": "DockNo"}]) == '[ { call: Dock.Open, index: DockNo } ]'
+    assert station_review._literal("DockNo") == "DockNo"
+    assert station_review._literal(5) == "5"
+    assert station_review._literal(True) == "true"
+    assert station_review._literal([]) == "[]"
+    # YAML 会读成别的类型的字符串必须加引号
+    for tricky in ("true", "Yes", "null", "~", "0x10", "12:30", "Dock[DockNo].Opened", "T#500ms", "1_000",
+                   "2001-12-14", " a", "a, b", "5"):
+        assert yaml.safe_load(station_review._literal(tricky)) == tricky, tricky
+    # 结构里只要有这样一个字符串，整个结构退回 JSON
+    assert yaml.safe_load(station_review._literal({"extra": "5", "if": "A"})) == {"extra": "5", "if": "A"}
+    assert station_review._literal({"extra": "5"}) == '{"extra": "5"}'
 

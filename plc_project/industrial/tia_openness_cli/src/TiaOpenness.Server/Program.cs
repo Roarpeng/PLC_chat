@@ -76,7 +76,9 @@ public static class Program
                 "  probe-device-types --project <ap19> --type-ids <id1|id2|...> (probe only, never saves)\n" +
                 "  open-library --path <al19> [--write]\n" +
                 "  copy-from-library --library <al19> --item <name> [--project <ap19>] [--target <group>]\n" +
-                "  get-tags --project <ap19> [--table <name>]");
+                "  get-tags --project <ap19> [--table <name>]\n" +
+                "  plcsim-status\n" +
+                "  plcsim-repair [--adapter <pc adapter name>]   (re-bind the PLCSIM virtual switch; default <Local> needs no administrator, a named PC adapter does)");
             return 2;
         }
 
@@ -927,6 +929,31 @@ public static class Program
                 var details = blocks.GetTagTable(tableName);
                 Console.WriteLine(JsonSerializer.Serialize(new { ok = details.Ok, tags = details }, JsonDefaults.Options));
                 return details.Ok ? 0 : 4;
+            }
+
+            if (command == "plcsim-status" || command == "plcsim-repair")
+            {
+                // 两者都不需要 Portal：plcsim-repair 重置虚拟交换机绑定（默认 <Local>，不需要管理员；指定网卡才需要）。
+                var runtime = PlcSimRuntime.TryCreate(out var loadError);
+                if (runtime is null)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = false, error = loadError }, JsonDefaults.Options));
+                    return 5;
+                }
+                using (runtime)
+                {
+                    if (command == "plcsim-status")
+                    {
+                        var status = runtime.Describe();
+                        status.DefaultAdapter = PlcSimRuntime.PickDefaultAdapter(status.NetInterfaces)?.Name;
+                        Console.WriteLine(JsonSerializer.Serialize(status, JsonDefaults.Options));
+                        return status.Ok ? 0 : 5;
+                    }
+                    opts.TryGetValue("adapter", out var repairAdapter);
+                    var repaired = runtime.RepairVirtualSwitchBinding(repairAdapter);
+                    Console.WriteLine(JsonSerializer.Serialize(repaired, JsonDefaults.Options));
+                    return repaired.Ok ? 0 : 5;
+                }
             }
 
             Console.Error.WriteLine("Unknown CLI command: " + command);

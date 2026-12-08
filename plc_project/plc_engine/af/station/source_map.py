@@ -126,18 +126,17 @@ def build_source_map(ws: Workspace, files: dict[str, str]) -> dict[str, Any]:
     for rel in ws.station_rel_paths():
         text = ws.read_text(rel)
         document = yaml.compose(text)
-        if isinstance(document, MappingNode):
-            sid = next(
-                (
-                    value.value
-                    for key, value in document.value
-                    if isinstance(key, ScalarNode) and key.value == "station" and isinstance(value, ScalarNode)
-                ),
-                None,
-            )
-            if sid in ws.stations:
-                station_files[sid] = rel
-                station_meta[sid] = _station_meta(text)
+        if not isinstance(document, MappingNode):
+            continue
+        meta: dict[str, Any] | None = None
+        # 工位类型的多个实例共用一份文件：每个实例都指到它
+        for sid, station_rel in ws.station_files.items():
+            if station_rel != rel or sid not in ws.stations:
+                continue
+            if meta is None:
+                meta = _station_meta(text)
+            station_files[sid] = rel
+            station_meta[sid] = meta
     cell_meta = _cell_meta(ws.read_text("cell.yaml"))
     link_by_port_token = {
         link.source.replace(".", "_"): (link.id or lid)
@@ -373,6 +372,15 @@ def build_source_map(ws: Workspace, files: dict[str, str]) -> dict[str, Any]:
                 entry["field"] = line_field
             if line_device is not None:
                 entry["device"] = line_device
+                st_obj = ws.stations.get(line_station or "")
+                dev_plan = ws.plans.get(line_station or "", {}).get(line_device) if st_obj is not None else None
+                if dev_plan is not None:
+                    ids = [x for x in dev_plan.device_ids if x]
+                    locs = list(dict.fromkeys(x for x in dev_plan.locations if x))
+                    if ids:
+                        entry["device_id"] = ", ".join(ids)
+                    if locs:
+                        entry["location"] = ", ".join(locs)
             if line_link_id is not None:
                 entry["link_id"] = line_link_id
             if line_station is not None and line_field in {"guards", "device", "station"}:

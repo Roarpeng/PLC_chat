@@ -86,6 +86,14 @@
   color: #ffffff;
 }
 
+/* 进入工站：工具栏里的明确入口，不随画布缩放变小 */
+.bp-root .bp-enter-btn {
+  background: var(--bp-accent-soft);
+  border-color: var(--bp-accent);
+  color: var(--bp-accent);
+  font-weight: 600;
+}
+
 .bp-root input,
 .bp-root textarea,
 .bp-root select {
@@ -540,9 +548,25 @@
   color: var(--bp-dim);
 }
 
+/* 资料解析提醒：不阻断上传，但要让人看得到（比如像物理 IO 却写法不合法的地址） */
+.bp-doc-item__warning {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--standby, #8a5a00);
+  overflow-wrap: anywhere;
+}
+
 .bp-danger-ghost {
   color: #b91c1c !important;
   border-color: #fca5a5 !important;
+}
+
+/* 删除的确认态：第一次点之后实心红底，再点一次才真删 */
+.bp-danger-armed {
+  color: #fff !important;
+  background: #b91c1c !important;
+  border-color: #b91c1c !important;
 }
 
 /* Subtabs & Data Tables */
@@ -664,6 +688,236 @@
   flex: 1;
 }
 
+/* 步骤编辑器：选中一步后出现在画布右侧，和画布并排 */
+.bp-blueprint-body.is-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 34vw, 420px);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.bp-step-editor {
+  min-width: 0;
+  height: min(62vh, 660px);
+  min-height: 400px;
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--bp-surface);
+  border: 1px solid var(--bp-line-strong);
+  border-radius: 4px;
+}
+
+.bp-step-editor__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.bp-step-editor__head h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.bp-step-editor__note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.bp-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.bp-editor-field > span {
+  font-weight: 600;
+  color: var(--bp-muted);
+}
+
+.bp-editor-field small {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.bp-editor-group {
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--bp-line);
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bp-editor-group legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bp-accent);
+}
+
+.bp-editor-group legend .bp-toggle-inline {
+  font-weight: 600;
+  color: var(--bp-ink);
+}
+
+.bp-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.bp-editor-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.bp-editor-section {
+  border: 1px solid var(--bp-line);
+  border-radius: 4px;
+}
+
+.bp-editor-section summary {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bp-editor-section__body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-editor-section__body > p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.bp-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bp-editor-item {
+  min-width: 0;
+}
+
+.bp-editor-card {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bp-ground);
+  border: 1px solid var(--bp-line);
+  border-radius: 4px;
+}
+
+.bp-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-editor-row > input {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.bp-editor-row > select {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.bp-editor-op {
+  color: var(--bp-muted);
+}
+
+.bp-editor-rowbtns {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.bp-editor-rowbtns button {
+  padding: 2px 8px;
+}
+
+.bp-editor-nested,
+.bp-editor-sub {
+  margin-top: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--bp-line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.bp-root .bp-editor-add {
+  align-self: flex-start;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-style: dashed;
+}
+
+.bp-editor-issues {
+  margin: 0;
+  padding: 8px 12px 8px 28px;
+  font-size: 12.5px;
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 4px;
+}
+
+.bp-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.bp-editor-flow {
+  padding-top: 12px;
+  border-top: 1px solid var(--bp-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-editor-flow h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.bp-editor-flow .bp-card__actions button:disabled {
+  cursor: not-allowed;
+}
+
+.bp-binding-rule {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--bp-muted);
+}
+
 .bp-canvas {
   position: relative;
   height: min(62vh, 660px);
@@ -745,6 +999,11 @@
   border-bottom: 1px solid var(--bp-line);
 }
 
+/* 工站标题栏整条都是「进入」的热区 */
+.bp-node--station:not(.bp-node--diff-removed) .bp-node__header {
+  cursor: pointer;
+}
+
 .bp-node__title-block {
   display: flex;
   flex-direction: column;
@@ -770,6 +1029,13 @@
   border-color: var(--bp-accent) !important;
   color: var(--bp-accent) !important;
   background: var(--bp-accent-soft) !important;
+}
+
+/* 选中工站后按钮实心高亮：点一下节点，下一步该点哪里一目了然 */
+.bp-node--selected .bp-node__enter-btn {
+  border-color: var(--bp-accent) !important;
+  color: #ffffff !important;
+  background: var(--bp-accent) !important;
 }
 
 .bp-node__title {
@@ -926,6 +1192,26 @@
   justify-content: flex-end;
 }
 
+/* 折叠的端口行：看不见也点不到，但端口点还在，连线照常画得出（汇到折叠处） */
+.bp-node__port--folded {
+  height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bp-node__ports-toggle {
+  align-self: flex-start;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--bp-accent-hover);
+  background: var(--bp-accent-soft);
+  border: 1px solid #bfdbfe;
+  border-radius: 3px;
+}
+
 .bp-port__meta {
   display: flex;
   align-items: center;
@@ -944,6 +1230,23 @@
   padding: 10px;
   color: var(--bp-dim);
   font-size: 12px;
+}
+
+/* 物理工位节点：写明由哪些步骤控制，是它唯一能“进去”的入口 */
+.bp-node__hint--logic {
+  color: var(--bp-ink);
+  border-top: 1px dashed var(--bp-line);
+  font-weight: 600;
+}
+
+.bp-node__hint--logic + .bp-node__hint {
+  padding-top: 0;
+}
+
+.bp-interface-focus {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .bp-node__alert {
@@ -1468,5 +1771,426 @@
   }
   .bp-replay__compare {
     grid-template-columns: 1fr;
+  }
+  .bp-runtime-layout,
+  .bp-runtime-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
+   Step 5 · 调试运行（蓝图实时态 + 变量监视表 + 工站状态）
+   ========================================================================== */
+
+.bp-replay-banner--live {
+  border-color: #86efac;
+  box-shadow: 0 0 0 2px rgba(21, 128, 61, 0.14);
+}
+
+.bp-replay-banner--live strong {
+  color: var(--bp-green);
+}
+
+.bp-runtime-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(380px, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.bp-runtime-canvas-card {
+  position: sticky;
+  top: 0;
+}
+
+.bp-runtime-canvas-card .bp-canvas {
+  height: min(66vh, 720px);
+}
+
+.bp-runtime {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.bp-runtime code {
+  display: inline;
+  padding: 1px 5px;
+  background: var(--bp-subtle);
+  border-radius: 3px;
+  font-size: 12px;
+}
+
+.bp-runtime .bp-card__header h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bp-runtime .bp-card__header h3 small {
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+.bp-runtime-notes {
+  padding: 10px 12px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-radius: 4px;
+  color: #92400e;
+  font-size: 12.5px;
+}
+
+.bp-runtime-notes ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bp-runtime-flow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.bp-runtime-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--bp-ground);
+  border: 1px solid var(--bp-line);
+  border-radius: 4px;
+}
+
+.bp-runtime-step > small,
+.bp-runtime-steps__no {
+  font: 600 11px/1.2 "IBM Plex Mono", "Consolas", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--bp-accent);
+}
+
+.bp-runtime-step > p {
+  font-size: 12px;
+  min-height: 2.6em;
+  overflow-wrap: anywhere;
+}
+
+.bp-runtime-step .bp-field {
+  width: 100%;
+}
+
+.bp-runtime-step .bp-field > span {
+  font-size: 11px;
+}
+
+.bp-runtime-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-radius: 4px;
+}
+
+.bp-runtime-confirm p {
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.bp-runtime-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.bp-runtime-log {
+  width: 100%;
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #0b1220;
+  border-radius: 4px;
+  color: #e5e7eb;
+  font: 11.5px/1.6 "IBM Plex Mono", "Consolas", ui-monospace, monospace;
+}
+
+.bp-runtime-log__line {
+  display: flex;
+  gap: 10px;
+}
+
+.bp-runtime-log__line > span {
+  flex: 0 0 72px;
+  color: #93c5fd;
+}
+
+.bp-runtime-log__line.is-error,
+.bp-runtime-log__line.is-Error,
+.bp-runtime-log__line.is-failed,
+.bp-runtime-log__line.is-Failed {
+  color: #fca5a5;
+}
+
+.bp-runtime-log__line.is-warning,
+.bp-runtime-log__line.is-Warning {
+  color: #fde68a;
+}
+
+.bp-runtime-kinds {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.bp-runtime-kinds > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.bp-runtime-table {
+  max-height: 440px;
+  overflow: auto;
+}
+
+.bp-runtime-table .bp-data-table td {
+  padding: 5px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.bp-runtime-table tr.is-unknown {
+  color: var(--bp-dim);
+}
+
+.bp-runtime-value {
+  font-family: "IBM Plex Mono", "Consolas", ui-monospace, monospace;
+  font-weight: 600;
+}
+
+.bp-runtime-value.is-unknown {
+  color: var(--bp-dim);
+  font-weight: 400;
+}
+
+.bp-runtime-more {
+  padding: 8px 12px 12px;
+}
+
+.bp-runtime-code {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.bp-runtime-scl {
+  width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #0b1220;
+  border-radius: 4px;
+  color: #e5e7eb;
+  font: 11.5px/1.6 "IBM Plex Mono", "Consolas", ui-monospace, monospace;
+  white-space: pre;
+  gap: 0;
+}
+
+.bp-runtime-scl > div {
+  display: flex;
+  gap: 10px;
+}
+
+.bp-runtime-scl > div > span {
+  flex: 0 0 40px;
+  color: #64748b;
+  text-align: right;
+  user-select: none;
+}
+
+.bp-runtime-scl > div.is-hit {
+  background: rgba(250, 204, 21, 0.16);
+  color: #fde68a;
+}
+
+.bp-runtime-stations {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 760px;
+  overflow: auto;
+}
+
+.bp-runtime-station {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bp-surface);
+  border: 1px solid var(--bp-line-strong);
+  border-radius: 4px;
+}
+
+.bp-runtime-station.is-blocked {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.bp-runtime-station.is-fault {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.bp-runtime-station > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.bp-runtime-station > header small {
+  display: block;
+  font-size: 11px;
+  color: var(--bp-dim);
+}
+
+.bp-runtime-station > header strong {
+  font-size: 14px;
+}
+
+.bp-runtime-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.bp-runtime-kv dt {
+  color: var(--bp-muted);
+}
+
+.bp-runtime-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.bp-runtime-alarm {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.bp-runtime-blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: rgba(254, 243, 199, 0.7);
+  border: 1px solid #fcd34d;
+  border-radius: 4px;
+  font-size: 12.5px;
+}
+
+.bp-runtime-blocked ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bp-runtime-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.bp-runtime-steps button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  font-size: 12px !important;
+  text-align: left;
+}
+
+.bp-runtime-steps button:hover:not(:disabled) {
+  background: var(--bp-subtle) !important;
+  border-color: var(--bp-line-strong) !important;
+  color: inherit;
+}
+
+.bp-runtime-steps li.is-current button {
+  background: var(--bp-accent-soft) !important;
+  border-color: var(--bp-accent) !important;
+  color: var(--bp-accent-hover);
+}
+
+.bp-runtime-steps__no {
+  flex: 0 0 48px;
+  color: var(--bp-dim);
+}
+
+.bp-runtime-steps__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-runtime-steps__wait {
+  flex: 0 0 auto;
+  font-weight: 700;
+}
+
+.bp-runtime-steps__wait.is-true {
+  color: var(--bp-green);
+}
+
+.bp-runtime-steps__wait.is-false {
+  color: #b45309;
+}
+
+.bp-runtime-steps__wait.is-unknown {
+  color: var(--bp-dim);
+}
+
+@media (max-width: 1280px) {
+  .bp-runtime-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bp-runtime-canvas-card {
+    position: static;
+  }
+}
+
+/* 再窄就放不下并排：编辑器落到画布下面 */
+@media (max-width: 980px) {
+  .bp-blueprint-body.is-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bp-step-editor {
+    height: auto;
+    max-height: none;
   }
 }

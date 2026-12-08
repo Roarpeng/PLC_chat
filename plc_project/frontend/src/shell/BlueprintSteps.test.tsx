@@ -60,6 +60,7 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
       plan: {},
     };
 
+    // 只采用物理 IO：中间变量（%M…）只报数，解析提醒要显示出来但不挡流程。
     const docs: ProjectDocument[] = [
       {
         id: "doc-1",
@@ -68,7 +69,8 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
         size: 1200,
         sha256: "abc123",
         uploaded_at: "2026-12-02T00:00:00Z",
-        stats: { io_count: 12, db_count: 0, host_count: 0 },
+        stats: { io_count: 12, non_io_count: 5, db_count: 0, host_comm_count: 0 },
+        warnings: ["io_list.xlsx: 以下变量地址像物理 IO 但写法不合法，已按非 IO 变量处理（未采用）：[Sheet1] 第 9 行 SigX 地址 '%I10'"],
       },
     ];
 
@@ -116,12 +118,28 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     expect(html).toContain("Unit1 / EM0");
     expect(html).toContain("安全停机 (stop_step=900)");
     expect(html).toContain("io_list.xlsx");
-    expect(html).toContain("IO 12 条");
+    expect(html).toContain("IO 变量 12 个");
+    expect(html).toContain("非 IO 变量 5 个 · 未采用");
+    expect(html).toContain("非 IO 变量 · 未采用");
+    expect(html).toContain("像物理 IO 但写法不合法");
   });
 
-  it("renders BlueprintStepBinding with bound, suggested, and manual fallback controls", () => {
+  it("renders BlueprintStepBinding with auto-bound labels and unbound-first address options", () => {
+    const entry = (id: string, name: string, logical_address: string, dir: "I" | "Q", comment: string) => ({
+      id,
+      name,
+      data_type: "Bool",
+      logical_address,
+      dir,
+      byte: 0,
+      bit: 0,
+      width: "X",
+      comment,
+      source_file: "io_list.xlsx",
+      source_row: 4,
+    });
     const bindingView: IoBindingView = {
-      summary: { total: 2, bound: 1, pending: 1, suggested_high: 1, conflicts: 0 },
+      summary: { total: 3, bound: 2, pending: 1, suggested_high: 0, conflicts: 0 },
       rows: [
         {
           signal: "ST01_FeedCyl_AtA",
@@ -135,6 +153,21 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
           source_file: "io_list.xlsx",
           source_row: 2,
           status: "bound",
+          auto_binding: { address: "%I0.0", method: "rule", score: 0.98, reason: "符号名完全匹配" },
+        },
+        {
+          signal: "ST01_CylLock",
+          dir: "Q",
+          type: "Bool",
+          station: "上料工位",
+          component: "气缸执行器",
+          label: "上料气缸锁紧",
+          address: "%Q0.1",
+          tag_name: "Zyl1_Schutz",
+          source_file: "io_list.xlsx",
+          source_row: 6,
+          status: "bound",
+          auto_binding: { address: "%Q0.1", method: "ai", score: 0.75, reason: "AI 语义推荐匹配" },
         },
         {
           signal: "ST01_FeedCyl_CmdA",
@@ -152,27 +185,19 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
             address: "%Q0.0",
             tag_name: "FeedCyl_CmdA",
             score: 0.91,
-            confidence: "high",
+            confidence: "medium",
             reason: "关键词匹配",
+            source: "rule",
             source_file: "io_list.xlsx",
             source_row: 4,
           },
         },
       ],
       available_entries: [
-        {
-          id: "e-2",
-          name: "FeedCyl_CmdA",
-          data_type: "Bool",
-          logical_address: "%Q0.0",
-          dir: "Q",
-          byte: 0,
-          bit: 0,
-          width: "X",
-          comment: "伸出电磁阀",
-          source_file: "io_list.xlsx",
-          source_row: 4,
-        },
+        entry("e-1", "FeedCyl_AtA", "%I0.0", "I", "伸出到位"),
+        entry("e-2", "FeedCyl_CmdA", "%Q0.0", "Q", "伸出电磁阀"),
+        entry("e-3", "Zyl1_Schutz", "%Q0.1", "Q", "保护气缸"),
+        entry("e-4", "FeedCyl_CmdB", "%Q0.2", "Q", "缩回电磁阀"),
       ],
       host_comm: [
         {
@@ -192,16 +217,44 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
         bindingView={bindingView}
         busy={false}
         onRefresh={vi.fn(async () => {})}
+        onAutoBind={vi.fn(async () => {})}
         onApplyBindings={vi.fn(async () => {})}
         onApplyHostComm={vi.fn(async () => {})}
         onGoStep={vi.fn()}
       />,
     );
+    const addressSelect = (signal: string) => {
+      const start = html.indexOf(`aria-label="为 ${signal} 选择物理地址"`);
+      expect(start).toBeGreaterThan(-1);
+      return html.slice(start, html.indexOf("</select>", start));
+    };
 
-    expect(html).toContain("一键采纳推荐匹配 (1)");
-    expect(html).toContain("ST01_FeedCyl_AtA");
-    expect(html).toContain("ST01_FeedCyl_CmdA");
-    expect(html).toContain("%Q0.0");
+    // 解析后已经自动绑过，页面上不再要求人去点「采纳推荐」
+    expect(html).toContain("自动绑定剩余信号");
+    expect(html).not.toContain("一键采纳推荐匹配");
+    expect(html).toContain("已绑定 · 规则匹配");
+    expect(html).toContain("已绑定 · AI 语义");
+    expect(html).toContain("自动绑定依据：符号名完全匹配 · 98%");
+    expect(html).toContain("自动绑定依据：AI 语义推荐匹配 · 75%");
+    expect(html).toContain("待确认推荐:");
+    expect(html).toContain("其中 AI 语义绑定");
+
+    // 手工选地址：没绑过的点位在前，已经绑给别的信号的排在最后并注明绑给了谁
+    const pending = addressSelect("ST01_FeedCyl_CmdA");
+    const freeGroup = pending.indexOf("未绑定（优先）");
+    const takenGroup = pending.indexOf("已绑定给其它信号");
+    expect(freeGroup).toBeGreaterThan(-1);
+    expect(takenGroup).toBeGreaterThan(freeGroup);
+    expect(pending.indexOf("%Q0.0 · FeedCyl_CmdA")).toBeGreaterThan(freeGroup);
+    expect(pending.indexOf("%Q0.0 · FeedCyl_CmdA")).toBeLessThan(takenGroup);
+    expect(pending).toContain("%Q0.2 · FeedCyl_CmdB");
+    expect(pending).toContain("%Q0.1 · Zyl1_Schutz（已绑定给 ST01_CylLock）");
+    expect(pending).not.toContain("FeedCyl_AtA");
+
+    // 本信号自己绑的地址不算被别人占用，仍排在前面；没有同方向的已占用点位就不出第二组
+    const own = addressSelect("ST01_FeedCyl_AtA");
+    expect(own.indexOf("%I0.0 · FeedCyl_AtA")).toBeGreaterThan(own.indexOf("未绑定（优先）"));
+    expect(own).not.toContain("已绑定给其它信号");
     expect(html).toContain("允许手工录入非资料地址");
   });
 

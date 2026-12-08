@@ -30,6 +30,10 @@
 | `cell.yaml` | PLC 工程 + Global 部分 | 全局接口 DB、上位机接口 |
 | 工站 `stations/STxx.yaml` | Unit `U{n}_{STxx}` | `n` 是工站名排序后的序号，1 到 32（第 2 节） |
 | 工站的全部步骤 | EM1 `U{n}Em1_{STxx}` | 一个工站一个 EM。一个 CM 只能属于一个 EM，而主流程和子流程共用设备，所以不按流程拆 EM |
+| 工位类型 `stations/Txx.yaml`（带 `instances`，2026-12-07） | 每台实例一台 EM `U1Em{m}_{STxx}` | 类型本身不生成块。读入时按实例展开成普通工站（`docs/29` §4.1）：步序只有一份，每台实例各有自己的 EM 块（`30_`–`34_`）、报警块和 IO 映像。实例的 `em_index` 不写时取类型的 `em_index` 加上它是第几台 |
+| 调度节点（`role: process`） | EM0 `U1Em0_{STxx}`（`em_index: 0`） | 和别的工站一样生成，只是不能拥有带物理输出的 CM（`process_owns_device`）。它经 `Relations` 请求各实例、读它们的回执；进故障步时撤销全部请求 |
+| 报警元件的 `station: self` | EM 的 `Alarms` 里按实例填的工位号 | 共用的步序只写一条报警，每台实例的 `CollectAlarms` 上报自己的工位号，首出故障码（工位 << 8）随之不同 |
+| `cell.host.status` 的 `{实例}_Step` | Global 的 `DB_Host` | 每台实例的当前步各报一个，`owner_station` 是那台实例；调度节点的当前步仍是 `Step` |
 | `steps` | EM 的 FB `Sequence` | 步序逻辑照旧生成，引用改到 ControlNodes（第 7 节） |
 | 主流程 + `sequences`（如 PICK、PLACE、SWAP_NOW） | Job | 主流程是 Job 1，每个子流程一个 Job 号。子流程仍是步序内的调用与返回，Job 号只用于显示当前在做什么，没有单独的 Job 选择块 |
 | `devices` | CM | 驱动块原样保留，接口放进 ControlNodes（第 4 节） |
@@ -198,7 +202,7 @@ HMI 的停止命令：工站有 `stop_step` 时任何步骤都接受，步序被
 - 46 个文件：34 个 SCL、6 个 OB、6 个清单与表格（含 `block-groups.json`）。15 个数据类型，36 个 FB/FC/DB，6 个 OB。
 - 全部报警的反应都是中止，与改造前的行为一致。
 
-## 12. 结构检查（AF-01 ~ AF-16）
+## 12. 结构检查（AF-01 ~ AF-18）
 
 `lint.py` 在每次编译后检查产物，有违规就报 `af_structure` 并且不出产物。结果写在 `manifest.json` 的 `af` 里。
 
@@ -218,6 +222,8 @@ HMI 的停止命令：工站有 `stop_step` 时任何步骤都接受，步序被
 - **AF-14** 所有非 UDT 程序块和 OB 必须归属于 AF V3.0 标准目录分组。
 - **AF-15** 存在共享 EM 时必须生成 `Allocation` 仲裁数据块。
 - **AF-16** 安全边界隔离：标准程序禁止写入 `DataFromSafety`。
+- **AF-17** 逻辑调度节点纯净性：标有 `role: process` 的工站禁止写 `"IoImage".Out`，也禁止实例化底层现场设备驱动块。
+- **AF-18** 驱动实例物理编号唯一性：所有非空 `device_id` 在全单元内全局唯一（大小写无关），用于故障与阻塞物理定位。
 
 ## 13. 验收
 

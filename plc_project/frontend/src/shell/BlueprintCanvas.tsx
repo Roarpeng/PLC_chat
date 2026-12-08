@@ -17,8 +17,13 @@ import {
   type Node,
   type NodeProps,
   type OnConnectStartParams,
+  type Rect,
+  type ReactFlowInstance,
+  getViewportForBounds,
+  type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { scanStationBlocked } from "../state/runtimeDebug";
 import type {
   BlueprintDiagnostic,
   BlueprintProject,
@@ -27,6 +32,7 @@ import type {
   BlueprintView,
   CellReplay,
   ImportedObjectState,
+  ReferenceEntry,
   StationLink,
   StationPort,
   StationStep,
@@ -38,17 +44,23 @@ export interface BlueprintCanvasProps {
   view: BlueprintView;
   proposal?: BlueprintProposal | null;
   scan?: CellReplay["trace"][number] | null;
-  replayMeta?: { scenarioName?: string; scanIndex?: number } | null;
+  replayMeta?: { scenarioName?: string; scanIndex?: number; live?: boolean } | null;
   objectStates?: ImportedObjectState[];
   diagnostics?: BlueprintDiagnostic[];
   onView: (view: BlueprintView) => void;
   onEnter: (station: string) => void;
   onStep: (step: number) => void;
+  /** 从总图直接进到某个工站的某一步（物理工位节点跳到控制它的步骤） */
+  onOpenStep?: (station: string, step: number, location?: number) => void;
   onSelectStation?: (station: string, port?: string) => void;
   onSelectLink?: (linkId: string) => void;
   onConnect: (connection: Connection) => void;
   onLocate: (reference: string) => void;
   relayoutSignal?: number;
+  /** 工具栏「适配视图」：每加一次就把当前这张图整体适配一遍。 */
+  fitSignal?: number;
+  /** 画布尺寸变了（编辑器打开 / 收起）：每加一次就立即校正一次视口，保证选中的步骤还在画面里。 */
+  refitSignal?: number;
 }
 
 type DiffKind = "added" | "modified" | "removed";
@@ -99,9 +111,12 @@ type InterfaceNodeData = {
   number: string;
   title: string;
   signals: { name: string; dir: string; type: string; label: string; refCount: number }[];
+  /** 控制这个物理工位的步骤：它名下的信号被步骤直接用到，或接在它的信号上的设备被步骤用到 */
+  logic: InterfaceLogicStep[];
   highlighted: boolean;
   isDimmed: boolean;
   onLocate: (reference: string) => void;
+  onOpenStep?: (station: string, step: number, location?: number) => void;
 };
 
 type HostNodeData = {
@@ -140,6 +155,9 @@ type StepNodeData = {
   diffNotes: string[];
   observed?: boolean | null;
   condition?: ScanStationState["condition"];
+  blocked?: boolean;
+  fault?: boolean;
+  alarm?: string;
   refs: { ref: string; count: number }[];
   diagnostics: BlueprintDiagnostic[];
   connectingActive: boolean;
@@ -223,6 +241,78 @@ function refCountInProject(project: BlueprintProject, ref: string): number {
   return count;
 }
 
+export interface InterfaceLogicStep {
+  station: string;
+  step: number;
+  name: string;
+}
+
+/**
+ * 一个物理工位（外部接口）由哪些步骤控制。物理工位自己没有步序，逻辑都在可执行工站的步骤里：
+ * 它名下的信号被步骤直接用到的，以及接在它的信号上的设备（如 Dock[1..3]）被步骤用到的。
+ */
+export function interfaceLogicSteps(project: BlueprintProject, location: number): InterfaceLogicStep[] {
+  const signals: BlueprintProject["signals"] = project.signals || {};
+  const signalNames = Object.entries(signals)
+    .filter(([, signal]) => signal.station === location)
+    .map(([name]) => name);
+  if (!signalNames.length) return [];
+  // 设备接线里的信号名按完整标识符比较：EE_Clamp 不会算到 EE_Clamp2 头上
+  const identifiers = (text: string): string[] => text.match(/[A-Za-z_]\w*/g) ?? [];
+  const wiredDevices = new Set<string>();
+  for (const station of project.stations) {
+    const devices = (station as unknown as { devices?: Record<string, { io?: unknown }> }).devices ?? {};
+    for (const [device, spec] of Object.entries(devices)) {
+      const wired = identifiers(JSON.stringify(spec?.io ?? ""));
+      if (signalNames.some((name) => wired.includes(name))) wiredDevices.add(`${station.station}.${device}`);
+    }
+  }
+  const stepNames = new Map<string, string>();
+  for (const station of project.stations) {
+    for (const item of station.steps) stepNames.set(`${station.station}:${item.step}`, item.name);
+  }
+  const result: InterfaceLogicStep[] = [];
+  const collect = (entry: ReferenceEntry) => {
+    for (const item of entry.uses ?? []) {
+      // 常驻监视（guards）和工站级配置没有步骤号，不算“控制它的步骤”
+      if (typeof item.step !== "number") continue;
+      const id = `${item.station}:${item.step}`;
+      if (result.some((found) => found.station === item.station && found.step === item.step)) continue;
+      result.push({ station: item.station, step: item.step, name: stepNames.get(id) || "" });
+    }
+  };
+  for (const [ref, entry] of Object.entries(project.references || {})) {
+    if (ref.startsWith("IO.") && signalNames.includes(ref.slice(3))) {
+      collect(entry);
+      continue;
+    }
+    const parts = ref.split(".");
+    // 形如 ST60.Device.Dock.Open：设备接在这个工位的信号上才算
+    if (parts[1] === "Device" && wiredDevices.has(`${parts[0]}.${parts[2]}`)) collect(entry);
+  }
+  return result.sort((a, b) => a.station.localeCompare(b.station) || a.step - b.step);
+}
+
+/** 步号列表压成一行：连续的步号合并成区间（200、201、202 → 200–202）。 */
+export function compactStepNumbers(steps: number[]): string {
+  const sorted = [...new Set(steps)].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    let end = index;
+    while (sorted[end + 1] === sorted[end] + 1) end += 1;
+    parts.push(end - index >= 2 ? `${sorted[index]}–${sorted[end]}` : sorted.slice(index, end + 1).join("、"));
+    index = end;
+  }
+  return parts.join("、");
+}
+
+/** 「由 ST60 的步骤 200、205–206 控制」；没有就是「还没有工站的步骤用到它的信号」。 */
+export function interfaceLogicSummary(logic: InterfaceLogicStep[]): string {
+  if (!logic.length) return "还没有工位的步骤用到它的信号";
+  const owners = [...new Set(logic.map((item) => item.station))].join("、");
+  return `由 ${owners} 的步骤 ${compactStepNumbers(logic.map((item) => item.step))} 控制`;
+}
+
 function diffStepFields(prev: StationStep, next: StationStep): string[] {
   const notes: string[] = [];
   if (prev.name !== next.name) notes.push(`名称: ${prev.name} → ${next.name}`);
@@ -264,7 +354,35 @@ function findNonOverlappingPos(
   return { x: preferred.x + 320, y: preferred.y + 240 };
 }
 
-function StationNode({ data }: NodeProps) {
+/** 节点超过这个端口数就先折叠，免得调度节点被一长串端口撑高、盖住别的节点 */
+const MAX_PORT_ROWS = 6;
+
+/** 工站的身份：调度节点、普通工站，或者某个工位类型的第几个实例。 */
+export function stationRoleLabel(
+  station: Pick<BlueprintStation, "station" | "role" | "station_type" | "instances">,
+): string {
+  if (station.role === "process") return "调度节点";
+  const group = station.instances ?? [];
+  if (station.station_type && group.length > 1) {
+    const index = group.findIndex((item) => item.station === station.station);
+    return `实例 ${index + 1}/${group.length} · 类型 ${station.station_type}`;
+  }
+  return "执行工站";
+}
+
+/** 进入工站的悬停说明：调度节点只经端口协调；实例的步序和同类型实例共用。 */
+export function stationEnterHint(
+  station: Pick<BlueprintStation, "station" | "role" | "station_type" | "instances">,
+): string {
+  if (station.role === "process") return "调度节点：只发请求、等回执，不直接操作设备。点击进入它的步序";
+  const group = (station.instances ?? []).filter((item) => item.station !== station.station);
+  if (station.station_type && group.length > 0) {
+    return `这份步序和同类型的 ${group.map((item) => item.station).join("、")} 共用：改一步，全部实例跟着变。点击进入`;
+  }
+  return "点击进入工站步序";
+}
+
+export function StationNode({ data }: NodeProps) {
   const {
     station,
     selected,
@@ -281,14 +399,20 @@ function StationNode({ data }: NodeProps) {
     onEnter,
     onLocate,
   } = data as unknown as StationNodeData;
+  const [portsExpanded, setPortsExpanded] = useState(false);
 
   const entries = Object.entries(station.ports || {});
   const inPorts = entries.filter(([, p]) => p.direction === "in");
   const outPorts = entries.filter(([, p]) => p.direction === "out");
+  // 折叠起来的端口行高为 0：行看不见，但端口点还在，连线照常画得出（汇到折叠处）
+  const foldAfter = portsExpanded ? Number.POSITIVE_INFINITY : MAX_PORT_ROWS;
+  const hiddenPorts =
+    Math.max(0, inPorts.length - MAX_PORT_ROWS) + Math.max(0, outPorts.length - MAX_PORT_ROWS);
   const isFault = scanState?.state === "fault";
-  const isBlocked = scanState?.condition?.observed === false || scanState?.condition?.observed === null;
+  const isBlocked = scanStationBlocked(scanState);
+  const enterHint = stationEnterHint(station);
 
-  const renderPortRow = ([name, port]: [string, StationPort]) => {
+  const renderPortRow = ([name, port]: [string, StationPort], folded = false) => {
     const cat = inferPortCategory(name, port);
     const handleKey = `station:${station.station}:${name}`;
     const isCompat = compatibleHandles ? compatibleHandles.has(handleKey) : false;
@@ -297,8 +421,9 @@ function StationNode({ data }: NodeProps) {
       <div
         key={name}
         role="button"
-        tabIndex={0}
-        className={`bp-node__port bp-node__port--${port.direction}${isPortSelected ? " bp-node__port--selected" : ""}${connectingActive && isCompat ? " bp-node__port--compat" : ""}${connectingActive && !isCompat ? " bp-node__port--incompat" : ""}`}
+        tabIndex={folded ? -1 : 0}
+        aria-hidden={folded || undefined}
+        className={`bp-node__port${folded ? " bp-node__port--folded" : ""} bp-node__port--${port.direction}${isPortSelected ? " bp-node__port--selected" : ""}${connectingActive && isCompat ? " bp-node__port--compat" : ""}${connectingActive && !isCompat ? " bp-node__port--incompat" : ""}`}
         title={`${port.direction === "out" ? "输出" : "输入"} · ${CATEGORY_LABELS[cat]} · ${port.type}`}
         onClick={e => {
           e.stopPropagation();
@@ -350,16 +475,26 @@ function StationNode({ data }: NodeProps) {
       <Handle id="external-in" type="target" position={Position.Left} style={{ top: "24px" }} />
       <Handle id="external-out" type="source" position={Position.Right} style={{ top: "24px" }} />
 
-      <div className="bp-node__header">
+      <div
+        className="bp-node__header"
+        title={diff === "removed" ? undefined : enterHint}
+        onClick={e => {
+          e.stopPropagation();
+          if (diff !== "removed") onEnter(station.station);
+        }}
+      >
         <div className="bp-node__title-block">
-          <small>{station.station} · 执行工站{station.region ? ` · ${station.region}` : ""}</small>
+          <small>
+            {station.station} · {stationRoleLabel(station)}
+            {station.region ? ` · ${station.region}` : ""}
+          </small>
           <strong>{station.name}</strong>
         </div>
         {diff !== "removed" && (
           <button
             type="button"
             className="bp-node__enter-btn"
-            title="双击或点击进入工站步序"
+            title={enterHint}
             onClick={e => {
               e.stopPropagation();
               onEnter(station.station);
@@ -380,6 +515,7 @@ function StationNode({ data }: NodeProps) {
       {(isFault || isBlocked) && scanState && (
         <div className="bp-node__alert">
           <strong>{isFault ? "⚠ 故障" : "⏸ 阻塞等待"} · 步 {scanState.step}</strong>
+          {scanState.alarm && <span>{scanState.alarm}</span>}
           {scanState.condition && (
             <>
               <span>
@@ -415,23 +551,52 @@ function StationNode({ data }: NodeProps) {
         </div>
       )}
 
+      {Object.keys(station.devices || {}).length > 0 && (
+        <div className="bp-chip-row" style={{ marginBottom: 6 }}>
+          {Object.entries(station.devices || {}).map(([devName, devInfo]) => {
+            const devId = Array.isArray(devInfo.device_id) ? devInfo.device_id.join(",") : (devInfo.device_id || "");
+            const loc = Array.isArray(devInfo.location) ? devInfo.location.join(",") : (devInfo.location || "");
+            return (
+              <span key={devName} className="bp-badge" title={`${devInfo.driver}${loc ? ` @ ${loc}` : ""}`}>
+                {devId ? <code>{devId}</code> : null}
+                {devId ? " · " : ""}
+                {devInfo.label || devName}
+                {loc ? ` @ ${loc}` : ""}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {entries.length > 0 ? (
         <div className="bp-node__ports">
           {inPorts.length > 0 && (
             <div className="bp-port-group">
               <div className="bp-port-group__title">输入端口 ({inPorts.length})</div>
-              {inPorts.map(renderPortRow)}
+              {inPorts.map((row, index) => renderPortRow(row, index >= foldAfter))}
             </div>
           )}
           {outPorts.length > 0 && (
             <div className="bp-port-group">
               <div className="bp-port-group__title">输出端口 ({outPorts.length})</div>
-              {outPorts.map(renderPortRow)}
+              {outPorts.map((row, index) => renderPortRow(row, index >= foldAfter))}
             </div>
+          )}
+          {hiddenPorts > 0 && (
+            <button
+              type="button"
+              className="bp-node__ports-toggle"
+              onClick={e => {
+                e.stopPropagation();
+                setPortsExpanded(value => !value);
+              }}
+            >
+              {portsExpanded ? "收起端口" : `还有 ${hiddenPorts} 个端口，展开看`}
+            </button>
           )}
         </div>
       ) : (
-        <small className="bp-node__hint">单击选中 · 双击或点击「进入步序」查看扫描逻辑</small>
+        <small className="bp-node__hint">点击标题或「进入步序」进入工站步序 · 点击端口选中</small>
       )}
     </div>
   );
@@ -532,8 +697,12 @@ function RegionNode({ data }: NodeProps) {
   );
 }
 
-function InterfaceNode({ data }: NodeProps) {
-  const { number, title, signals, highlighted, isDimmed, onLocate } = data as unknown as InterfaceNodeData;
+/** 物理工位 / 外部接口节点：自己没有步序，只说明气缸和传感器装在哪里；写明由哪些步骤控制，双击直接进去。 */
+export function InterfaceNode({ data }: NodeProps) {
+  const { number, title, signals, logic, highlighted, isDimmed, onLocate, onOpenStep } =
+    data as unknown as InterfaceNodeData;
+  const steps = logic ?? [];
+  const summary = interfaceLogicSummary(steps);
   return (
     <div
       className={[
@@ -541,21 +710,26 @@ function InterfaceNode({ data }: NodeProps) {
         highlighted ? "bp-node--neighbor" : "",
         isDimmed ? "bp-node--dimmed" : "",
       ].filter(Boolean).join(" ")}
-      title="外部接口/物理工位（无独立步序），双击查看关联工站与信号"
+      title={
+        steps.length
+          ? `物理工位，没有自己的步序：${summary}。双击进入控制它的步骤，单击查看它的信号`
+          : "外部接口 / 物理工位，没有独立步序；单击查看信号，物理地址在第 ③ 步绑定"
+      }
       onClick={e => {
         e.stopPropagation();
         onLocate(`Interface.${number}`);
       }}
       onDoubleClick={e => {
         e.stopPropagation();
-        onLocate(`Interface:${number}`);
+        if (steps.length && onOpenStep) onOpenStep(steps[0].station, steps[0].step, Number(number));
+        else onLocate(`Interface:${number}`);
       }}
     >
       <Handle id="target" type="target" position={Position.Left} style={{ top: "24px" }} />
       <Handle id="source" type="source" position={Position.Right} style={{ top: "24px" }} />
       <div className="bp-node__header">
         <div className="bp-node__title-block">
-          <small>外部接口 · 位置 {number}</small>
+          <small>物理工位 · 位置 {number}</small>
           <strong>{title}</strong>
         </div>
         <span className="bp-badge bp-badge--pending">IO 待绑定</span>
@@ -577,7 +751,10 @@ function InterfaceNode({ data }: NodeProps) {
         ))}
         {signals.length > 6 && <small className="bp-node__hint">还有 {signals.length - 6} 个信号…</small>}
       </div>
-      <small className="bp-node__hint">物理工位 / 外部接口（无独立步序）· 双击定位关联工站</small>
+      <small className="bp-node__hint bp-node__hint--logic">{summary}</small>
+      <small className="bp-node__hint">
+        {steps.length ? "没有自己的步序 · 双击进入控制它的步骤" : "没有自己的步序 · 点信号去绑定物理地址"}
+      </small>
     </div>
   );
 }
@@ -707,6 +884,9 @@ function StepNode({ data }: NodeProps) {
     diffNotes,
     observed,
     condition,
+    blocked,
+    fault,
+    alarm,
     refs,
     diagnostics,
     connectingActive,
@@ -717,7 +897,8 @@ function StepNode({ data }: NodeProps) {
 
   const doSummary = summarizeStatements(step.do);
   const thenSummary = summarizeStatements(step.then);
-  const isBlocked = active && (observed === false || observed === null);
+  const isBlocked = active && (blocked ?? (observed === false || observed === null));
+  const isFault = active && fault === true;
 
   return (
     <div
@@ -725,7 +906,7 @@ function StepNode({ data }: NodeProps) {
         "bp-node bp-node--step",
         active ? "bp-node--active" : "",
         selected ? "bp-node--selected" : "",
-        isBlocked ? "bp-node--fault" : "",
+        isBlocked || isFault ? "bp-node--fault" : "",
         diff ? `bp-node--diff-${diff}` : "",
       ].filter(Boolean).join(" ")}
       onClick={e => {
@@ -760,6 +941,13 @@ function StepNode({ data }: NodeProps) {
         </div>
         <strong>{step.name}</strong>
       </div>
+
+      {isFault && alarm && (
+        <div className="bp-node__alert">
+          <strong>⚠ 故障</strong>
+          <span>{alarm}</span>
+        </div>
+      )}
 
       {diff && (
         <div className={`bp-diff-badge bp-diff-badge--${diff}`}>
@@ -1008,7 +1196,7 @@ function computeProjectGraph(
         regionDiff = addedStations.has(m.station) ? "added" : "modified";
       }
       const stScan = scan?.stations[m.station];
-      if (stScan && (stScan.state === "fault" || stScan.condition?.observed === false || stScan.condition?.observed === null)) {
+      if (stScan && (stScan.state === "fault" || scanStationBlocked(stScan))) {
         blockedAlerts.push({
           station: m.station,
           step: stScan.step,
@@ -1126,9 +1314,11 @@ function computeProjectGraph(
         number,
         title,
         signals,
+        logic: interfaceLogicSteps(project, Number(number)),
         highlighted: neighborNodeIds.has(id),
         isDimmed: hasSelection && !neighborNodeIds.has(id),
         onLocate: props.onLocate,
+        onOpenStep: props.onOpenStep,
       } satisfies InterfaceNodeData,
     });
   }
@@ -1456,7 +1646,7 @@ function computeStepGraph(
     const pos = view.positions?.[posKey] || registerBox(findNonOverlappingPos(preferred, occupied));
     subIdx += 1;
     const activeInSubflow = info.steps.some(s => scanStation?.step === s.step);
-    const blockedInSubflow = activeInSubflow && (scanStation?.state === "fault" || scanStation?.condition?.observed === false || scanStation?.condition?.observed === null);
+    const blockedInSubflow = activeInSubflow && (scanStation?.state === "fault" || scanStationBlocked(scanStation));
     const hasDiff = info.steps.some(s => addedSteps.has(s.step) || modifiedStepNotes.has(s.step));
     nodes.push({
       id: subflowId,
@@ -1514,6 +1704,9 @@ function computeStepGraph(
         diffNotes: modifiedStepNotes.get(step.step) || [],
         observed: isActive ? scanStation?.condition?.observed : undefined,
         condition: isActive ? scanStation?.condition : undefined,
+        blocked: isActive && scanStation ? scanStationBlocked(scanStation) : undefined,
+        fault: isActive && scanStation ? scanStation.state === "fault" : undefined,
+        alarm: isActive && scanStation?.alarm ? scanStation.alarm : undefined,
         refs,
         diagnostics: diagnostics.filter(d => d.station === station.station && d.step === step.step),
         connectingActive,
@@ -1645,8 +1838,117 @@ function computeStepGraph(
   return { nodes, edges, station };
 }
 
+type Box = { left: number; right: number; top: number; bottom: number };
+
+/**
+ * 下一帧执行；动画帧被节流（页面在后台）时 80ms 后照样执行。视口修正不能卡在等帧上。
+ * 返回取消函数。
+ */
+function nextFrame(callback: () => void): () => void {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    callback();
+  };
+  const frame = window.requestAnimationFrame(run);
+  const timer = window.setTimeout(run, 80);
+  return () => {
+    done = true;
+    window.cancelAnimationFrame(frame);
+    window.clearTimeout(timer);
+  };
+}
+
+/**
+ * 工站节点是否全部完整落在画布内（留 1px 给边框取整）。
+ * 工站节点是进入工站的入口：露不全就意味着标题和「进入步序」点不到。
+ */
+export function stationBoxesInside(frame: Box, boxes: Box[]): boolean {
+  return boxes.every(
+    box =>
+      box.left >= frame.left - 1 &&
+      box.right <= frame.right + 1 &&
+      box.top >= frame.top - 1 &&
+      box.bottom <= frame.bottom + 1,
+  );
+}
+
+/**
+ * 等画布和节点都量出尺寸（最多约 7 秒），返回画布的尺寸。
+ * 节点没量完就做整体适配，会按残缺的范围去算缩放（直接顶到最大缩放）。
+ */
+async function waitForCanvasLayout(
+  reactFlow: ReactFlowInstance,
+  canvas: HTMLElement | null,
+  cancelled: () => boolean,
+): Promise<DOMRect | null> {
+  let frame = canvas?.getBoundingClientRect() ?? null;
+  for (let tick = 0; tick < 90 && !cancelled(); tick += 1) {
+    const nodes = reactFlow.getNodes();
+    const measured = nodes.length > 0 && nodes.every(node => node.measured?.width && node.measured?.height);
+    if (measured && frame && frame.width > 0 && frame.height > 0) break;
+    await new Promise<void>(resolve => nextFrame(resolve));
+    frame = canvas?.getBoundingClientRect() ?? null;
+  }
+  return frame;
+}
+
+/** 工站节点是否全部完整落在画布内；没有工站节点时视为露全。 */
+function stationNodesFullyVisible(canvas: HTMLElement | null): boolean {
+  const frame = canvas?.getBoundingClientRect();
+  const boxes = Array.from(canvas?.querySelectorAll<HTMLElement>(".bp-node--station") ?? []).map(node =>
+    node.getBoundingClientRect(),
+  );
+  if (!canvas || !frame || boxes.length === 0) return true;
+  return stationBoxesInside(frame, boxes);
+}
+
+const CANVAS_MIN_ZOOM = 0.2;
+const CANVAS_MAX_ZOOM = 2;
+/** 工站步序图的最低可读缩放：几十步的步序图整体适配会缩到 20%，节点小得看不清也点不中。 */
+const READABLE_ZOOM = 0.8;
+/** 低于这个缩放的步序图同样看不清，恢复保存的视口时不再沿用。 */
+const UNREADABLE_BELOW = 0.6;
+const READABLE_MARGIN = 24;
+const FIT_PADDING = 0.16;
+
+/** 整体适配的视口。项目总图允许缩到最小缩放；工站步序图保持可读缩放。 */
+function fittedViewport(bounds: Rect, frame: { width: number; height: number }, stationLevel: boolean): Viewport {
+  return getViewportForBounds(
+    bounds,
+    frame.width,
+    frame.height,
+    stationLevel ? READABLE_ZOOM : CANVAS_MIN_ZOOM,
+    stationLevel ? 1 : CANVAS_MAX_ZOOM,
+    FIT_PADDING,
+  );
+}
+
+/**
+ * 工站步序图的打开位置：整体放得下就沿用整体适配（返回 null）；
+ * 放不下时保持可读缩放，对齐到入口步（给了要聚焦的步就居中到它），其余部分靠滚动浏览。
+ */
+export function readableViewport(args: {
+  frame: { width: number; height: number };
+  bounds: { x: number; y: number; width: number; height: number };
+  zoom: number;
+  focus?: { x: number; y: number; width: number; height: number } | null;
+}): Viewport | null {
+  const { frame, bounds, zoom, focus } = args;
+  const contentW = bounds.width * zoom;
+  const contentH = bounds.height * zoom;
+  if (!focus && contentW <= frame.width && contentH <= frame.height) return null;
+  const anchorX = focus ? focus.x + focus.width / 2 : bounds.x;
+  const anchorY = focus ? focus.y + focus.height / 2 : bounds.y;
+  const screenX = focus ? frame.width / 2 : contentW <= frame.width ? (frame.width - contentW) / 2 : READABLE_MARGIN;
+  const screenY = focus ? frame.height / 2 : READABLE_MARGIN;
+  return { x: screenX - anchorX * zoom, y: screenY - anchorY * zoom, zoom };
+}
+
 function BlueprintCanvasInner(props: BlueprintCanvasProps) {
-  const { project, view, scan, replayMeta, onView, onEnter, onStep, onSelectStation, onSelectLink, onConnect, relayoutSignal } = props;
+  const { project, view, scan, replayMeta, onView, onEnter, onStep, onSelectStation, onSelectLink, onConnect, relayoutSignal, fitSignal, refitSignal } = props;
   const reactFlow = useReactFlow();
   const [localSelectedStation, setLocalSelectedStation] = useState<string | undefined>(undefined);
   const [localSelectedPort, setLocalSelectedPort] = useState<string | undefined>(undefined);
@@ -1790,18 +2092,98 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
 
   // Viewport restoration when switching levels / stations
   const viewKey = `${view.level || "project"}:${view.station || ""}`;
+
+  /**
+   * 打开或复位当前这张图。项目总图整体适配；工站步序图整体放得下才整体适配，
+   * 放不下就保持可读缩放并对齐到入口步（或选中的步），其余靠滚动浏览。
+   */
+  const focusGraph = useCallback(
+    async (duration: number, isCancelled?: () => boolean) => {
+      const cancelled = isCancelled ?? (() => false);
+      const frame = await waitForCanvasLayout(reactFlow, canvasRef.current, cancelled);
+      if (cancelled() || !frame || frame.width === 0 || frame.height === 0) return;
+      const bounds = reactFlow.getNodesBounds(reactFlow.getNodes());
+      const stationLevel = view.level === "station";
+      const fitted = fittedViewport(bounds, frame, stationLevel);
+      if (!stationLevel) {
+        await reactFlow.setViewport(fitted, { duration });
+        return;
+      }
+      const focusStep = view.selected_step !== undefined ? reactFlow.getNode(`step:${view.selected_step}`) : undefined;
+      const measured = focusStep?.measured;
+      const focus =
+        focusStep && measured?.width && measured.height
+          ? { x: focusStep.position.x, y: focusStep.position.y, width: measured.width, height: measured.height }
+          : null;
+      const next = readableViewport({
+        frame: { width: frame.width, height: frame.height },
+        bounds,
+        zoom: fitted.zoom,
+        focus,
+      });
+      await reactFlow.setViewport(next ?? fitted, { duration });
+    },
+    [reactFlow, view.level, view.selected_step],
+  );
+  const focusGraphRef = useRef(focusGraph);
+  useEffect(() => {
+    focusGraphRef.current = focusGraph;
+  }, [focusGraph]);
+
   useEffect(() => {
     if (lastViewKeyRef.current === viewKey) return;
-    lastViewKeyRef.current = viewKey;
-    const id = window.requestAnimationFrame(() => {
-      if (view.viewport) {
-        void reactFlow.setViewport(view.viewport, { duration: 0 });
-      } else {
-        void reactFlow.fitView({ padding: 0.16, duration: 150 });
-      }
+    let cancelled = false;
+    const savedViewport = view.viewport;
+    const cancel = nextFrame(() => {
+      // 到这里才记「已处理」：开发模式的 StrictMode 会把挂载时的副作用清掉再跑一遍，提前记会让恢复被跳过。
+      lastViewKeyRef.current = viewKey;
+      void (async () => {
+        // 这里的视口修正一律不做动画：动画帧被节流时过渡不会推进，修正就落不了地。
+        if (!savedViewport) {
+          await focusGraphRef.current(0, () => cancelled);
+          return;
+        }
+        await reactFlow.setViewport(savedViewport, { duration: 0 });
+        if (view.level === "station") {
+          // 旧版本把几十步的步序图整体适配到 20%，节点小得看不清：这样的缩放不再沿用。
+          if (savedViewport.zoom < UNREADABLE_BELOW) await focusGraphRef.current(0, () => cancelled);
+          return;
+        }
+        // 保存的视口是按当时的画布大小记下来的；窗口变矮或节点变高之后，工站节点会被顶出画布，
+        // 标题和「进入步序」一起被裁掉，用户就进不了工站。露不全就改为整体适配。
+        await waitForCanvasLayout(reactFlow, canvasRef.current, () => cancelled);
+        if (!cancelled && !stationNodesFullyVisible(canvasRef.current)) {
+          await focusGraphRef.current(0, () => cancelled);
+        }
+      })();
     });
-    return () => window.cancelAnimationFrame(id);
-  }, [viewKey, view.viewport, reactFlow]);
+    // 依赖里故意不放 view.viewport / focusGraph：恢复视口本身会触发 onMoveEnd 写回 view，
+    // 那次重跑不能把还在进行的「工站是否露全」检查取消掉。只在换图或卸载时取消。
+    return () => {
+      cancelled = true;
+      cancel();
+    };
+  }, [viewKey, reactFlow]);
+
+  // Toolbar「适配视图」trigger
+  const lastFitRef = useRef<number | undefined>(fitSignal);
+  useEffect(() => {
+    if (fitSignal === undefined || fitSignal === lastFitRef.current) return;
+    lastFitRef.current = fitSignal;
+    nextFrame(() => {
+      void focusGraph(200);
+    });
+  }, [fitSignal, focusGraph]);
+
+  // 画布尺寸变化后的校正：立即到位，不做动画（布局校正期间动画帧不一定在跑）
+  const lastRefitRef = useRef<number | undefined>(refitSignal);
+  useEffect(() => {
+    if (refitSignal === undefined || refitSignal === lastRefitRef.current) return;
+    lastRefitRef.current = refitSignal;
+    nextFrame(() => {
+      void focusGraph(0);
+    });
+  }, [refitSignal, focusGraph]);
 
   // Explicit relayout trigger
   useEffect(() => {
@@ -1813,10 +2195,10 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
       nextPositions[key] = { x: 90 + (idx % 4) * 340, y: 70 + Math.floor(idx / 4) * 270 };
     });
     onView({ ...view, positions: nextPositions, viewport: undefined });
-    window.requestAnimationFrame(() => {
-      void reactFlow.fitView({ padding: 0.18, duration: 200 });
+    nextFrame(() => {
+      void focusGraph(200);
     });
-  }, [relayoutSignal, activeGraph.nodes, view, onView, reactFlow]);
+  }, [relayoutSignal, activeGraph.nodes, view, onView, focusGraph]);
 
   const handleConnectStart = useCallback((_: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
     setConnectingFrom(params);
@@ -1920,8 +2302,12 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         defaultViewport={view.viewport || { x: 0, y: 0, zoom: 1 }}
-        minZoom={0.2}
-        maxZoom={2}
+        minZoom={CANVAS_MIN_ZOOM}
+        maxZoom={CANVAS_MAX_ZOOM}
+        // 滚轮不再缩放：在画布上滚动页面会把图缩成一团、把工站节点推出视野。
+        // 工站里的步序图很长，滚轮用来上下浏览；缩放统一走 Ctrl/⌘ + 滚轮和左下角的按钮。
+        zoomOnScroll={false}
+        panOnScroll={view.level === "station"}
         isValidConnection={conn => validateConnection(conn as Connection).valid}
         onConnectStart={handleConnectStart}
         onConnectEnd={handleConnectEnd}
@@ -1946,7 +2332,8 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         onMoveEnd={(_, viewport) => onView({ ...view, viewport })}
       >
         <Background color="#d5dcd0" gap={24} size={1} />
-        <Controls showInteractive={false} />
+        {/* 自带的「适配」按钮走 fitView()，会按没量完的节点范围去适配；适配统一由工具栏的「适配视图」负责。 */}
+        <Controls showInteractive={false} showFitView={false} />
 
         {view.level === "station" && currentStationGuards.length > 0 && (
           <Panel position="top-left" className="bp-guards-banner">
@@ -1990,10 +2377,20 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         )}
 
         {scan && (
-          <Panel position="top-right" className="bp-replay-banner">
-            <strong>回放证据</strong>
-            <span>{replayMeta?.scenarioName || "当前回放场景"}</span>
-            <code>扫描 #{(replayMeta?.scanIndex ?? scan.scan) + 1}</code>
+          <Panel position="top-right" className={replayMeta?.live ? "bp-replay-banner bp-replay-banner--live" : "bp-replay-banner"}>
+            {replayMeta?.live ? (
+              <>
+                <strong>实时状态</strong>
+                <span>{replayMeta.scenarioName || "OPC UA 在线监控（只读）"}</span>
+                <code>刷新 #{scan.scan + 1}</code>
+              </>
+            ) : (
+              <>
+                <strong>回放证据</strong>
+                <span>{replayMeta?.scenarioName || "当前回放场景"}</span>
+                <code>扫描 #{(replayMeta?.scanIndex ?? scan.scan) + 1}</code>
+              </>
+            )}
           </Panel>
         )}
       </ReactFlow>

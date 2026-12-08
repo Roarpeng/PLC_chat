@@ -55,6 +55,27 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
             code="af_structure",
         )
 
+    devices_list: list[dict[str, Any]] = []
+    for unit in result.units:
+        for dev in unit.get("devices") or []:
+            for inst in dev.get("instances") or []:
+                devices_list.append({
+                    "device_id": inst.get("device_id") or "",
+                    "location": inst.get("location") or "",
+                    "station": unit["station"],
+                    "station_number": unit.get("station_number"),
+                    "station_name": unit.get("station_name") or unit["station"],
+                    "station_type": unit.get("station_type") or "",
+                    "em": unit["em"],
+                    "device": dev["device"],
+                    "index": inst.get("index"),
+                    "driver": dev["driver"],
+                    "block": dev["block"],
+                    "label": dev["label"],
+                    "component": dev.get("component") or "",
+                })
+    device_index = {item["device_id"]: item for item in devices_list if item["device_id"]}
+
     alarms: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     for item in result.alarms:
@@ -62,13 +83,20 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         if key not in seen:
             seen.add(key)
             alarms.append(dict(item, id=f"A{len(alarms) + 1:02d}"))
+    has_device_meta = any(item["device_id"] or item["location"] for item in devices_list) or any(
+        st.role == "process" for st in ws.stations.values()
+    )
+    alarms_for_file = alarms if has_device_meta else [
+        {k: a[k] for k in ("where", "component", "component_no", "problem", "problem_no", "station", "reaction", "station_id", "id") if k in a}
+        for a in alarms
+    ]
     files["generated/alarms.csv"] = _csv(
         ["报警", "工位", "执行元件", "元件号", "问题", "问题号", "触发位置", "Unit 反应"],
         [[a["id"], a["station"], a["component"], a["component_no"], a["problem"], a["problem_no"], a["where"],
           REACTION_LABEL[a["reaction"]]]
          for a in alarms],
     )
-    files["generated/alarms.json"] = json.dumps(alarms, ensure_ascii=False, indent=2) + "\n"
+    files["generated/alarms.json"] = json.dumps(alarms_for_file, ensure_ascii=False, indent=2) + "\n"
 
     names = ws.cell.stations
     files["generated/signals.csv"] = _csv(
@@ -97,7 +125,8 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
             "role": link.role,
             "type": src_spec.type,
         }
-    files["generated/cells.json"] = json.dumps({
+
+    cells_payload: dict[str, Any] = {
         "stations": {str(k): v for k, v in sorted(ws.cell.stations.items())},
         "executable_stations": nodes["executable_stations"],
         "interfaces": nodes["interfaces"],
@@ -112,7 +141,10 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "components": {k: {"station": v.station, "number": v.number} for k, v in ws.cell.components.items()},
         "problems": ws.cell.problems,
         "params": {k: {"type": p.type, "default": p.default, "label": p.label} for k, p in ws.cell.params.items()},
-    }, ensure_ascii=False, indent=2) + "\n"
+    }
+    if has_device_meta:
+        cells_payload["devices"] = devices_list
+    files["generated/cells.json"] = json.dumps(cells_payload, ensure_ascii=False, indent=2) + "\n"
     files["generated/source-map.json"] = json.dumps(
         build_source_map(ws, files), ensure_ascii=False, indent=2,
     ) + "\n"
@@ -141,7 +173,7 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "files": {name: _sha256(text) for name, text in sorted(files.items())},
     }
     files["generated/manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
-    return {"files": files, "manifest": manifest, "alarms": alarms}
+    return {"files": files, "manifest": manifest, "alarms": alarms, "devices": devices_list, "device_index": device_index}
 
 
 def build(root: Path, out: Path | None = None) -> dict[str, Any]:

@@ -5,9 +5,15 @@ Supports three core engineering document families:
 2. TIA Portal printed PDFs (PLC Tag tables & Standard-Access DB tables via ``pdf_import``)
 3. Host-computer communication tables (``.xlsx``, ``.xlsm``, ``.csv``, ``.scl``, ``.db``, ``.txt``)
 
-All parsing happens strictly in memory before any persistent write; invalid rows,
-duplicate physical addresses, or overlapping DB byte.bit offsets fail closed with
+All parsing happens strictly in memory before any persistent write; rows that cannot be
+used at all (a physical IO point without a name, duplicate physical addresses, a direction
+column that contradicts the address, overlapping DB byte.bit offsets) fail closed with
 structured diagnostics pointing to the exact file, sheet, and row.
+
+Only physical IO (``%I`` / ``%Q``) is ever adopted from an IO table. Variables that are not
+physical IO — bit-memory intermediates (``%M…``), DB variables, symbols without an address —
+are counted (``non_io_count``) and dropped; they are not a defect in the document and must
+not stop the workflow (product decision 2026-12-07).
 """
 from __future__ import annotations
 
@@ -27,6 +33,10 @@ SUPPORTED_EXTENSIONS = frozenset({".xlsx", ".xlsm", ".csv", ".pdf", ".scl", ".tx
 VALID_DOC_KINDS = frozenset({"auto", "io_excel", "tia_pdf", "host_comm", "db_scl"})
 
 _IO_ADDR_NORM_RE = re.compile(r"^%?([IQ])([BWD]?)(\d+(?:\.\d+)?)$", re.IGNORECASE)
+#: An address that was *meant* to be physical IO but is malformed (``%I10``, ``%IB0.1``): not adopted,
+#: but worth a warning because a real IO point may have been lost to a typo.
+_IO_LIKE_RE = re.compile(r"^%?[IQ](?![A-Za-z_])", re.IGNORECASE)
+_NON_IO_WARNING_LIMIT = 20
 _OFFSET_RE = re.compile(r"^(\d+)(?:\.(\d))?$")
 _ARRAY_TYPE_RE = re.compile(r"^Array\[(\d+)\.\.(\d+)\]\s+of\s+([A-Za-z0-9_]+)$", re.IGNORECASE)
 _STRING_TYPE_RE = re.compile(r"^String(?:\[(\d+)\])?$", re.IGNORECASE)
@@ -324,10 +334,15 @@ def _find_header(rows: list[list[Any]], aliases: dict[str, str], required: set[s
 
 
 def parse_io_spreadsheet_bytes(data: bytes, filename: str) -> dict[str, Any]:
-    """Parse an Excel/CSV IO table strictly in memory with provenance and duplicate checks."""
+    """Parse an Excel/CSV IO table strictly in memory with provenance and duplicate checks.
+
+    Only physical IO (``%I`` / ``%Q``) rows become entries. Every other named row is a non-IO
+    variable: counted in ``non_io_count`` and dropped, never a reason to reject the document.
+    """
     sheets = _read_tabular_sheets(data, filename)
     entries: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    non_io_rows: list[tuple[str, int, str, str]] = []
     seen_addrs: dict[str, tuple[str, int]] = {}
     matched_sheets = 0
 
@@ -349,6 +364,11 @@ def parse_io_spreadsheet_bytes(data: bytes, filename: str) -> dict[str, Any]:
             raw_addr = raw_map.get("logical_address", "")
             if not name and not raw_addr:
                 continue
+            normed = _normalize_io_address(raw_addr)
+            if normed is None:
+                # 不是物理 IO 的变量（%M 中间变量、DB 变量、没写地址的符号）不采用，只计数。
+                non_io_rows.append((sheet_name, excel_row, name, raw_addr))
+                continue
             if not name:
                 errors.append({
                     "code": "io_missing_name",
@@ -357,17 +377,6 @@ def parse_io_spreadsheet_bytes(data: bytes, filename: str) -> dict[str, Any]:
                     "row": excel_row,
                     "column": "name",
                     "message": f"{filename} [{sheet_name}] 第 {excel_row} 行缺少变量名",
-                })
-                continue
-            normed = _normalize_io_address(raw_addr)
-            if normed is None:
-                errors.append({
-                    "code": "invalid_io_address",
-                    "file": filename,
-                    "sheet": sheet_name,
-                    "row": excel_row,
-                    "column": "logical_address",
-                    "message": f"{filename} [{sheet_name}] 第 {excel_row} 行地址 {raw_addr!r} 不合法（需为 %I/%Q 地址）",
                 })
                 continue
             addr, addr_dir, width = normed
@@ -419,9 +428,23 @@ def parse_io_spreadsheet_bytes(data: bytes, filename: str) -> dict[str, Any]:
         )
     if errors:
         raise SpecError(errors[0]["message"], diagnostics=errors, code=errors[0]["code"], file=filename)
-    if not entries:
+    non_io_count = len(non_io_rows)
+    if not entries and not non_io_count:
         raise SpecError(f"{filename}: IO 表中没有有效点位行", code="io_empty", file=filename)
-    return {"io_entries": entries, "host_comm": [], "db_blocks": [], "warnings": []}
+    warnings: list[str] = []
+    if not entries:
+        warnings.append(f"{filename}: 没有解析到物理 IO 变量（%I/%Q），{non_io_count} 个非 IO 变量未采用")
+    suspicious = [
+        f"[{sheet}] 第 {row} 行 {name or '(未命名)'} 地址 {raw_addr!r}"
+        for sheet, row, name, raw_addr in non_io_rows
+        if raw_addr and _IO_LIKE_RE.match(raw_addr.replace(" ", ""))
+    ]
+    if suspicious:
+        shown = "；".join(suspicious[:_NON_IO_WARNING_LIMIT])
+        if len(suspicious) > _NON_IO_WARNING_LIMIT:
+            shown += f"；等 {len(suspicious)} 条"
+        warnings.append(f"{filename}: 以下变量地址像物理 IO 但写法不合法，已按非 IO 变量处理（未采用）：{shown}")
+    return {"io_entries": entries, "host_comm": [], "db_blocks": [], "non_io_count": non_io_count, "warnings": warnings}
 
 
 def _infer_comm_direction(section: str, field_name: str, raw_dir: str = "") -> str:
@@ -463,8 +486,12 @@ def _db_struct_to_host_comm(db_block: dict[str, Any], filename: str, sheet: str)
 
 
 def parse_tia_pdf_bytes(data: bytes, filename: str) -> dict[str, Any]:
-    """Parse TIA Portal exported PLC Tag table PDF or Standard-Access DB PDF."""
-    io_rows, db_structs, errs = pdf_import.parse_pdf_bytes(data, filename)
+    """Parse TIA Portal exported PLC Tag table PDF or Standard-Access DB PDF.
+
+    Same rule as the spreadsheet parser: only physical IO (``%I`` / ``%Q``) is adopted; the other
+    variables of a tag table are counted in ``non_io_count`` and dropped.
+    """
+    io_rows, db_structs, errs, non_io_count = pdf_import.parse_pdf_bytes_detailed(data, filename)
     if errs:
         diags = [
             {
@@ -483,11 +510,9 @@ def parse_tia_pdf_bytes(data: bytes, filename: str) -> dict[str, Any]:
     for idx, item in enumerate(io_rows, 1):
         normed = _normalize_io_address(item.get("logical_address", ""))
         if normed is None:
-            raise SpecError(
-                f"{filename}: 第 {idx} 条 PDF 变量地址 {item.get('logical_address')!r} 非法",
-                code="invalid_io_address",
-                file=filename,
-            )
+            # PDF 解析器只提取 %I/%Q 行；万一漏进别的地址，同样按非 IO 变量处理。
+            non_io_count += 1
+            continue
         addr, addr_dir, width = normed
         if addr in seen_addrs:
             raise SpecError(
@@ -514,7 +539,10 @@ def parse_tia_pdf_bytes(data: bytes, filename: str) -> dict[str, Any]:
     for db in db_structs:
         host_comm.extend(_db_struct_to_host_comm(db, filename, str(db.get("name") or "PDF_DB")))
 
-    return {"io_entries": io_entries, "host_comm": host_comm, "db_blocks": db_structs, "warnings": []}
+    warnings: list[str] = []
+    if not io_entries and non_io_count:
+        warnings.append(f"{filename}: 没有解析到物理 IO 变量（%I/%Q），{non_io_count} 个非 IO 变量未采用")
+    return {"io_entries": io_entries, "host_comm": host_comm, "db_blocks": db_structs, "non_io_count": non_io_count, "warnings": warnings}
 
 
 def parse_host_comm_bytes(data: bytes, filename: str) -> dict[str, Any]:
@@ -791,6 +819,8 @@ def upload_document(
             "uploaded_at": station_workspace._now(),
             "stats": {
                 "io_count": len(parsed.get("io_entries") or []),
+                # IO 表里没有被采用的非 IO 变量数（%M 中间变量等）；其他资料类型恒为 0。
+                "non_io_count": int(parsed.get("non_io_count") or 0),
                 "host_comm_count": len(parsed.get("host_comm") or []),
                 "db_count": len(parsed.get("db_blocks") or []),
             },

@@ -142,6 +142,10 @@
     "units": [
       {
         "station": "ST60",
+        "role": "station",
+        "station_number": 0,
+        "station_name": "工具单元调度",
+        "station_type": "",
         "index": 1,
         "unit_index": 1,
         "unit_id": "ST60",
@@ -179,6 +183,88 @@
           "Sig_Batt_Current",
           "Sig_BattSt_SwapDone",
           "Sig_EE_Trigger"
+        ],
+        "devices": [
+          {
+            "device": "Robot",
+            "driver": "robot_job",
+            "block": "FB_AF_RobotJob",
+            "label": "KUKA 机器人",
+            "component": "",
+            "instances": [
+              {
+                "index": null,
+                "device_id": "",
+                "location": ""
+              }
+            ]
+          },
+          {
+            "device": "Dock",
+            "driver": "dock",
+            "block": "FB_AF_Dock",
+            "label": "工具休息工位",
+            "component": "",
+            "instances": [
+              {
+                "index": 1,
+                "device_id": "",
+                "location": ""
+              },
+              {
+                "index": 2,
+                "device_id": "",
+                "location": ""
+              },
+              {
+                "index": 3,
+                "device_id": "",
+                "location": ""
+              }
+            ]
+          },
+          {
+            "device": "Clamp",
+            "driver": "actuator_2pos",
+            "block": "FB_AF_Actuator2Pos",
+            "label": "快换盘",
+            "component": "",
+            "instances": [
+              {
+                "index": null,
+                "device_id": "",
+                "location": ""
+              }
+            ]
+          },
+          {
+            "device": "ToolId",
+            "driver": "tool_id_pins",
+            "block": "FB_AF_ToolId",
+            "label": "工具识别",
+            "component": "",
+            "instances": [
+              {
+                "index": null,
+                "device_id": "",
+                "location": ""
+              }
+            ]
+          },
+          {
+            "device": "Batt",
+            "driver": "battery_mon",
+            "block": "FB_AF_BatteryMon",
+            "label": "电池监控",
+            "component": "",
+            "instances": [
+              {
+                "index": null,
+                "device_id": "",
+                "location": ""
+              }
+            ]
+          }
         ]
       }
     ],
@@ -243,7 +329,9 @@
       "AF-13": "同 Unit 内多个 EM 之间保持完全隔离，不得跨 EM 访问 ControlNodes、Alarms 或 Sequence_DB",
       "AF-14": "所有非 UDT 程序块和 OB 必须归属于 AF V3.0 标准目录分组（00_Global / 01_CentralFunctions / 02_Units / 99_Library）",
       "AF-15": "存在共享 EM 时必须生成 Global Allocation 仲裁数据块",
-      "AF-16": "安全边界隔离：标准程序禁止写入 DataFromSafety，仅可读取"
+      "AF-16": "安全边界隔离：标准程序禁止写入 DataFromSafety，仅可读取",
+      "AF-17": "逻辑节点纯净性：role=process 调度节点禁止写物理输出或实例化底层现场设备驱动",
+      "AF-18": "物理设备唯一标识：所有声明的设备编号（device_id）必须在全单元内保持唯一"
     },
     "violations": []
   },

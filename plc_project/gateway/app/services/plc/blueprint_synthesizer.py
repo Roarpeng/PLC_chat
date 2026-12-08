@@ -13,7 +13,52 @@ from gateway.app.services.plc import blueprint_io_binder
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
 from plc_engine.af.station import build as af_build
 from plc_engine.af.station import graph as af_graph
-from plc_engine.af.station.spec import SCL_RESERVED, SCL_TYPES, SpecError, Workspace, check_identifier
+from plc_engine.af.station.spec import (
+    SCL_RESERVED,
+    SCL_TYPES,
+    SpecError,
+    Workspace,
+    _DEVICE_ID_RE,
+    _PHYSICAL_INPUT_DRIVERS,
+    check_identifier,
+)
+
+_DRIVER_TAG_PREFIX: dict[str, str] = {
+    "actuator_2pos": "YV",
+    "valve_1sol": "YV",
+    "motor_dol": "M",
+    "servo_axis": "SV",
+    "digital_sensor": "BG",
+    "analog_in": "BP",
+    "process_device": "PD",
+    "dock": "DK",
+    "robot_job": "RB",
+    "tool_id_pins": "ID",
+    "battery_mon": "BM",
+}
+
+
+def _allocate_device_id(station_id: str, driver: str, used_tag_ids: set[str]) -> str:
+    prefix = _DRIVER_TAG_PREFIX.get(driver, "DEV")
+    seq = 1
+    while True:
+        candidate = f"{station_id}-{prefix}{seq:02d}"
+        if candidate.lower() not in used_tag_ids:
+            used_tag_ids.add(candidate.lower())
+            return candidate
+        seq += 1
+
+
+def _collect_used_device_ids(ws: Workspace) -> set[str]:
+    used: set[str] = set()
+    for st_plan in ws.plans.values():
+        for dev in st_plan.values():
+            if dev.name == "Req":
+                continue
+            for raw in dev.device_ids:
+                if raw.strip():
+                    used.add(raw.strip().lower())
+    return used
 
 _DEFAULT_REGISTRY_PATH = (
     Path(__file__).resolve().parents[4] / "plc_engine" / "af" / "station" / "drivers" / "af-driver-registry.yaml"
@@ -35,6 +80,8 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "i_rRaw", "suffix": "Raw", "dir": "I", "type": "Real", "desc": "模拟量输入"},
         ],
         "action_step": {"kind": "analog_check"},
+        # 只监视、不动作：调度节点不调用它，物理工位把它放在常驻监视或步骤条件里
+        "services": [],
     },
     {
         "driver": "valve_1sol",
@@ -48,6 +95,10 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "o_qWork", "suffix": "Out", "dir": "Q", "type": "Bool", "desc": "工作电磁阀输出"},
         ],
         "action_step": {"kind": "valve"},
+        "services": [
+            {"name": "Work", "label": "工作", "action": "Work", "done": "AtWork", "phase": "forward", "timeout_ms": 4000},
+            {"name": "Home", "label": "复位", "action": "Home", "done": "AtHome", "phase": "return", "timeout_ms": 4000},
+        ],
     },
     {
         "driver": "actuator_2pos",
@@ -62,6 +113,10 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "o_qB", "suffix": "CmdB", "dir": "Q", "type": "Bool", "desc": "缩回电磁阀"},
         ],
         "action_step": {"kind": "actuator_2pos"},
+        "services": [
+            {"name": "Extend", "label": "伸出", "action": "A", "done": "AtA", "phase": "forward", "timeout_ms": 5000},
+            {"name": "Retract", "label": "缩回", "action": "B", "done": "AtB", "phase": "return", "timeout_ms": 5000},
+        ],
     },
     {
         "driver": "servo_axis",
@@ -78,6 +133,10 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "o_qMoveAbs", "suffix": "MoveAbs", "dir": "Q", "type": "Bool", "desc": "绝对定位启动"},
         ],
         "action_step": {"kind": "servo"},
+        "services": [
+            {"name": "Move", "label": "定位", "action": "MoveAbs", "args": [100.0, 50.0], "done": "InPos", "phase": "forward", "timeout_ms": 15000},
+            {"name": "Stop", "label": "停止", "action": "Stop", "done": "NOT Busy", "phase": "return", "timeout_ms": 3000},
+        ],
     },
     {
         "driver": "process_device",
@@ -93,6 +152,10 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "o_qStart", "suffix": "Start", "dir": "Q", "type": "Bool", "desc": "触发启动"},
         ],
         "action_step": {"kind": "process"},
+        "services": [
+            {"name": "Start", "label": "执行", "action": "Start", "args": [1], "done": "Done", "phase": "forward", "timeout_ms": 10000, "alarm_when": ("Ng", "识别不符")},
+            {"name": "Abort", "label": "中止", "action": "Abort", "done": "NOT Busy", "phase": "return", "timeout_ms": 3000},
+        ],
     },
     {
         "driver": "motor_dol",
@@ -106,6 +169,10 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "o_qFwd", "suffix": "RunCmd", "dir": "Q", "type": "Bool", "desc": "正转运行输出"},
         ],
         "action_step": {"kind": "motor"},
+        "services": [
+            {"name": "Run", "label": "运行", "action": "Fwd", "done": "Running", "phase": "forward", "timeout_ms": 3000},
+            {"name": "Stop", "label": "停止", "action": "Stop", "done": "NOT Running", "phase": "return", "timeout_ms": 3000},
+        ],
     },
     {
         "driver": "digital_sensor",
@@ -117,6 +184,9 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
             {"pin": "i_bRaw", "suffix": "In", "dir": "I", "type": "Bool", "desc": "检测输入"},
         ],
         "action_step": {"kind": "sensor_wait"},
+        "services": [
+            {"name": "Wait", "label": "等待检测", "action": None, "done": "Active", "phase": "forward", "timeout_ms": 5000, "problem": "条件不满足"},
+        ],
     },
     {
         "driver": "robot_job",
@@ -127,6 +197,10 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
         "signals": [],
         "db_io": {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"},
         "action_step": {"kind": "robot"},
+        "services": [
+            {"name": "RunJob", "label": "执行作业", "action": "RunJob", "args": [1, 1], "done": "Done", "phase": "forward", "timeout_ms": 20000},
+            {"name": "ToWait", "label": "回等待点", "action": "ToWait", "done": "Done", "phase": "return", "timeout_ms": 20000},
+        ],
     },
 )
 
@@ -301,7 +375,7 @@ def _extract_devices_from_text(
     clauses = [
         c.strip()
         for c in re.split(
-            r"[，,。；;\n、]+|并且|然后|接着|随后|同时|配有|配备|带有|包含|采用|配合|搭配|加上"
+            r"[，,。；;\n、]+|并且|然后|接着|随后|同时|配有|配备|带有|包含|采用|配合|搭配|加上|各有|都有|装有"
             r"|[和与及](?=[^传感器]*?(?:气缸|阀|电机|传送带|皮带|传感器|光电|伺服|视觉|相机|扫码|拧紧|压装|压力|温度|机器人))",
             text,
         )
@@ -327,9 +401,12 @@ def _extract_devices_from_text(
                     break
             if not matched_kw or span is None:
                 continue
-            used_spans.append(span)
             label_m = re.search(rf"([\u4e00-\u9fffA-Za-z0-9]{{0,4}}{re.escape(matched_kw)}[\u4e00-\u9fffA-Za-z0-9]{{0,2}})", clause, re.IGNORECASE)
+            # 设备名里的字不能再当另一台设备：「压装气缸」是一台气缸，不是「压装机 + 气缸」
+            used_spans.append((min(span[0], label_m.start()), max(span[1], label_m.end())) if label_m else span)
             raw_label = (label_m.group(1) if label_m else matched_kw).strip("的与和及有加")
+            # 「两个在位传感器」里的数量词不属于设备名
+            raw_label = _COUNT_PREFIX_RE.sub("", raw_label).strip("的与和及有加")
             if len(raw_label) > 16:
                 raw_label = matched_kw
             if not raw_label or raw_label in seen_labels:
@@ -349,10 +426,12 @@ def _extract_devices_from_text(
                     signals.append({
                         "name": sig_name,
                         "pin": sig_def["pin"],
+                        "suffix": sig_def["suffix"],
                         "dir": sig_def["dir"],
                         "type": sig_def["type"],
                         "component": rule["component"],
                         "label": f"{raw_label}{sig_def['desc']}",
+                        "desc": sig_def["desc"],
                     })
 
             params: dict[str, Any] = {}
@@ -469,6 +548,7 @@ def _build_station_steps_from_devices(
                 "alarm": {
                     "component": sdev["component"],
                     "problem": "条件不满足",
+                    "device": sdev["id"],
                     **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                 }
             },
@@ -491,6 +571,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -507,6 +588,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -523,6 +605,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -539,6 +622,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -556,6 +640,7 @@ def _build_station_steps_from_devices(
                         "alarm": {
                             "component": wdev["component"],
                             "problem": "识别不符",
+                            "device": wdev["id"],
                             **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                         },
                     }
@@ -565,6 +650,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -580,6 +666,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "数据非法",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -596,6 +683,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -628,6 +716,7 @@ def _build_station_steps_from_devices(
                     "alarm": {
                         "component": wdev["component"],
                         "problem": "动作超时",
+                        "device": wdev["id"],
                         **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
                     }
                 },
@@ -695,7 +784,504 @@ def _build_station_steps_from_devices(
     return steps, ports
 
 
-def _deterministic_craft_plan(
+# ------------------------------------------------- 调度节点 + 物理工位（工位类型与实例）
+
+# 调度节点只发请求、等回执；物理工位各有自己的步序，对调度节点暴露“服务”（动作 + 完成状态）。
+# 同型的物理工位是一份步序（工位类型）的多个实例：步骤只写一次，实例各有工位号、名字和接线。
+
+_PROCESS_NAME_RE = re.compile(
+    r"process(?:\s*节点)?|单元调度(?:节点)?|调度(?:节点|工站|站)?|主控(?:节点)?|总控(?:节点)?",
+    re.IGNORECASE,
+)
+_STATION_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(ST\d{1,4})(?![A-Za-z0-9_])", re.IGNORECASE)
+_COUNT_PREFIX_RE = re.compile(r"^(?:总共|一共|共有|共|设有|配有|包括)?\s*([一二两三四五六七八九十]{1,3}|\d+)\s*[个台座套组条处]")
+# 「协调两个工具位」：数量夹在动词后面，数量之前的都不是工位名；「ST01 组装站」里的 01 是编号，不是数量
+_COUNT_IN_NAME_RE = re.compile(
+    r"(?:总共|一共|共有|共|设有|配有|包括)?(?<![A-Za-z0-9_])\s*(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*[个台座套组条处]"
+)
+# 「共有 4 个装配工位」：数量写在工位名前面，数字和量词之间还可能有空格
+_COUNT_BEFORE_RE = re.compile(
+    r"(?:总共|一共|共有|共|设有|配有|分为|分成|包括|有)?\s*(?<![A-Za-z0-9_])(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*$"
+)
+_MEASURE_WORD_RE = re.compile(r"^[个台座套组条处]")
+_TRAILING_NUMBER_RE = re.compile(r"[\s_\-]*(\d+)$")
+_CN_COUNTS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_WORKSTATION_SUFFIXES = (
+    "工位|工站|站|单元|换电位|作业位|附件位|上料位|下料位|缓存位|暂存位|装配位|检测位|装夹位|取料位|放料位|待料位|过渡位|工具位"
+)
+_WORKSTATION_NAME_RE = re.compile(rf"[\u4e00-\u9fffA-Za-z0-9_]{{0,12}}(?:{_WORKSTATION_SUFFIXES})")
+_WORKSTATION_SUFFIX_RE = re.compile(rf"(?:{_WORKSTATION_SUFFIXES})$")
+# 这些“…工位 / …站”是在说类别，不是某个具体的工位
+_GENERIC_STATION_PREFIXES = (
+    "物理", "各", "每", "所有", "全部", "其它", "其他", "执行", "相邻", "上游", "下游", "同", "本", "该",
+    "下述", "以下", "对应", "整体", "整个", "一个", "单个", "多个", "这个", "那个", "新的", "各台", "各条",
+)
+_NAME_REJECT_WORDS = ("各", "每", "所有", "全部", "请求", "调度", "协调", "控制", "管理", "包括", "包含", "需要", "要求")
+_NAME_PREFIX_LIMIT = 6
+_PROCESS_DEFAULT_ID = "ST00"
+_PROCESS_DEFAULT_NAME = "单元调度"
+_PROCESS_COMPONENT = "工位响应"
+_TYPE_ID_PREFIX = "T"
+# 故障 / 停止时让设备回原位的动作，和传统流水线生成保持一致
+_HOME_ACTION = {
+    "actuator_2pos": "B",
+    "valve_1sol": "Home",
+    "motor_dol": "Stop",
+    "servo_axis": "Stop",
+    "process_device": "Abort",
+}
+_RESET_DRIVERS = {"actuator_2pos", "valve_1sol", "motor_dol", "analog_in", "servo_axis", "process_device"}
+
+
+def _count_value(token: str) -> int:
+    """「4」「四」「十二」「二十」→ 数量；认不出是 0。"""
+    if token.isdigit():
+        return int(token)
+    if "十" in token:
+        left, _, right = token.partition("十")
+        return (_CN_COUNTS.get(left, 1) if left else 1) * 10 + (_CN_COUNTS.get(right, 0) if right else 0)
+    return _CN_COUNTS.get(token, 0)
+
+
+def _station_count(name: str) -> tuple[int, str]:
+    """「三个工具位」→ (3, 工具位)；「工具位 2」→ (1, 工具位 2)；「有三个工具位」→ (3, 工具位)。"""
+    count = 1
+    base = re.sub(r"^[有为是]+", "", name.strip())
+    match = _COUNT_PREFIX_RE.match(base)
+    if match:
+        count = _count_value(match.group(1))
+        base = base[match.end():].strip()
+    return (count if count > 0 else 1), base
+
+
+def _counted_name(name: str) -> tuple[int, str]:
+    """「三个工具位」「协调两个工具位」→ (数量, 去掉数量的工位名)。"""
+    found = _COUNT_IN_NAME_RE.search(name)
+    if found and found.start() > 0:
+        name = name[found.start():]
+    return _station_count(name)
+
+
+def _plausible_station_name(name: str) -> bool:
+    """「上料工位」「换电位」是一个工位；「按任务依次请求各工位」只是在说工位这个类别。"""
+    prefix = _WORKSTATION_SUFFIX_RE.sub("", _counted_name(name)[1])
+    if not prefix:
+        # 光秃秃的「工位 / 站 / 单元」是类别词；「换电位」这种本身就是一个工位的名字
+        return _counted_name(name)[1] not in {"工位", "工站", "站", "单元"}
+    if len(prefix) > _NAME_PREFIX_LIMIT or prefix.startswith(_GENERIC_STATION_PREFIXES):
+        return False
+    return not any(word in prefix for word in _NAME_REJECT_WORDS)
+
+
+def _station_base_name(name: str) -> str:
+    """同类工位的名字只差结尾的编号：去掉编号就是工位类型的名字。"""
+    return _TRAILING_NUMBER_RE.sub("", name).strip() or name.strip()
+
+
+def _safe_station_id(candidate: Any, fallback: str, used: set[str]) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "", str(candidate or "")).upper()
+    if not cleaned or not re.match(r"^[A-Z_]", cleaned) or cleaned in used:
+        cleaned = fallback
+    index = 2
+    base = cleaned
+    while cleaned in used:
+        cleaned = f"{base}{index}"
+        index += 1
+    used.add(cleaned)
+    return cleaned
+
+
+def _process_prompt_plan(text: str) -> dict[str, Any] | None:
+    """Find the process node and the physical workstations in a prompt, in order of appearance.
+
+    Returns ``None`` when no process node is mentioned (the classic adjacent-handshake line applies).
+    """
+    taken: list[tuple[int, int]] = []
+    markers: list[dict[str, Any]] = []
+
+    def free(span: tuple[int, int]) -> bool:
+        return all(span[1] <= start or span[0] >= end for start, end in taken)
+
+    for match in _PROCESS_NAME_RE.finditer(text):
+        if free(match.span()):
+            markers.append({"pos": match.start(), "end": match.end(), "kind": "process", "name": match.group(0)})
+            taken.append(match.span())
+    for match in _STATION_ID_RE.finditer(text):
+        if free(match.span()):
+            markers.append({"pos": match.start(), "end": match.end(), "kind": "id", "id": match.group(1).upper()})
+            taken.append(match.span())
+    has_process = any(item["kind"] == "process" for item in markers)
+    pos = 0
+    while (match := _WORKSTATION_NAME_RE.search(text, pos)) is not None:
+        pos = match.end()
+        if not free(match.span()):
+            # 「单元调度协调两个工具位」：名字把前面的调度节点也带上了，往后挪一个字再找
+            pos = match.start() + 1
+            continue
+        if not _plausible_station_name(match.group(0)):
+            continue
+        name, start = match.group(0), match.start()
+        counted = _COUNT_BEFORE_RE.search(text[:start])
+        measure = _MEASURE_WORD_RE.match(name)
+        if counted and measure:
+            name, start = name[measure.end():], counted.start()
+            count, base = _count_value(counted.group(1)), name.strip()
+        else:
+            count, base = _counted_name(name)
+        numbered = bool(
+            re.search(r"(?<![A-Za-z0-9_])ST\d{1,4}\s*$", text[:match.start()], re.IGNORECASE)
+            or re.match(r"\s*\d{1,3}(?![A-Za-z0-9_])", text[match.end():])
+        )
+        # 「一个装配单元：调度节点负责…」说的是整个单元。有调度节点时，不带数量的「…单元」是容器，不是工位
+        if has_process and base.endswith("单元") and count < 2 and not numbered:
+            continue
+        markers.append({"pos": start, "end": match.end(), "kind": "name", "name": base, "count": count})
+        taken.append((start, match.end()))
+    if not has_process:
+        return None
+
+    markers.sort(key=lambda item: item["pos"])
+    # 「ST01 上料工位：…」里的编号和名字是同一个工站
+    entries: list[dict[str, Any]] = []
+    index = 0
+    while index < len(markers):
+        marker = markers[index]
+        nxt = markers[index + 1] if index + 1 < len(markers) else None
+        if marker["kind"] == "id" and nxt is not None and nxt["kind"] != "id" and nxt["pos"] - marker["end"] <= 2:
+            entries.append({**marker, "name": nxt["name"], "count": nxt.get("count", 1), "kind": nxt["kind"], "end": nxt["end"]})
+            index += 2
+        else:
+            entries.append(dict(marker))
+            index += 1
+    # 「工具位 2：…」名字后面紧跟的编号是实例号，属于名字
+    for entry in entries:
+        digits = re.match(r"\s*(\d{1,3})(?![A-Za-z0-9_])", text[entry["end"]:])
+        if entry["kind"] == "name" and digits:
+            entry["name"] = f"{entry['name']}{digits.group(1)}"
+            entry["end"] += digits.end()
+    for position, entry in enumerate(entries):
+        entry["text"] = text[entry["end"]:entries[position + 1]["pos"] if position + 1 < len(entries) else len(text)]
+        entry["text"] = entry["text"].strip(" ：:，,。；;\n")
+
+    process: dict[str, Any] | None = None
+    station_entries: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry["kind"] == "process":
+            if process is None:
+                process = {"id": entry.get("id") or _PROCESS_DEFAULT_ID, "name": entry["name"] or _PROCESS_DEFAULT_NAME, "text": entry["text"]}
+            else:
+                process["text"] = f"{process['text']}；{entry['text']}"
+        else:
+            station_entries.append(entry)
+    assert process is not None
+    if not station_entries:
+        # 只说了调度节点和一堆设备：剩下的描述当成一个主工位
+        station_entries = [{"id": None, "name": "主加工工位", "text": text, "kind": "name"}]
+
+    used_ids = {process["id"], *(entry["id"] for entry in station_entries if entry.get("id"))}
+    stations: list[dict[str, Any]] = []
+    for entry in station_entries:
+        name = entry.get("name") or ""
+        count, base = _station_count(name)
+        stations.append({
+            "id": entry.get("id"),
+            "name": name,
+            "base": _station_base_name(base),
+            "count": max(count, int(entry.get("count") or 0)),
+            "text": entry["text"],
+        })
+    # 没写编号的工位按出现顺序取第一个空着的编号
+    for idx, item in enumerate(stations, 1):
+        if not item["id"]:
+            free_no = 1
+            while f"ST{free_no:02d}" in used_ids:
+                free_no += 1
+            item["id"] = f"ST{free_no:02d}"
+            used_ids.add(item["id"])
+    return {"process": process, "stations": stations}
+
+
+def _placeholder_service() -> dict[str, Any]:
+    """A workstation whose devices were not recognised still gets one timed service the process node can request."""
+    return {
+        "key": "Cycle", "device": "", "name": "Cycle", "title": "工位节拍", "action": None, "args": [],
+        "done": None, "phase": "forward", "timeout_ms": None, "problem": "条件不满足",
+        "alarm_expr": None, "alarm_problem": None, "after": "T#500ms", "component": "工位节拍",
+    }
+
+
+def _device_services(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Services a workstation exposes for its devices, from the shared driver templates."""
+    services: list[dict[str, Any]] = []
+    for dev in devices:
+        rule = next((item for item in _DEVICE_PATTERNS if item["driver"] == dev["driver"]), None)
+        for template in (rule or {}).get("services") or []:
+            done = template.get("done")
+            done_expr = None
+            if done:
+                done_expr = f"{dev['id']}.{done}" if not done.startswith("NOT ") else f"NOT {dev['id']}.{done[4:]}"
+            alarm_when, problem = template.get("alarm_when") or (None, None)
+            services.append({
+                "key": f"{dev['id']}_{template['name']}",
+                "device": dev["id"],
+                "name": template["name"],
+                "title": f"{dev['label']}{template['label']}",
+                "action": template.get("action"),
+                "args": list(template.get("args") or []),
+                "done": done_expr,
+                "phase": template.get("phase", "forward"),
+                "timeout_ms": template.get("timeout_ms"),
+                "problem": template.get("problem", "动作超时"),
+                "alarm_expr": f"{dev['id']}.{alarm_when[0]}" if alarm_when else None,
+                "alarm_problem": alarm_when[1] if alarm_when else None,
+            })
+    return services
+
+
+def _service_ports(service: dict[str, Any]) -> tuple[str, str]:
+    return f"{service['key']}_Req", f"{service['key']}_Done"
+
+
+def _call_entry(instance: dict[str, Any], service: dict[str, Any]) -> dict[str, Any]:
+    """One request from the process node to a workstation instance."""
+    return {
+        "station": instance["id"],
+        "station_name": instance["name"],
+        "number": instance["number"],
+        "service": service["key"],
+        "title": f"{instance['name']} {service['title']}",
+        # 工位里的动作有自己的超时；调度节点多等一会儿，等不到就报“工位无响应”，附加码是工位号
+        "timeout_ms": (service.get("timeout_ms") or 10000) + 2000,
+    }
+
+
+def _default_calls(types: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Call order when the prompt does not say: every instance's forward services in order, then the return services back."""
+    calls: list[dict[str, Any]] = []
+
+    def add(instance: dict[str, Any], phase: str) -> None:
+        station_type = next(st for st in types if any(inst["id"] == instance["id"] for inst in st["instances"]))
+        for service in station_type["services"]:
+            if service["phase"] == phase:
+                calls.append(_call_entry(instance, service))
+
+    instances = [inst for st in types for inst in st["instances"]]
+    for instance in instances:
+        add(instance, "forward")
+    for instance in reversed(instances):
+        add(instance, "return")
+    return calls
+
+
+def _build_service_station_steps(
+    services: list[dict[str, Any]],
+    devices: list[dict[str, Any]],
+    *,
+    use_stop_step: bool = False,
+    alarm_reaction: str = "abort",
+) -> list[dict[str, Any]]:
+    """A workstation that answers the process node: idle → requested service → acknowledge → idle."""
+    reaction = {"reaction": alarm_reaction} if alarm_reaction != "abort" else {}
+
+    idle_handlers = [{"if": f"Port.{service['key']}_Req", "goto": 10 + 2 * idx} for idx, service in enumerate(services)]
+    steps: list[dict[str, Any]] = [{"step": 0, "name": "空闲", **({"when": idle_handlers} if idle_handlers else {})}]
+    for idx, service in enumerate(services):
+        dev = next((item for item in devices if item["id"] == service["device"]), None)
+        component = dev["component"] if dev else service["component"]
+        number = 10 + 2 * idx
+        action: dict[str, Any] = {"step": number, "name": service["title"]}
+        if service["action"]:
+            action["do"] = [{"call": f"{service['device']}.{service['action']}", **({"args": service["args"]} if service["args"] else {})}]
+        if service.get("after"):
+            action["after"] = service["after"]
+        elif service["done"]:
+            action["wait"] = service["done"]
+        if service["timeout_ms"]:
+            action["timeout_ms"] = service["timeout_ms"]
+            action["on_timeout"] = {"alarm": {"component": component, "problem": service["problem"], **({"device": service["device"]} if service.get("device") else {}), **reaction}}
+        if service["alarm_expr"]:
+            action["when"] = [{"if": service["alarm_expr"], "alarm": {"component": component, "problem": service["alarm_problem"] or "识别不符", **({"device": service["device"]} if service.get("device") else {}), **reaction}}]
+        action["next"] = number + 1
+        steps.append(action)
+        steps.append({
+            "step": number + 1,
+            "name": f"{service['title']}完成回执",
+            "do": [{"set": f"Port.{service['key']}_Done", "value": True}],
+            "wait": f"NOT Port.{service['key']}_Req",
+            "then": [{"set": f"Port.{service['key']}_Done", "value": False}],
+            "next": 0,
+        })
+
+    home_calls = [{"call": f"{dev['id']}.{_HOME_ACTION[dev['driver']]}"} for dev in devices if dev["driver"] in _HOME_ACTION]
+    reset_calls = [{"call": f"{dev['id']}.Reset"} for dev in devices if dev["driver"] in _RESET_DRIVERS]
+    drop_acks = [{"set": f"Port.{service['key']}_Done", "value": False} for service in services]
+    if use_stop_step:
+        steps.append({"step": 900, "name": "受控停止", "no_guard": True, "do": [*home_calls, *drop_acks], "next": 0})
+    fault_do = [*home_calls, *reset_calls, *drop_acks]
+    steps.append({
+        "step": 999,
+        "name": "故障停机与复位",
+        "no_guard": True,
+        **({"do": fault_do} if fault_do else {}),
+        "when": [{"if": "NOT Alarm.Active", "goto": 0}],
+    })
+    return steps
+
+
+def _name_then(name: str, word: str) -> str:
+    """「工具位回执撤销」「工位 1 回执撤销」：名字以数字或字母结尾时中间补一个空格。"""
+    return f"{name} {word}" if name[-1:].isascii() else f"{name}{word}"
+
+
+def _build_process_steps(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The process node: per call, raise the request and wait for the acknowledge, then let the handshake settle."""
+    steps: list[dict[str, Any]] = [{"step": 0, "name": "空闲", "when": [{"if": "Host.Start", "goto": 10}]}]
+    for idx, call in enumerate(calls):
+        number = 10 + 2 * idx
+        last = idx == len(calls) - 1
+        request = f"Port.{call['station']}_{call['service']}_Req"
+        done = f"Port.{call['station']}_{call['service']}_Done"
+        steps.append({
+            "step": number,
+            "name": f"请求{call['title']}",
+            "do": [{"set": request, "value": True}],
+            "wait": done,
+            "timeout_ms": call["timeout_ms"],
+            "on_timeout": {"alarm": {"component": _PROCESS_COMPONENT, "problem": "动作超时", "extra": call["number"]}},
+            "then": [{"set": request, "value": False}],
+            "next": number + 1,
+        })
+        steps.append({
+            "step": number + 1,
+            "name": _name_then(f"等待{call['station_name']}", "回执撤销"),
+            "wait": f"NOT {done}",
+            "next": 0 if last else number + 2,
+        })
+    if not calls:
+        steps.append({"step": 10, "name": "节拍执行", "after": "T#500ms", "next": 0})
+    drop_requests = [{"set": f"Port.{call['station']}_{call['service']}_Req", "value": False} for call in calls]
+    steps.append({
+        "step": 999,
+        "name": "故障停机与复位",
+        "no_guard": True,
+        **({"do": drop_requests} if drop_requests else {}),
+        "when": [{"if": "NOT Alarm.Active", "goto": 0}],
+    })
+    return steps
+
+
+def _process_craft_plan(
+    segments: dict[str, Any],
+    answers: dict[str, Any],
+    *,
+    prompt: str = "",
+    project_name: str = "AF_Cell",
+    registry_text: str = "",
+) -> dict[str, Any]:
+    """Deterministic plan: process node + workstation types (one step sequence each) + their instances."""
+    catalog = load_driver_catalog(registry_text)
+    text = str(prompt or "").strip()
+    stop_step = 900 if str(answers.get("safety_reaction") or "") == "stop" else None
+
+    used_sig_ids: set[str] = set()
+    used_ids = {segments["process"]["id"]}
+
+    def extract(dev_text: str, sid: str) -> list[dict[str, Any]]:
+        found = _extract_devices_from_text(dev_text, sid, catalog, set(), used_sig_ids)
+        if not found and len(segments["stations"]) == 1:
+            found = _extract_devices_from_text(text, sid, catalog, set(), used_sig_ids)
+        if str(answers.get("cylinder_feedback") or "") == "single":
+            for dev in found:
+                if dev["driver"] == "actuator_2pos":
+                    dev.setdefault("params", {})["i_bSingleFeedback"] = True
+        return found
+
+    # 名字只差编号的工位先归成一组：并列写出来的几个工位，设备描述通常只跟在这串的最后
+    groups: list[dict[str, Any]] = []
+    for item in segments["stations"]:
+        group = next((candidate for candidate in groups if candidate["base"] == item["base"]), None)
+        if group is None:
+            group = {"base": item["base"], "items": []}
+            groups.append(group)
+        group["items"].append(item)
+
+    types: list[dict[str, Any]] = []
+    next_instance = 0
+    for group in groups:
+        per_item = [extract(item["text"], item["id"]) for item in group["items"]]
+        if any(not devices for devices in per_item):
+            # 有的没写设备：同组共用一份设备描述
+            merged = extract("；".join(item["text"] for item in group["items"] if item["text"]), group["items"][0]["id"])
+            per_item = [merged] * len(group["items"])
+        buckets: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+        for item, devices in zip(group["items"], per_item):
+            signature = tuple(dev["driver"] for dev in devices)
+            bucket = next((b for b in buckets if tuple(d["driver"] for d in b[0]) == signature), None)
+            if bucket is None:
+                buckets.append((devices, [item]))
+            else:
+                bucket[1].append(item)
+        for devices, items in buckets:
+            station_type = {
+                "id": f"{_TYPE_ID_PREFIX}{len(types) + 1:02d}",
+                "name": group["base"] or items[0]["name"] or items[0]["id"],
+                "base_name": group["base"],
+                "devices": devices,
+                "services": _device_services(devices) or [_placeholder_service()],
+                "instances": [],
+            }
+            types.append(station_type)
+            for item in items:
+                trailing = _TRAILING_NUMBER_RE.search(item["name"])
+                for k in range(item["count"]):
+                    next_instance += 1
+                    station_type["instances"].append({
+                        "id": _safe_station_id(item["id"] if item["count"] == 1 else f"ST{next_instance:02d}", f"ST{next_instance:02d}", used_ids),
+                        "name": (item["name"] or group["base"]) if item["count"] == 1 else f"{group['base']} {k + 1}",
+                        "number": int(trailing.group(1)) + k if trailing else None,
+                    })
+
+    instances = [inst for st in types for inst in st["instances"]]
+    numbers = [inst["number"] for inst in instances]
+    # 名字里的编号直接当工位号；缺号、重号或占了 0（单元级）时改按出现顺序编号
+    if any(number is None for number in numbers) or len(set(numbers)) != len(numbers) or 0 in numbers:
+        for position, inst in enumerate(instances, 1):
+            inst["number"] = position
+
+    return {
+        "project_name": re.sub(r"[^A-Za-z0-9_]", "_", project_name).strip("_") or f"AF_{uuid.uuid4().hex[:6]}",
+        "title": project_name,
+        "af_version": "3.0",
+        "structure": "process",
+        "unit": "Unit1",
+        "process": {
+            "id": segments["process"]["id"],
+            "name": segments["process"]["name"],
+            "number": 0,
+            "unit": "Unit1",
+            "em_index": 0,
+        },
+        "stations": [
+            {
+                "id": st["id"],
+                "name": st["name"],
+                "number": st["instances"][0]["number"],
+                "unit": "Unit1",
+                "fault_step": 999,
+                "stop_step": stop_step,
+                "instances": [dict(inst) for inst in st["instances"]],
+                "devices": st["devices"],
+                "services": st["services"],
+            }
+            for st in types
+        ],
+        "calls": _default_calls(types),
+        "handshakes": [],
+        "allocations": {},
+    }
+
+
+def _line_craft_plan(
     prompt: str,
     facts: dict[str, Any] | None = None,
     answers: dict[str, Any] | None = None,
@@ -880,11 +1466,385 @@ def _deterministic_craft_plan(
     }
 
 
+def _structure_clarification(current: str) -> dict[str, Any]:
+    return {
+        "id": "structure_mode",
+        "question": "多个工位之间怎么组织？",
+        "default": current,
+        "options": [
+            {
+                "id": "process",
+                "label": "调度节点 + 物理工位",
+                "description": "process 节点只发请求、等回执；每个物理工位有自己的步序，同型工位是一份步序的多个实例",
+            },
+            {
+                "id": "line",
+                "label": "相邻工位直接握手",
+                "description": "上料站 → 加工站 → 下料站依次交接，没有单独的调度节点",
+            },
+        ],
+    }
+
+
+def _process_from_line_prompt(text: str) -> dict[str, Any]:
+    """The user chose the process structure for a prompt that names stations but no process node."""
+    stations = []
+    for segment in _split_station_clauses(text):
+        base = _station_base_name(_station_count(segment["name"])[1])
+        stations.append({"id": segment["id"], "name": segment["name"], "base": base, "count": 1, "text": segment["text"]})
+    return {
+        "process": {"id": _PROCESS_DEFAULT_ID, "name": _PROCESS_DEFAULT_NAME, "text": ""},
+        "stations": stations,
+    }
+
+
+def _process_plan_tail(plan: dict[str, Any], prompt: str, facts: dict[str, Any] | None, answers: dict[str, Any] | None) -> dict[str, Any]:
+    """Safety interface, host interface and open questions, on top of a process-structure plan."""
+    text = str(prompt or "").strip()
+    ans = dict(answers or {})
+    reaction = str(ans.get("safety_reaction") or "").strip().lower()
+    if not reaction:
+        reaction = "stop" if any(tok in text.lower() for tok in ("受控停止", "stop_step", "安全门", "光栅", "stop")) else "abort"
+    safety_inputs: dict[str, str] = {}
+    safety_outputs: dict[str, str] = {}
+    if reaction == "stop" or any(tok in text for tok in ("急停", "安全门", "光栅", "安全", "Safety")):
+        safety_inputs["EStopOk"] = "Bool"
+        safety_inputs["SafetyDoorClosed"] = "Bool"
+        safety_outputs["PlcSafeReady"] = "Bool"
+    plan["safety"] = {"inputs": safety_inputs, "outputs": safety_outputs, "reaction": reaction, "stop_step": 900 if reaction == "stop" else None}
+    for station_type in plan["stations"]:
+        station_type["stop_step"] = plan["safety"]["stop_step"]
+
+    owner = plan["process"]["id"]
+    host_params: dict[str, dict[str, Any]] = {"CycleTimeoutMs": {"type": "Int", "default": "10000", "label": "节拍超时时间(ms)"}}
+    host_status: dict[str, dict[str, Any]] = {
+        "State": {"type": "Int", "value": "StepState", "label": "工站状态"},
+        "Step": {"type": "Int", "value": "Step", "label": "调度节点当前步"},
+    }
+    for hc in (facts or {}).get("host_comm") or []:
+        fname = str(hc.get("field_name") or "").strip()
+        if not fname:
+            continue
+        try:
+            check_identifier(fname, fname)
+        except SpecError:
+            continue
+        dtype = str(hc.get("data_type") or "Bool")
+        if dtype not in SCL_TYPES:
+            continue
+        direction = str(hc.get("direction") or "status").lower()
+        label = str(hc.get("comment") or hc.get("label") or fname)
+        if direction == "param":
+            host_params[fname] = {"type": dtype, "default": blueprint_io_binder._default_for_type(dtype), "label": label}
+        elif direction == "status":
+            host_status[fname] = {"type": dtype, "value": blueprint_io_binder._default_for_type(dtype), "label": label, "owner_station": owner}
+    plan["host_params"] = host_params
+    plan["host_status"] = host_status
+
+    all_devices = [dev for station_type in plan["stations"] for dev in station_type["devices"]]
+    instances = [inst for station_type in plan["stations"] for inst in station_type["instances"]]
+    used_tag_ids: set[str] = set()
+    device_preview: list[dict[str, Any]] = []
+    for station_type in plan["stations"]:
+        for inst in station_type["instances"]:
+            for dev in station_type["devices"]:
+                tag_id = _allocate_device_id(inst["id"], dev["driver"], used_tag_ids)
+                device_preview.append({
+                    "device_id": tag_id,
+                    "station": inst["id"],
+                    "station_name": inst.get("name") or inst["id"],
+                    "device": dev["id"],
+                    "driver": dev["driver"],
+                    "label": dev["label"],
+                    "location": inst.get("name") or inst["id"],
+                })
+    plan["device_preview"] = device_preview
+    plan["matched_io_preview"] = _match_io_preview(all_devices, facts)
+    clarifications: list[dict[str, Any]] = []
+    if "safety_reaction" not in ans and not any(tok in text.lower() for tok in ("受控停止", "stop_step")):
+        clarifications.append({
+            "id": "safety_reaction",
+            "question": "异常或安全停机策略如何配置？",
+            "default": reaction,
+            "options": [
+                {"id": "stop", "label": "安全停机 (stop_step=900)", "description": "生成受控停止路径并挂接 DataFromSafety/DataFromStandard"},
+                {"id": "abort", "label": "故障中止 (fault_step=999)", "description": "立即切至故障停机步等待人工复位"},
+            ],
+        })
+    if "cylinder_feedback" not in ans and any(dev["driver"] == "actuator_2pos" for dev in all_devices):
+        clarifications.append({
+            "id": "cylinder_feedback",
+            "question": "双电控气缸的磁性开关配置方式？",
+            "default": "double",
+            "options": [
+                {"id": "double", "label": "双磁性开关 (伸出+缩回到位)", "description": "检测 AtA 与 AtB 两个物理传感器"},
+                {"id": "single", "label": "单磁性开关 (i_bSingleFeedback)", "description": "仅检测伸出到位，缩回位由内部反相计算"},
+            ],
+        })
+    plan["clarifications"] = clarifications
+    plan["project_summary"] = (
+        f"调度节点 {plan['process']['name']} + {len(plan['stations'])} 类物理工位（{len(instances)} 个实例）、"
+        f"{len(all_devices)} 个共用驱动的设备、{len(plan['calls'])} 次服务调用"
+    )
+    return plan
+
+
+def _deterministic_craft_plan(
+    prompt: str,
+    facts: dict[str, Any] | None = None,
+    answers: dict[str, Any] | None = None,
+    *,
+    project_name: str = "AF_Cell",
+    registry_text: str = "",
+) -> dict[str, Any]:
+    """Deterministic plan in whichever structure the prompt asks for: process node + workstations, or an adjacent line."""
+    text = str(prompt or "").strip()
+    if not text:
+        raise SpecError("请提供工艺描述或上传工艺资料后再分析蓝图", code="empty_prompt")
+    ans = dict(answers or {})
+    mode = str(ans.get("structure_mode") or "").strip().lower()
+    segments = None if mode == "line" else _process_prompt_plan(text)
+    if segments is None and mode == "process":
+        segments = _process_from_line_prompt(text)
+    if segments is not None:
+        plan = _process_craft_plan(
+            segments, ans, prompt=text, project_name=project_name, registry_text=registry_text or default_registry_text(),
+        )
+        return _process_plan_tail(plan, prompt, facts, ans)
+    plan = _line_craft_plan(prompt, facts, answers, project_name=project_name, registry_text=registry_text)
+    plan["structure"] = "line"
+    if len(plan["stations"]) > 1 and "structure_mode" not in ans:
+        plan["clarifications"].append(_structure_clarification("line"))
+    return plan
+
+
+def _normalize_devices(
+    raw_devices: Any,
+    catalog: dict[str, Any],
+    prefix: str,
+    used_dev_ids: set[str],
+    used_sig_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Devices proposed by the model, kept only when they are registry drivers with a known device pattern."""
+    devices_out: list[dict[str, Any]] = []
+    for dev in raw_devices or []:
+        if not isinstance(dev, dict):
+            continue
+        drv = str(dev.get("driver") or "").strip()
+        if drv not in catalog:
+            continue
+        rule = next((r for r in _DEVICE_PATTERNS if r["driver"] == drv), None)
+        if rule is None:
+            continue
+        dev_id = _safe_ident(str(dev.get("id") or rule["default_id"]), rule["default_id"], used_dev_ids)
+        label = str(dev.get("label") or rule["default_label"]).strip()
+        io_pins: dict[str, str] = {}
+        signals: list[dict[str, Any]] = []
+        if rule.get("db_io"):
+            io_pins = dict(rule["db_io"])
+        else:
+            for sig_def in rule["signals"]:
+                sig_name = _safe_ident(f"{prefix}_{dev_id}_{sig_def['suffix']}", f"{prefix}_{sig_def['suffix']}", used_sig_ids)
+                io_pins[sig_def["pin"]] = sig_name
+                signals.append({
+                    "name": sig_name,
+                    "pin": sig_def["pin"],
+                    "suffix": sig_def["suffix"],
+                    "dir": sig_def["dir"],
+                    "type": sig_def["type"],
+                    "component": rule["component"],
+                    "label": f"{label}{sig_def['desc']}",
+                    "desc": sig_def["desc"],
+                })
+        devices_out.append({
+            "id": dev_id,
+            "driver": drv,
+            "label": label,
+            "component": rule["component"],
+            "io_pins": io_pins,
+            "signals": signals,
+            "params": dict(dev.get("params") or {}),
+        })
+    return devices_out
+
+
+def _normalize_services(raw_services: Any, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Services the model listed for a workstation; each must be an action of one of its devices.
+
+    模型没有列服务的设备按模板补上，保证每个设备都至少能被调度节点请求到。
+    """
+    by_id = {dev["id"]: dev for dev in devices}
+    templates = _device_services(devices)
+    out: list[dict[str, Any]] = []
+    for item in raw_services or []:
+        if not isinstance(item, dict):
+            continue
+        dev = by_id.get(str(item.get("device") or "").strip())
+        if dev is None:
+            continue
+        name = str(item.get("name") or item.get("service") or "").strip()
+        action = str(item.get("action") or "").strip()
+        match = next(
+            (
+                svc for svc in templates
+                if svc["device"] == dev["id"] and (
+                    name in {svc["name"], f"{dev['id']}.{svc['name']}", svc["action"], svc["title"]}
+                    or (not name and action == svc["action"])
+                )
+            ),
+            None,
+        )
+        if match is None:
+            continue
+        out.append({**match, **({"title": str(item["label"]).strip()} if item.get("label") else {})})
+    listed = {svc["device"] for svc in out}
+    out.extend(svc for svc in templates if svc["device"] not in listed)
+    return out or templates
+
+
+def _normalize_calls(raw_calls: Any, types: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Call order proposed by the model: every entry must name an existing instance and one of its services."""
+    by_type = {st["id"]: st for st in types}
+    type_of = {inst["id"]: st for st in types for inst in st["instances"]}
+    instance_of = {inst["id"]: inst for st in types for inst in st["instances"]}
+    out: list[dict[str, Any]] = []
+    for item in raw_calls or []:
+        if not isinstance(item, dict):
+            continue
+        service_name = str(item.get("service") or "").strip()
+        type_id = str(item.get("type") or "").strip()
+        station_id = str(item.get("station") or item.get("instance") or "").strip()
+        if type_id in by_type:
+            # 指定了类型：each（或没写实例）就是每个实例各一次，否则只取点名的那个实例
+            targets = [inst for inst in by_type[type_id]["instances"] if item.get("each") or not station_id or inst["id"] == station_id]
+        else:
+            targets = [instance_of[station_id]] if station_id in instance_of else []
+        for inst in targets:
+            service = next(
+                (svc for svc in type_of[inst["id"]]["services"] if service_name in {svc["key"], svc["name"], svc["title"], f"{svc['device']}.{svc['name']}"}),
+                None,
+            )
+            if service is not None:
+                out.append(_call_entry(inst, service))
+    return out
+
+
+def _build_process_plan_from_raw(
+    raw_plan: dict[str, Any],
+    base: dict[str, Any],
+    prompt: str,
+    facts: dict[str, Any] | None,
+    answers: dict[str, Any] | None,
+    registry_text: str,
+) -> dict[str, Any]:
+    catalog = load_driver_catalog(registry_text)["drivers"]
+    raw_stations = raw_plan.get("stations")
+    if not isinstance(raw_stations, list) or not raw_stations:
+        raise ValueError("no stations")
+    process = dict(base["process"])
+    if isinstance(raw_plan.get("process"), dict):
+        proposed = str(raw_plan["process"].get("name") or "").strip()
+        if proposed:
+            process["name"] = proposed
+
+    used_ids = {process["id"]}
+    used_sig_ids: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    next_no = 0
+    for idx, st in enumerate(raw_stations):
+        if not isinstance(st, dict):
+            continue
+        raw_instances = [item for item in (st.get("instances") or []) if isinstance(item, dict)]
+        instances: list[dict[str, Any]] = []
+        if raw_instances:
+            for item in raw_instances:
+                next_no += 1
+                number = item.get("number")
+                instances.append({
+                    "id": _safe_station_id(item.get("id"), f"ST{next_no:02d}", used_ids),
+                    "name": str(item.get("name") or "").strip() or f"{st.get('name') or '工位'} {len(instances) + 1}",
+                    "number": int(number) if isinstance(number, int) and not isinstance(number, bool) and number >= 0 else None,
+                })
+        else:
+            next_no += 1
+            name = str(st.get("name") or "").strip()
+            trailing = _TRAILING_NUMBER_RE.search(name)
+            instances.append({
+                "id": _safe_station_id(st.get("id"), f"ST{next_no:02d}", used_ids),
+                "name": name or f"ST{next_no:02d}",
+                "number": int(trailing.group(1)) if trailing else None,
+            })
+        devices = _normalize_devices(st.get("devices"), catalog, instances[0]["id"], set(), used_sig_ids)
+        services = _normalize_services(st.get("services"), devices) or [_placeholder_service()]
+        candidates.append({
+            "base_name": _station_base_name(_station_count(str(st.get("name") or instances[0]["name"]))[1]),
+            "name": _station_count(str(st.get("name") or instances[0]["name"]))[1],
+            "devices": devices,
+            "services": services,
+            "instances": instances,
+        })
+    if not candidates:
+        raise ValueError("no usable stations")
+
+    # 名字只差编号、设备也一样的工位是同一个类型：一份步序，多个实例
+    types: list[dict[str, Any]] = []
+    for candidate in candidates:
+        signature = tuple(dev["driver"] for dev in candidate["devices"])
+        existing = next(
+            (st for st in types if st["base_name"] == candidate["base_name"] and tuple(d["driver"] for d in st["devices"]) == signature),
+            None,
+        )
+        if existing is None:
+            types.append({**candidate, "id": f"{_TYPE_ID_PREFIX}{len(types) + 1:02d}"})
+        else:
+            existing["instances"].extend(candidate["instances"])
+
+    instances = [inst for st in types for inst in st["instances"]]
+    numbers = [inst["number"] for inst in instances]
+    if any(number is None for number in numbers) or len(set(numbers)) != len(numbers) or 0 in numbers:
+        for position, inst in enumerate(instances, 1):
+            inst["number"] = position
+
+    plan = {
+        **base,
+        "structure": "process",
+        "process": process,
+        "stations": [
+            {
+                "id": st["id"],
+                "name": st["name"],
+                "number": st["instances"][0]["number"],
+                "unit": base["unit"],
+                "fault_step": 999,
+                "stop_step": base.get("safety", {}).get("stop_step"),
+                "instances": [dict(inst) for inst in st["instances"]],
+                "devices": st["devices"],
+                "services": st["services"],
+            }
+            for st in types
+        ],
+        "calls": _normalize_calls(raw_plan.get("calls"), types) or _default_calls(types),
+        "handshakes": [],
+        "allocations": {},
+    }
+    plan = _process_plan_tail(plan, prompt, facts, answers)
+    if raw_plan.get("project_summary"):
+        plan["project_summary"] = str(raw_plan["project_summary"])
+    return plan
+
+
 def _normalize_llm_plan(raw_plan: dict[str, Any], prompt: str, facts: dict[str, Any] | None, answers: dict[str, Any] | None, project_name: str, registry_text: str) -> dict[str, Any]:
     """Validate and normalize an LLM-proposed craft plan onto the deterministic schema."""
     base = _deterministic_craft_plan(prompt, facts, answers, project_name=project_name, registry_text=registry_text)
     if not isinstance(raw_plan, dict):
         return base
+    structure = str(raw_plan.get("structure") or "").strip().lower()
+    if structure == "process" or (base.get("structure") == "process" and structure != "line"):
+        try:
+            return _build_process_plan_from_raw(raw_plan, base, prompt, facts, answers, registry_text)
+        except (SpecError, ValueError, TypeError, KeyError, IndexError):
+            # 模型给的规划对不上规格：退回确定性规划，它一定能编译
+            return base
     catalog = load_driver_catalog(registry_text)["drivers"]
     raw_stations = raw_plan.get("stations")
     if not isinstance(raw_stations, list) or not raw_stations:
@@ -897,43 +1857,7 @@ def _normalize_llm_plan(raw_plan: dict[str, Any], prompt: str, facts: dict[str, 
         if not isinstance(st, dict):
             continue
         sid = _safe_ident(str(st.get("id") or f"ST{idx + 1:02d}").upper(), f"ST{idx + 1:02d}", set())
-        devices_out: list[dict[str, Any]] = []
-        for dev in st.get("devices") or []:
-            if not isinstance(dev, dict):
-                continue
-            drv = str(dev.get("driver") or "").strip()
-            if drv not in catalog:
-                continue
-            rule = next((r for r in _DEVICE_PATTERNS if r["driver"] == drv), None)
-            if rule is None:
-                continue
-            dev_id = _safe_ident(str(dev.get("id") or rule["default_id"]), rule["default_id"], used_dev_ids)
-            label = str(dev.get("label") or rule["default_label"]).strip()
-            io_pins: dict[str, str] = {}
-            signals: list[dict[str, Any]] = []
-            if rule.get("db_io"):
-                io_pins = dict(rule["db_io"])
-            else:
-                for sig_def in rule["signals"]:
-                    sig_name = _safe_ident(f"{sid}_{dev_id}_{sig_def['suffix']}", f"{sid}_{sig_def['suffix']}", used_sig_ids)
-                    io_pins[sig_def["pin"]] = sig_name
-                    signals.append({
-                        "name": sig_name,
-                        "pin": sig_def["pin"],
-                        "dir": sig_def["dir"],
-                        "type": sig_def["type"],
-                        "component": rule["component"],
-                        "label": f"{label}{sig_def['desc']}",
-                    })
-            devices_out.append({
-                "id": dev_id,
-                "driver": drv,
-                "label": label,
-                "component": rule["component"],
-                "io_pins": io_pins,
-                "signals": signals,
-                "params": dict(dev.get("params") or {}),
-            })
+        devices_out = _normalize_devices(st.get("devices"), catalog, sid, used_dev_ids, used_sig_ids)
         if not devices_out:
             return base
         norm_stations.append({
@@ -985,12 +1909,26 @@ def _try_llm_analyze(
         }
         for e in ((facts or {}).get("io_entries") or [])[:40]
     ]
+    drivers = sorted(k for k in catalog["drivers"] if k not in {"req_id", "alarm_manager"})
     sys_prompt = (
-        "你是西门子 TIA Portal V19 Automation Framework V3.0 蓝图架构师。"
-        "请从用户的工艺描述与资料摘要中提取工位(ST01..)、所属Unit/EM、标准CM驱动设备与安全接口。"
-        f"可用驱动仅限: {sorted(k for k in catalog['drivers'] if k not in {'req_id', 'alarm_manager'})}。"
-        "仅输出合法 JSON 对象，格式: "
-        '{"project_summary": "...", "stations": [{"id": "ST01", "name": "...", "unit": "Unit1", "em_index": 0, '
+        "你是西门子 TIA Portal V19 Automation Framework V3.0 蓝图架构师。请从用户的工艺描述与资料摘要中提取单元结构、"
+        "工位、标准 CM 驱动设备与安全接口。"
+        f"可用驱动仅限: {drivers}。仅输出合法 JSON 对象，不要输出其它文字。\n"
+        "结构一（描述里有调度节点 / process 节点 / 主控 / 总控，由它统一协调各工位时用这种）："
+        "调度节点只发请求、等回执，不直接操作设备；每个物理工位有自己的步序；"
+        "名字只差编号、设备也相同的工位是同一个类型的多个实例，步序只写一份。格式：\n"
+        '{"project_summary": "...", "structure": "process", "process": {"name": "单元调度"}, '
+        '"stations": [{"id": "T01", "name": "工具位", '
+        '"instances": [{"id": "ST01", "number": 1, "name": "工具位 1"}, {"id": "ST02", "number": 2, "name": "工具位 2"}], '
+        '"devices": [{"id": "ProtCyl", "driver": "actuator_2pos", "label": "保护气缸"}], '
+        '"services": [{"name": "Extend", "device": "ProtCyl", "label": "保护气缸伸出"}]}], '
+        '"calls": [{"station": "ST01", "service": "ProtCyl_Extend"}, {"type": "T01", "service": "ProtCyl_Retract", "each": true}], '
+        '"safety": {"inputs": {"EStopOk": "Bool"}, "outputs": {"PlcSafeReady": "Bool"}}}\n'
+        "stations 里每项是一个工位类型：id 用 T01、T02…；instances 是它的实例，id 用 ST01、ST02…，number 是工位号（调度节点占 0）。"
+        "services 可以省略，会按设备自动给出；要写时 name 只能用 Extend、Retract、Work、Home、Run、Stop、Move、Start、Abort、RunJob、ToWait、Wait 之一，"
+        'device 写设备 id。calls 是调度节点依次发出的请求，service 写成 "设备id_服务名"；可以省略，也可以用 {"type": "T01", "service": "...", "each": true} 表示每个实例各请求一次。\n'
+        "结构二（相邻工位直接握手、依次交接，没有调度节点）格式：\n"
+        '{"project_summary": "...", "structure": "line", "stations": [{"id": "ST01", "name": "...", "unit": "Unit1", "em_index": 0, '
         '"shared": false, "stop_step": null, "devices": [{"id": "FeedCyl", "driver": "actuator_2pos", "label": "上料气缸"}]}], '
         '"safety": {"inputs": {"EStopOk": "Bool"}, "outputs": {"PlcSafeReady": "Bool"}}}'
     )
@@ -1007,8 +1945,8 @@ def _try_llm_analyze(
         raw, _ = chat_completion_raw(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_payload}],
             settings,
-            timeout_s=15.0,
-            max_tokens=1600,
+            timeout_s=20.0,
+            max_tokens=2400,
             json_mode=True,
         )
         return json.loads(raw)
@@ -1040,16 +1978,25 @@ def analyze_craft_requirements(
         "source": source,
         "project_summary": plan["project_summary"],
         "af_version": "3.0",
+        # process：调度节点 + 物理工位（工位类型与实例）；line：相邻工位直接握手
+        "structure": plan.get("structure", "line"),
+        "process": plan.get("process"),
+        "calls": plan.get("calls") or [],
         "stations": [
             {
                 "id": st["id"],
                 "number": st["number"],
                 "name": st["name"],
                 "unit": st["unit"],
-                "em_index": st["em_index"],
+                "em_index": st.get("em_index"),
                 "shared": st.get("shared", False),
                 "stop_step": st.get("stop_step"),
                 "fault_step": st.get("fault_step", 999),
+                "instances": st.get("instances") or [],
+                "services": [
+                    {"key": svc["key"], "device": svc["device"], "name": svc["name"], "title": svc["title"], "phase": svc["phase"]}
+                    for svc in st.get("services") or []
+                ],
                 "devices": [
                     {
                         "id": d["id"],
@@ -1073,6 +2020,197 @@ def analyze_craft_requirements(
     }
 
 
+def _compile_process_plan_to_files(
+    plan: dict[str, Any],
+    registry_text: str,
+    project_name: str,
+) -> dict[str, str]:
+    """Compile a process-structure plan: one process station, one file per workstation type shared by its instances."""
+    process = plan.get("process") or {}
+    types = plan.get("stations") or []
+    if not process.get("id") or not types:
+        raise SpecError("调度结构需要一个调度节点和至少一个物理工位", code="empty_plan")
+    safety_cfg = plan.get("safety") or {}
+    alarm_reaction = "stop" if safety_cfg.get("reaction") == "stop" else "abort"
+    process_id = str(process["id"])
+    unit = str(plan.get("unit") or "Unit1")
+
+    cell_stations: dict[int, str] = {int(process.get("number") or 0): str(process.get("name") or process_id)}
+    # 调度节点自己只报一种故障：工位没有回执
+    components: dict[str, dict[str, Any]] = {_PROCESS_COMPONENT: {"station": int(process.get("number") or 0), "number": 1}}
+    signals: dict[str, dict[str, Any]] = {}
+    links: dict[str, dict[str, Any]] = {}
+    handshakes: dict[str, dict[str, Any]] = {}
+    process_ports: dict[str, dict[str, str]] = {}
+    station_files: dict[str, str] = {}
+    used_sig_ids: set[str] = set()
+    used_tag_ids: set[str] = set()
+
+    known = {(inst["id"], svc["key"]) for st in types for inst in st.get("instances") or [] for svc in st.get("services") or []}
+    calls = [call for call in plan.get("calls") or [] if (call.get("station"), call.get("service")) in known]
+    called = {(call["station"], call["service"]) for call in calls}
+
+    for station_type in types:
+        type_id = str(station_type["id"])
+        type_name = str(station_type.get("name") or type_id)
+        instances = station_type.get("instances") or []
+        services = station_type.get("services") or []
+        # 每个设备是一个执行元件，装在报警所在的工位（station: self）：实例各自报自己的工位号，元件号在类型内统一
+        devices: list[dict[str, Any]] = []
+        for position, dev in enumerate(station_type.get("devices") or [], 1):
+            component = f"{type_name}{dev['label']}"
+            if component in components:
+                component = f"{component}_{position}"
+            components[component] = {"station": "self", "number": position}
+            devices.append({**dev, "component": component})
+
+        instance_docs: list[dict[str, Any]] = []
+        for inst in instances:
+            inst_id = str(inst["id"])
+            number = int(inst["number"])
+            inst_name = str(inst.get("name") or inst_id)
+            inst_loc = str(inst.get("location") or inst_name)
+            cell_stations[number] = inst_name
+            io_doc: dict[str, Any] = {}
+            dev_overrides: dict[str, Any] = {}
+            for dev in devices:
+                tag_id = _allocate_device_id(inst_id, dev["driver"], used_tag_ids)
+                dev_overrides[dev["id"]] = {
+                    "device_id": tag_id,
+                    "location": inst_loc,
+                    "component": dev["component"],
+                }
+                if not dev.get("signals"):
+                    # 报文类设备（如机器人）没有逻辑信号：只有一个实例时共用一份报文，多个实例各用各的
+                    shared = {pin: ref for pin, ref in dev["io_pins"].items()}
+                    if len(instances) > 1 and any(str(ref).startswith("@DB_") for ref in shared.values()):
+                        io_doc[dev["id"]] = {
+                            pin: re.sub(r"^@DB_([A-Za-z0-9_]+)\.", lambda match, n=number: f"@DB_{match.group(1)}{n}.", str(ref))
+                            for pin, ref in shared.items()
+                        }
+                    continue
+                pins: dict[str, str] = {}
+                for sig in dev["signals"]:
+                    name = _safe_ident(f"{inst_id}_{dev['id']}_{sig['suffix']}", f"{inst_id}_{sig['suffix']}", used_sig_ids)
+                    pins[sig["pin"]] = name
+                    entry: dict[str, Any] = {
+                        "dir": sig["dir"], "station": number, "component": dev["component"], "label": f"{inst_name}{sig['label']}",
+                    }
+                    if sig.get("type", "Bool") != "Bool":
+                        entry["type"] = sig["type"]
+                    if sig["dir"] == "Q":
+                        entry["owner_station"] = inst_id
+                    signals[name] = entry
+                io_doc[dev["id"]] = pins
+            instance_docs.append({
+                "id": inst_id,
+                "number": number,
+                "name": inst_name,
+                "location": inst_loc,
+                **({"io": io_doc} if io_doc else {}),
+                **({"devices": dev_overrides} if dev_overrides else {}),
+            })
+
+        ports: dict[str, dict[str, str]] = {}
+        for service in services:
+            request, done = _service_ports(service)
+            ports[request] = {"direction": "in", "type": "Bool", "label": f"{service['title']}请求", "category": "command"}
+            ports[done] = {"direction": "out", "type": "Bool", "label": f"{service['title']}完成", "category": "feedback"}
+        for inst in instances:
+            inst_id = str(inst["id"])
+            inst_name = str(inst.get("name") or inst_id)
+            relation = f"{inst_name}服务"
+            for service in services:
+                key = f"{inst_id}_{service['key']}"
+                request, done = _service_ports(service)
+                process_ports[f"{key}_Req"] = {"direction": "out", "type": "Bool", "label": f"{inst_name} {service['title']}", "category": "command"}
+                process_ports[f"{key}_Done"] = {"direction": "in", "type": "Bool", "label": f"{inst_name} {service['title']}回执", "category": "feedback"}
+                links[key] = {"source": f"{process_id}.{key}_Req", "target": f"{inst_id}.{request}", "relation": relation, "role": "request"}
+                links[f"{key}_Ack"] = {"source": f"{inst_id}.{done}", "target": f"{process_id}.{key}_Done", "relation": relation, "role": "ack"}
+                if (inst_id, service["key"]) in called:
+                    # 握手登记只给调度节点真的在调用的服务：登记了就会静态核对四阶段握手，没被调用的服务没有请求方可查
+                    handshakes[key] = {"relation": relation, "request": key, "ack": f"{key}_Ack"}
+
+        stop_step = station_type.get("stop_step")
+        devices_yaml: dict[str, Any] = {}
+        for dev in devices:
+            entry: dict[str, Any] = {"driver": dev["driver"], "label": dev["label"], "component": dev["component"]}
+            if dev.get("params"):
+                entry["params"] = dev["params"]
+            if not dev.get("signals") and len(instances) <= 1:
+                entry["io"] = dev["io_pins"]
+            devices_yaml[dev["id"]] = entry
+        station_doc: dict[str, Any] = {
+            "schema": "station/1",
+            "station": type_id,
+            "number": int(instances[0]["number"]),
+            "name": type_name,
+            "unit": unit,
+            **({"fault_step": int(station_type.get("fault_step") or 999)} if station_type.get("fault_step", 999) != 999 else {}),
+            **({"stop_step": int(stop_step)} if stop_step is not None else {}),
+            "instances": instance_docs,
+            **({"devices": devices_yaml} if devices_yaml else {}),
+            **({"ports": ports} if ports else {}),
+            "steps": _build_service_station_steps(services, devices, use_stop_step=stop_step is not None, alarm_reaction=alarm_reaction),
+        }
+        station_files[f"stations/{type_id}.yaml"] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
+
+    drop_requests = [{"set": f"Port.{call['station']}_{call['service']}_Req", "value": False} for call in calls]
+    process_steps = _build_process_steps(calls)
+    if safety_cfg.get("stop_step") is not None:
+        # HMI 的停止在任何步骤都能接受：调度节点停下来的同时撤掉所有请求
+        process_steps.insert(-1, {"step": 900, "name": "受控停止", "no_guard": True, **({"do": drop_requests} if drop_requests else {}), "next": 0})
+    process_doc: dict[str, Any] = {
+        "schema": "station/1",
+        "station": process_id,
+        "number": int(process.get("number") or 0),
+        "name": str(process.get("name") or _PROCESS_DEFAULT_NAME),
+        "unit": unit,
+        "em_index": int(process.get("em_index") or 0),
+        "role": "process",
+        **({"stop_step": int(safety_cfg["stop_step"])} if safety_cfg.get("stop_step") is not None else {}),
+        **({"ports": process_ports} if process_ports else {}),
+        "steps": process_steps,
+    }
+    station_files[f"stations/{process_id}.yaml"] = yaml.safe_dump(process_doc, allow_unicode=True, sort_keys=False)
+
+    host_status: dict[str, Any] = {}
+    for key, value in (plan.get("host_status") or {}).items():
+        host_status[key] = {**value, "owner_station": value.get("owner_station") or process_id}
+    # 多个步序同时跑，只报一个“当前步”定位不了故障：每个实例的当前步都报给上位机
+    for station_type in types:
+        for inst in station_type.get("instances") or []:
+            host_status[f"{inst['id']}_Step"] = {
+                "type": "Int", "value": "Step", "label": _name_then(inst.get("name") or inst["id"], "当前步"), "owner_station": inst["id"],
+            }
+
+    cell_name_raw = re.sub(r"[^A-Za-z0-9_]", "_", str(plan.get("project_name") or project_name)).strip("_")
+    if not cell_name_raw or not re.match(r"^[A-Za-z_]", cell_name_raw):
+        cell_name_raw = f"AF_{uuid.uuid4().hex[:6]}"
+    cell_doc: dict[str, Any] = {
+        "schema": "cell/1",
+        "af_version": "3.0",
+        "name": cell_name_raw,
+        "title": str(plan.get("title") or project_name),
+        "profile": {"tia_version": "V19", "cpu_type_id": "OrderNumber:6ES7 511-1AK01-0AB0/V2.5"},
+        "stations": cell_stations,
+        "components": components,
+        "problems": _PROBLEMS,
+        "params": plan.get("host_params") or {},
+        "signals": signals,
+        **({"safety_inputs": safety_cfg["inputs"]} if safety_cfg.get("inputs") else {}),
+        **({"safety_outputs": safety_cfg["outputs"]} if safety_cfg.get("outputs") else {}),
+        "links": links,
+        "handshakes": handshakes,
+        "host": {"status": host_status, "step_station": process_id, "fault_rule": "any", "owner_station": process_id},
+    }
+    return {
+        "af-driver-registry.yaml": registry_text.strip() or default_registry_text(),
+        "cell.yaml": yaml.safe_dump(cell_doc, allow_unicode=True, sort_keys=False),
+        **station_files,
+    }
+
+
 def _compile_plan_to_files(
     plan: dict[str, Any],
     registry_text: str,
@@ -1084,6 +2222,8 @@ def _compile_plan_to_files(
     stations_plan = plan.get("stations") or []
     if not stations_plan:
         raise SpecError("蓝图规划至少需要 1 个工位", code="empty_plan")
+    if plan.get("structure") == "process":
+        return _compile_process_plan_to_files(plan, registry_text, project_name)
 
     cell_stations: dict[int, str] = {}
     components: dict[str, dict[str, Any]] = {}
@@ -1096,16 +2236,24 @@ def _compile_plan_to_files(
     handshakes_plan = list(plan.get("handshakes") or [])
 
     # Register components & logical signals
+    used_tag_ids: set[str] = set()
     for st in stations_plan:
         num = int(st["number"])
         sid = st["id"]
+        st_loc = str(st.get("name") or sid)
         cell_stations[num] = st["name"]
         for dev in st.get("devices") or []:
+            dev["device_id"] = _allocate_device_id(sid, dev["driver"], used_tag_ids)
+            dev["location"] = str(dev.get("location") or st_loc)
             comp_name = dev["component"]
-            if comp_name not in components:
-                comp_no = comp_counters.get(num, 0) + 1
-                comp_counters[num] = comp_no
-                components[comp_name] = {"station": num, "number": comp_no}
+            if comp_name in components:
+                comp_name = f"{dev['label']}_{dev['id']}" if dev.get("label") else f"{comp_name}_{dev['id']}"
+                if comp_name in components:
+                    comp_name = f"{sid}_{dev['id']}"
+            dev["component"] = comp_name
+            comp_no = comp_counters.get(num, 0) + 1
+            comp_counters[num] = comp_no
+            components[comp_name] = {"station": num, "number": comp_no}
             for sig in dev.get("signals") or []:
                 sig_entry: dict[str, Any] = {
                     "dir": sig["dir"],
@@ -1189,6 +2337,9 @@ def _compile_plan_to_files(
                 "driver": dev["driver"],
                 "label": dev["label"],
                 "io": dev["io_pins"],
+                "device_id": dev["device_id"],
+                "location": dev["location"],
+                "component": dev["component"],
             }
             if dev.get("params"):
                 entry["params"] = dev["params"]
@@ -1304,17 +2455,27 @@ def _auto_bind_matched_io(
     ws: Workspace,
     facts: dict[str, Any],
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    """Bind confident 1-to-1 document IO matches cleanly and verify."""
+    """Bind confident 1-to-1 document IO matches cleanly and verify.
+
+    和上传资料后的自动绑定用同一把尺子：只绑符号名对得上的高置信匹配；只是关键词沾边的留给
+    AI 语义那一轮和人，免得生成时就把拿不准的点位写死。
+    """
     view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=False)
     bindings: list[dict[str, Any]] = []
     for row in view.get("rows") or []:
         sug = row.get("suggestion")
-        if row.get("status") == "suggested" and sug and float(sug.get("score") or 0) >= 0.30:
-            bindings.append({
-                "signal": row["signal"],
-                "address": sug["address"],
-                "tag_name": sug.get("tag_name") or row["signal"],
-            })
+        if row.get("status") != "suggested" or not sug:
+            continue
+        if sug.get("confidence") != "high" and sug.get("source") != "llm":
+            continue
+        bindings.append({
+            "signal": row["signal"],
+            "address": sug["address"],
+            "tag_name": sug.get("tag_name") or row["signal"],
+            "method": "ai" if sug.get("source") == "llm" else "rule",
+            "score": sug.get("score"),
+            "reason": sug.get("reason") or "",
+        })
     if not bindings:
         return files, []
     try:
@@ -1438,6 +2599,8 @@ def add_device_to_workspace(
     prompt: str,
     driver_override: str = "",
     label_override: str = "",
+    device_id: str = "",
+    location: str = "",
 ) -> dict[str, str]:
     """Incrementally add a standard CM device (and its signals/component) into an existing station YAML."""
     ws = Workspace.from_files(files)
@@ -1450,6 +2613,7 @@ def add_device_to_workspace(
 
     used_dev_ids = set(st_doc.get("devices", {}).keys())
     used_sig_ids = set((cell.get("signals") or {}).keys())
+    used_tag_ids = _collect_used_device_ids(ws)
     catalog = load_driver_catalog(files.get("af-driver-registry.yaml", ""))
 
     parsed_devs = _extract_devices_from_text(prompt, station_id, catalog, used_dev_ids, used_sig_ids)
@@ -1462,10 +2626,12 @@ def add_device_to_workspace(
             {
                 "name": _safe_ident(f"{station_id}_{dev_id}_{s['suffix']}", station_id, used_sig_ids),
                 "pin": s["pin"],
+                "suffix": s["suffix"],
                 "dir": s["dir"],
                 "type": s["type"],
                 "component": rule["component"],
                 "label": f"{label_override or rule['default_label']}{s['desc']}",
+                "desc": s["desc"],
             }
             for s in rule["signals"]
         ]
@@ -1490,18 +2656,89 @@ def add_device_to_workspace(
     existing_nums = [
         int(c["number"])
         for c in components.values()
-        if isinstance(c, dict) and c.get("station") == st_num
+        if isinstance(c, dict) and c.get("number") is not None and (c.get("station") == st_num or c.get("station") == "self")
     ]
     next_comp_no = (max(existing_nums) if existing_nums else 0) + 1
 
+    # 工位类型：设备加在类型上，每个实例各接一套自己的信号（接线写在各实例的 io 里）
+    instances = [item for item in (st_doc.get("instances") or []) if isinstance(item, dict) and item.get("id")]
+    instance_io = [(item, str(item["id"]), int(item["number"]), item.setdefault("io", {})) for item in instances]
+    if st_doc.get("role") == "process":
+        drivers_map = catalog["drivers"]
+        for dev in parsed_devs:
+            pins = (drivers_map.get(dev["driver"]) or {}).get("pins_out") or {}
+            has_phys_out = any(pin.get("kind") == "io" and pin.get("type") in SCL_TYPES for pin in pins.values())
+            is_phys_in = dev["driver"] in _PHYSICAL_INPUT_DRIVERS
+            binds_phys_io = bool(dev.get("signals"))
+            if has_phys_out or is_phys_in or binds_phys_io:
+                raise SpecError(
+                    f"调度工站 {station_id} 不能直接拥有执行机构（{dev['label']} / {dev['driver']}）。"
+                    "调度节点只通过端口请求物理工位；请把它添加到对应的物理工位",
+                    code="process_owns_device",
+                    station=station_id,
+                )
+
+    explicit_tag = device_id.strip()
+    if explicit_tag:
+        if not _DEVICE_ID_RE.fullmatch(explicit_tag):
+            raise SpecError(f"设备编号 {explicit_tag!r} 格式不合法（仅允许字母、数字及 _ . : -）", code="invalid_device_id", station=station_id)
+        if not instance_io and explicit_tag.lower() in used_tag_ids:
+            raise SpecError(f"设备编号 {explicit_tag!r} 已存在，请使用全局唯一编号", code="duplicate_device_id", station=station_id)
+
     st_devices = st_doc.setdefault("devices", {})
-    for dev in parsed_devs:
+    for idx_dev, dev in enumerate(parsed_devs):
         comp_name = dev["component"]
-        if comp_name not in components:
-            components[comp_name] = {"station": st_num, "number": next_comp_no}
-            next_comp_no += 1
+        if comp_name in components:
+            eff_label = label_override or dev["label"]
+            candidate_comp = f"{eff_label}_{dev['id']}" if eff_label else f"{comp_name}_{dev['id']}"
+            comp_name = candidate_comp if candidate_comp not in components else f"{station_id}_{dev['id']}"
+        components[comp_name] = {"station": "self" if instance_io else st_num, "number": next_comp_no}
+        next_comp_no += 1
+        if instance_io:
+            # 解析时按“工站 id_设备_后缀”起的原型名不算占用，真正的信号名是每个实例一套
+            for sig in dev.get("signals") or []:
+                used_sig_ids.discard(sig["name"])
+            for inst_doc_item, inst_id, inst_num, own_io in instance_io:
+                pins: dict[str, str] = {}
+                for sig in dev.get("signals") or []:
+                    name = _safe_ident(f"{inst_id}_{dev['id']}_{sig['suffix']}", f"{inst_id}_{sig['suffix']}", used_sig_ids)
+                    pins[sig["pin"]] = name
+                    entry = {
+                        "dir": sig["dir"],
+                        "station": inst_num,
+                        "component": comp_name,
+                        "label": f"{name}{sig['desc']}",
+                    }
+                    if sig.get("type", "Bool") != "Bool":
+                        entry["type"] = sig["type"]
+                    if sig["dir"] == "Q":
+                        entry["owner_station"] = inst_id
+                    signals_map[name] = entry
+                if pins:
+                    own_io[dev["id"]] = pins
+                if explicit_tag and idx_dev == 0:
+                    inst_tag = f"{inst_id}-{explicit_tag}"
+                    if inst_tag.lower() in used_tag_ids:
+                        raise SpecError(f"设备编号 {inst_tag!r} 已存在", code="duplicate_device_id", station=inst_id)
+                    used_tag_ids.add(inst_tag.lower())
+                else:
+                    inst_tag = _allocate_device_id(inst_id, dev["driver"], used_tag_ids)
+                inst_loc = location.strip() or str(inst_doc_item.get("location") or inst_doc_item.get("name") or inst_id)
+                inst_doc_item.setdefault("devices", {})[dev["id"]] = {
+                    "device_id": inst_tag,
+                    "location": inst_loc,
+                    "component": comp_name,
+                }
+            st_devices[dev["id"]] = {
+                "driver": dev["driver"],
+                "label": label_override or dev["label"],
+                "component": comp_name,
+                **({"params": dev["params"]} if dev.get("params") else {}),
+                **({"io": dev["io_pins"]} if not dev.get("signals") and len(instance_io) == 1 else {}),
+            }
+            continue
         for sig in dev.get("signals") or []:
-            entry: dict[str, Any] = {
+            entry = {
                 "dir": sig["dir"],
                 "station": st_num,
                 "component": comp_name,
@@ -1512,10 +2749,19 @@ def add_device_to_workspace(
             if sig["dir"] == "Q" and multi_station:
                 entry["owner_station"] = station_id
             signals_map[sig["name"]] = entry
+        if explicit_tag and idx_dev == 0:
+            assigned_tag = explicit_tag
+            used_tag_ids.add(assigned_tag.lower())
+        else:
+            assigned_tag = _allocate_device_id(station_id, dev["driver"], used_tag_ids)
+        assigned_loc = location.strip() or str(st_doc.get("name") or station_id)
         st_devices[dev["id"]] = {
             "driver": dev["driver"],
             "label": label_override or dev["label"],
             "io": dev["io_pins"],
+            "device_id": assigned_tag,
+            "location": assigned_loc,
+            "component": comp_name,
             **({"params": dev["params"]} if dev.get("params") else {}),
         }
 
@@ -1524,5 +2770,54 @@ def add_device_to_workspace(
         "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
         st_rel: yaml.safe_dump(st_doc, allow_unicode=True, sort_keys=False),
     }
+    _verify_blueprint_files(updated)
+    return updated
+
+
+def update_device_metadata(
+    files: dict[str, str],
+    *,
+    station_id: str,
+    device_name: str,
+    device_id: str | None = None,
+    location: str | None = None,
+    label: str | None = None,
+) -> dict[str, str]:
+    """Update device_id / physical location / label on an existing station or station-type instance device."""
+    ws = Workspace.from_files(files)
+    if station_id not in ws.stations:
+        raise SpecError(f"工站 {station_id} 不存在", code="dangling_ref")
+    if device_name not in ws.stations[station_id].devices:
+        raise SpecError(f"工站 {station_id} 没有设备 {device_name}", code="dangling_ref")
+
+    st_rel = ws.station_files[station_id]
+    st_doc = yaml.safe_load(files[st_rel])
+    instances = [item for item in (st_doc.get("instances") or []) if isinstance(item, dict) and item.get("id")]
+    target_inst = next((item for item in instances if str(item.get("id")) == station_id), None)
+
+    if device_id is not None and device_id.strip():
+        if not _DEVICE_ID_RE.fullmatch(device_id.strip()):
+            raise SpecError(f"设备编号 {device_id.strip()!r} 格式不合法", code="invalid_device_id", station=station_id)
+
+    if target_inst is not None:
+        dev_ov = target_inst.setdefault("devices", {}).setdefault(device_name, {})
+        if device_id is not None:
+            dev_ov["device_id"] = device_id.strip()
+        if location is not None:
+            dev_ov["location"] = location.strip()
+        if label is not None:
+            dev_ov["label"] = label.strip()
+    else:
+        dev_doc = (st_doc.get("devices") or {}).get(device_name)
+        if not isinstance(dev_doc, dict):
+            raise SpecError(f"设备 {device_name} 配置不可编辑", code="invalid_request")
+        if device_id is not None:
+            dev_doc["device_id"] = device_id.strip()
+        if location is not None:
+            dev_doc["location"] = location.strip()
+        if label is not None:
+            dev_doc["label"] = label.strip()
+
+    updated = {**files, st_rel: yaml.safe_dump(st_doc, allow_unicode=True, sort_keys=False)}
     _verify_blueprint_files(updated)
     return updated

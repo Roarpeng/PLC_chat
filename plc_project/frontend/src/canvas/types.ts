@@ -118,31 +118,3 @@ export interface CanvasStateData {
   revisions?: CanvasRevisionData[];
   last_compile_result?: Record<string, any> | null;
 }
-
-export interface CompilerAttribution {
-  target_type: "block" | "hmi_widget" | "network";
-  target_id: string;
-  severity: "error" | "warning" | "info";
-  message: string;
-}
-
-export interface CompileJobStage {
-  name: string;
-  status: "pending" | "running" | "ok" | "error" | "skipped";
-  message?: string;
-  started_at?: number;
-  finished_at?: number;
-  log?: string[];
-}
-
-export interface CompileJobData {
-  id: string;
-  status: "queued" | "running" | "ok" | "error" | "cancelled";
-  stages: CompileJobStage[];
-  attributions?: CompilerAttribution[];
-  result?: Record<string, any> | null;
-  canvas?: CanvasStateData | null;
-  error?: string | null;
-  created_at?: number;
-  updated_at?: number;
-}

@@ -43,7 +43,22 @@ RULES = {
     "AF-14": "所有非 UDT 程序块和 OB 必须归属于 AF V3.0 标准目录分组（00_Global / 01_CentralFunctions / 02_Units / 99_Library）",
     "AF-15": "存在共享 EM 时必须生成 Global Allocation 仲裁数据块",
     "AF-16": "安全边界隔离：标准程序禁止写入 DataFromSafety，仅可读取",
+    "AF-17": "逻辑节点纯净性：role=process 调度节点禁止写物理输出或实例化底层现场设备驱动",
+    "AF-18": "物理设备唯一标识：所有声明的设备编号（device_id）必须在全单元内保持唯一",
 }
+
+_PHYSICAL_FIELD_BLOCKS = frozenset({
+    "FB_AF_Actuator2Pos",
+    "FB_AF_Valve1Sol",
+    "FB_AF_Motor",
+    "FB_AF_ServoAxis",
+    "FB_AF_Dock",
+    "FB_AF_DigitalSensor",
+    "FB_AF_AnalogIn",
+    "FB_AF_ProcessDevice",
+    "FB_AF_ToolId",
+    "FB_AF_BatteryMon",
+})
 
 _RAW_IO_ADDR = re.compile(r"%[IQ][BWD]?\d+(?:\.\d+)?")
 _TYPE_DECL = re.compile(r'^\s*TYPE\s+"([^"]+)"', re.MULTILINE)
@@ -298,6 +313,30 @@ def lint(
     numbers = [ob["number"] for ob in obs]
     if len(numbers) != len(set(numbers)):
         fail("AF-04", "obs", f"OB 编号重复: {sorted(numbers)}")
+
+    # AF-17、AF-18: 逻辑调度节点纯净性 & 设备唯一物理标识
+    seen_device_ids: dict[str, str] = {}
+    for unit in units:
+        names = unit_names(unit)
+        equipment = bodies.get(unit["call_equipment_file"], [])
+        if unit.get("role") == "process":
+            for db, path, _ in _writes(equipment):
+                if db == IO_DB and path.startswith(".Out."):
+                    fail("AF-17", names.call_equipment, f'调度工站禁止写物理输出 "{db}"{path}')
+            for line in map(_code, equipment):
+                for phys_blk in _PHYSICAL_FIELD_BLOCKS:
+                    if f'"{phys_blk}"' in line:
+                        fail("AF-17", names.call_equipment, f"调度工站禁止实例化底层现场设备驱动 {phys_blk}")
+        for dev in unit.get("devices") or []:
+            for inst in dev.get("instances") or []:
+                dev_id = str(inst.get("device_id") or "").strip()
+                if not dev_id:
+                    continue
+                key = dev_id.lower()
+                if key in seen_device_ids:
+                    fail("AF-18", unit["station"], f"设备编号 {dev_id!r} 与 {seen_device_ids[key]} 重复")
+                else:
+                    seen_device_ids[key] = f"{unit['station']}.{dev.get('device', '')}"
 
     # AF-14: 标准目录分组
     if block_groups is not None:

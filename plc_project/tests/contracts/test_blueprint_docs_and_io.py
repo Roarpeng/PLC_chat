@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway.app.main import app
-from gateway.app.services.plc import blueprint_docs, blueprint_projects as bp
+from gateway.app.services.plc import blueprint_docs, blueprint_io_binder, blueprint_projects as bp
 from plc_engine.af.station.spec import Workspace
 
 KUKA_WORKSPACE = Path(__file__).resolve().parents[3] / "af-workspace"
@@ -19,6 +19,8 @@ KUKA_WORKSPACE = Path(__file__).resolve().parents[3] / "af-workspace"
 @pytest.fixture(autouse=True)
 def isolated_projects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
+    # 上传 IO 表会自动绑定，规则对不上的会去问 AI；测试里默认不问，要验证 AI 推荐的用例自己打桩
+    monkeypatch.setattr(blueprint_io_binder, "_llm_suggest_unmatched", lambda unmatched, available: {})
 
 
 def _make_xlsx(sheets: dict[str, list[list[object]]]) -> bytes:
@@ -35,10 +37,17 @@ def _make_xlsx(sheets: dict[str, list[list[object]]]) -> bytes:
     return buf.getvalue()
 
 
-def _make_tia_tag_pdf(rows: list[tuple[str, str, str, str]], *, table_name: str = "PLC_IO") -> bytes:
+def _make_tia_tag_pdf(
+    rows: list[tuple[str, str, str, str]],
+    *,
+    table_name: str = "PLC_IO",
+    declared_count: int | None = None,
+) -> bytes:
+    """TIA 打印版变量表。``declared_count`` 改写表头方括号里的条数（缺省等于行数），用来模拟丢行。"""
     doc = pymupdf.open()
     page = doc.new_page(width=842, height=595)
-    page.insert_text((75, 45), f"PLC tags > {table_name} [{len(rows)}]")
+    count = len(rows) if declared_count is None else declared_count
+    page.insert_text((75, 45), f"PLC tags > {table_name} [{count}]")
     page.insert_text((75, 65), "Name")
     page.insert_text((235, 65), "Data type")
     page.insert_text((320, 65), "Address")
@@ -128,6 +137,66 @@ def test_excel_io_table_upload_multi_sheet_and_rejects_bad_rows() -> None:
     assert deleted.json()["data"]["facts"]["io_entries"] == []
 
 
+def test_excel_io_table_adopts_only_physical_io_and_never_blocks_on_non_io_variables() -> None:
+    """IO 表只采用物理 IO（%I/%Q）。中间变量、DB 变量、没写地址的符号只计数，不阻断上传。"""
+    client = TestClient(app)
+    pid = client.post("/api/v1/plc/af-workspace/projects", json={"name": "混合点表", "source": "kuka"}).json()["data"]["project_id"]
+    upload = f"/api/v1/plc/af-workspace/projects/{pid}/documents/upload"
+    xlsx_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    mixed = _make_xlsx({
+        "PLC Tags": [
+            ["Name", "Path", "Logical Address", "Data Type", "Comment"],
+            ["DI_Clamp_AtA", "PLC tags", "%I0.0", "Bool", "夹具A位"],
+            ["AuxFlag1", "PLC tags", "%M26.0", "Bool", "中间变量"],
+            ["Batt_Volt", "PLC tags", "%MW120", "Int", "中间变量"],
+            ["Step_Word", "PLC tags", "%MD30", "DInt", "中间变量"],
+            ["Recipe_No", "PLC tags", "%DB10.DBW2", "Int", "DB 变量"],
+            ["DQ_Clamp_CmdA", "PLC tags", "%Q0.0", "Bool", "夹具A命令"],
+            ["SymbolOnly", "PLC tags", "", "Bool", "没写地址的符号"],
+        ]
+    })
+    res = client.post(upload, files={"file": ("PLCTags.xlsx", mixed, xlsx_type)}, data={"doc_kind": "auto"})
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["document"]["stats"] == {"io_count": 2, "non_io_count": 5, "host_comm_count": 0, "db_count": 0}
+    assert data["document"]["warnings"] == []
+    assert [(e["name"], e["logical_address"]) for e in data["facts"]["io_entries"]] == [
+        ("DI_Clamp_AtA", "%I0.0"),
+        ("DQ_Clamp_CmdA", "%Q0.0"),
+    ]
+    listed = client.get(f"/api/v1/plc/af-workspace/projects/{pid}/documents").json()["data"]
+    assert listed["facts_summary"]["io_count"] == 2
+    assert listed["documents"][0]["stats"]["non_io_count"] == 5
+
+    # 像物理 IO 但写法不合法的地址：同样按非 IO 处理，不阻断，但要有提醒
+    odd = _make_xlsx({"Sheet1": [["变量名", "地址"], ["SigA", "%I0.0"], ["SigBad", "%I10"]]})
+    res = client.post(upload, files={"file": ("Odd.xlsx", odd, xlsx_type)})
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert (data["document"]["stats"]["io_count"], data["document"]["stats"]["non_io_count"]) == (1, 1)
+    assert len(data["document"]["warnings"]) == 1
+    assert "第 3 行 SigBad 地址 '%I10'" in data["document"]["warnings"][0]
+
+    # 整张表只有中间变量：上传照样成功（0 个 IO 变量），后面的步骤可以继续
+    only_aux = _make_xlsx({"Sheet1": [["变量名", "地址"], ["Aux1", "%M0.0"], ["Aux2", "%MW2"]]})
+    res = client.post(upload, files={"file": ("OnlyAux.xlsx", only_aux, xlsx_type)})
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert (data["document"]["stats"]["io_count"], data["document"]["stats"]["non_io_count"]) == (0, 2)
+    assert "没有解析到物理 IO 变量" in data["document"]["warnings"][0]
+
+    # 物理 IO 行自身的问题仍然拦住：没有变量名的 IO 点、空表
+    nameless = _make_xlsx({"Sheet1": [["变量名", "地址"], ["", "%I0.1"]]})
+    res = client.post(upload, files={"file": ("Nameless.xlsx", nameless, xlsx_type)})
+    assert res.status_code == 422
+    assert "io_missing_name" in res.text
+    empty = _make_xlsx({"Sheet1": [["变量名", "地址"]]})
+    res = client.post(upload, files={"file": ("Empty.xlsx", empty, xlsx_type)})
+    assert res.status_code == 422
+    assert "io_empty" in res.text
+
+
 def test_tia_pdf_tag_table_and_std_db_layout_verification() -> None:
     client = TestClient(app)
     proj = client.post("/api/v1/plc/af-workspace/projects", json={"name": "PDF解析", "source": "kuka"}).json()["data"]
@@ -172,6 +241,47 @@ def test_tia_pdf_tag_table_and_std_db_layout_verification() -> None:
     )
     assert res_bad.status_code == 422
     assert "GF_UPLOAD_PDF_LAYOUT_MISMATCH" in res_bad.text
+
+
+def test_tia_pdf_tag_table_counts_non_io_variables_instead_of_rejecting() -> None:
+    """变量表 PDF 与 Excel 同一口径：只采用物理 IO，中间变量只计数；表头条数用“IO + 非 IO”对上即可。"""
+    client = TestClient(app)
+    pid = client.post("/api/v1/plc/af-workspace/projects", json={"name": "混合PDF", "source": "kuka"}).json()["data"]["project_id"]
+    upload = f"/api/v1/plc/af-workspace/projects/{pid}/documents/upload"
+    rows = [
+        ("DI_Start", "Bool", "%I0.0", "Start button"),
+        ("AuxFlag", "Bool", "%M26.0", "Intermediate"),
+        ("AI_Volt", "Real", "%ID100", "Battery voltage"),
+        ("Setpoint", "Int", "%MW120", "Intermediate"),
+        ("DQ_Lamp", "Bool", "%Q0.0", "Lamp"),
+    ]
+
+    res = client.post(upload, files={"file": ("PLCTags.pdf", _make_tia_tag_pdf(rows, table_name="PLCTags"), "application/pdf")})
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["document"]["stats"] == {"io_count": 3, "non_io_count": 2, "host_comm_count": 0, "db_count": 0}
+    assert data["document"]["warnings"] == []
+    assert [(e["name"], e["logical_address"]) for e in data["facts"]["io_entries"]] == [
+        ("DI_Start", "%I0.0"),
+        ("AI_Volt", "%ID100"),
+        ("DQ_Lamp", "%Q0.0"),
+    ]
+    # 中间变量那一行的符号名、数据类型、注释不能并进上面的物理 IO
+    first = data["facts"]["io_entries"][0]
+    assert (first["name"], first["data_type"], first["comment"]) == ("DI_Start", "Bool", "Start button")
+
+    # 物理 IO 行真的丢了（表头比“IO + 非 IO”多）仍然拦住：拒绝静默丢行
+    res = client.post(upload, files={"file": ("Lost.pdf", _make_tia_tag_pdf(rows, declared_count=7), "application/pdf")})
+    assert res.status_code == 422
+    assert "GF_UPLOAD_IO_SILENT_DROP" in res.text
+    assert "物理 IO 3 条、非 IO 2 条" in res.text
+    assert "其余 2 条未能识别" in res.text
+
+    # 存量通道用的旧入口口径不变：条数对不上照样报错
+    from gateway.app.services.plc import pdf_import
+
+    _, _, errors = pdf_import.parse_pdf_bytes(_make_tia_tag_pdf(rows), "PLCTags.pdf")
+    assert [e.code for e in errors] == ["GF_UPLOAD_IO_SILENT_DROP"]
 
 
 def test_host_comm_table_upload_overlap_rejection_and_sync_to_db_host() -> None:
@@ -262,13 +372,21 @@ def test_kuka_end_to_end_excel_io_binding_generates_iomapping_and_tag_table() ->
         files={"file": ("KUKA_IO.xlsx", xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert up.status_code == 200, up.text
-    assert up.json()["data"]["document"]["stats"]["io_count"] == len(ws.cell.signals)
+    data = up.json()["data"]
+    assert data["document"]["stats"]["io_count"] == len(ws.cell.signals)
+    # 上传即自动绑定：符号名完全对上的点位不用人再点「推荐」和「采纳」
+    auto = data["auto_binding"]
+    assert {item["signal"] for item in auto["applied"]} == set(ws.cell.signals)
+    assert {item["method"] for item in auto["applied"]} == {"rule"}
+    assert {item["reason"] for item in auto["applied"]} == {"符号名完全匹配"}
 
     view_res = client.get(f"/api/v1/plc/af-workspace/projects/{pid}/io-bindings")
     assert view_res.status_code == 200, view_res.text
     view = view_res.json()["data"]
     assert view["summary"]["total"] == len(ws.cell.signals)
-    assert view["summary"]["suggested_high"] == len(ws.cell.signals)
+    assert view["summary"]["bound"] == len(ws.cell.signals)
+    assert view["summary"]["pending"] == 0
+    assert all(row["auto_binding"] and row["auto_binding"]["method"] == "rule" for row in view["rows"])
 
     # Reject invented physical address not present in uploaded docs
     first_in = next(name for name, sig in ws.cell.signals.items() if sig.dir == "I" and sig.type == "Bool")
@@ -287,12 +405,12 @@ def test_kuka_end_to_end_excel_io_binding_generates_iomapping_and_tag_table() ->
     assert wrong_dir.status_code == 422
     assert "io_direction_mismatch" in wrong_dir.text
 
-    # Apply all high-confidence suggestions
+    # Saving the same bindings by hand is allowed and changes nothing
     bindings = [
         {
             "signal": row["signal"],
-            "address": row["suggestion"]["address"],
-            "tag_name": row["suggestion"]["tag_name"],
+            "address": row["address"],
+            "tag_name": row["tag_name"],
         }
         for row in view["rows"]
     ]
@@ -304,6 +422,9 @@ def test_kuka_end_to_end_excel_io_binding_generates_iomapping_and_tag_table() ->
     data = applied.json()["data"]
     assert data["io_binding"] == "bound"
     assert data["manifest"]["af"]["violations"] == []
+    assert {row["signal"]: row["address"] for row in data["binding_view"]["rows"]} == {
+        row["signal"]: row["address"] for row in view["rows"]
+    }
     io_mapping = data["scl"]["generated/scl/10_Global_IoMapping.scl"]
     assert f'"IoImage".In.{first_in} := "{first_in}";' in io_mapping
     assert '"EE_Trigger" := "IoImage".Out.EE_Trigger;' in io_mapping
@@ -317,6 +438,117 @@ def test_kuka_end_to_end_excel_io_binding_generates_iomapping_and_tag_table() ->
     tag_xml = compiled["files"]["generated/tags/PLC_IO.xml"]
     assert tag_xml.count("<SW.Tags.PlcTag ") == len(ws.cell.signals)
     assert "<LogicalAddress>%I0.0</LogicalAddress>" in tag_xml
+
+
+def test_upload_auto_binds_confident_matches_only_and_never_overwrites(monkeypatch) -> None:
+    """上传 IO 表后自动绑定：符号名对得上的和 AI 语义推荐的直接写入，其余留给人；人工绑过的不动。"""
+    from gateway.app.services.plc import blueprint_io_binder
+
+    client = TestClient(app)
+    base = "/api/v1/plc/af-workspace/projects"
+    pid = client.post("/api/v1/plc/af-workspace/projects", json={"name": "自动绑定", "source": "kuka"}).json()["data"]["project_id"]
+
+    # 先人工把 Batt_Voltage 绑到 %IW0：后面的自动绑定不能改它
+    manual = client.post(
+        f"{base}/{pid}/io-bindings/apply",
+        json={"bindings": [{"signal": "Batt_Voltage", "address": "%IW0", "manual": True}], "allow_manual": True},
+    )
+    assert manual.status_code == 200, manual.text
+    hash_before_manual = client.get(f"{base}/{pid}").json()["data"]["spec_hash"]
+
+    rows: list[list[object]] = [
+        ["Name", "Logical Address", "Data Type", "Dir", "Comment"],
+        ["EE_Trigger", "%Q0.0", "Bool", "Q", ""],       # 符号名完全一致：规则高置信，自动绑
+        ["Zyl1_Schutz_Aus", "%Q0.1", "Bool", "Q", ""],  # 名字对不上，只能靠 AI 语义
+        ["Dock9_ToolPosA", "%I0.0", "Bool", "I", ""],   # 只是关键词沾边：留给人
+        ["Batt_Voltage", "%IW4", "Real", "I", ""],      # 已有人工绑定，不能被覆盖
+        ["HMI_Lamp", "%Q0.2", "Bool", "Q", ""],         # AI 想把它给一个输入信号：方向不符，必须拦下
+    ]
+    seen: dict[str, list[str]] = {}
+
+    def fake_llm(unmatched: list[dict], available: list[dict]) -> dict[str, str]:
+        seen["unmatched"] = [item["signal"] for item in unmatched]
+        seen["candidates"] = sorted(entry["name"] for entry in available)
+        by_name = {entry["name"]: entry["id"] for entry in available}
+        return {"Dock1_ProtExt": by_name["Zyl1_Schutz_Aus"], "BattSt_SwapDone": by_name["HMI_Lamp"]}
+
+    monkeypatch.setattr(blueprint_io_binder, "_llm_suggest_unmatched", fake_llm)
+    xlsx = _make_xlsx({"IO": rows})
+    up = client.post(
+        f"{base}/{pid}/documents/upload",
+        files={"file": ("IO.xlsx", xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up.status_code == 200, up.text
+    auto = up.json()["data"]["auto_binding"]
+    applied = {item["signal"]: item for item in auto["applied"]}
+    assert set(applied) == {"EE_Trigger", "Dock1_ProtExt"}
+    assert (applied["EE_Trigger"]["method"], applied["EE_Trigger"]["reason"]) == ("rule", "符号名完全匹配")
+    assert (applied["Dock1_ProtExt"]["method"], applied["Dock1_ProtExt"]["address"]) == ("ai", "%Q0.1")
+    assert auto["spec_hash"] != hash_before_manual
+    # AI 只看还没匹配上的信号，候选里也没有已被占用的地址
+    assert "EE_Trigger" not in seen["unmatched"] and "Batt_Voltage" not in seen["unmatched"]
+    assert "Zyl1_Schutz_Aus" in seen["candidates"] and "EE_Trigger" not in seen["candidates"]
+
+    view = client.get(f"{base}/{pid}/io-bindings").json()["data"]
+    by_signal = {row["signal"]: row for row in view["rows"]}
+    assert by_signal["EE_Trigger"]["status"] == "bound" and by_signal["EE_Trigger"]["auto_binding"]["method"] == "rule"
+    assert by_signal["Dock1_ProtExt"]["status"] == "bound"
+    assert by_signal["Dock1_ProtExt"]["auto_binding"]["reason"] == "AI 语义推荐匹配"
+    assert by_signal["Batt_Voltage"]["address"] == "%IW0" and by_signal["Batt_Voltage"]["auto_binding"] is None
+    assert by_signal["BattSt_SwapDone"]["address"] == ""
+    assert by_signal["Dock1_ToolPosA"]["status"] == "suggested" and by_signal["Dock1_ToolPosA"]["address"] == ""
+    assert view["summary"]["bound"] == 3
+
+
+def test_auto_binding_endpoint_binds_only_what_is_left_and_forgets_rebound_signals(monkeypatch) -> None:
+    from gateway.app.services.plc import blueprint_io_binder
+
+    client = TestClient(app)
+    base = "/api/v1/plc/af-workspace/projects"
+    pid = client.post("/api/v1/plc/af-workspace/projects", json={"name": "按需自动绑定", "source": "kuka"}).json()["data"]["project_id"]
+    rows: list[list[object]] = [
+        ["Name", "Logical Address", "Data Type", "Dir", "Comment"],
+        ["EE_Trigger", "%Q0.0", "Bool", "Q", ""],
+        ["Zyl1_Schutz_Aus", "%Q0.1", "Bool", "Q", ""],
+    ]
+    hash0 = client.get(f"{base}/{pid}").json()["data"]["spec_hash"]
+    xlsx = _make_xlsx({"IO": rows})
+    up = client.post(
+        f"{base}/{pid}/documents/upload",
+        files={"file": ("IO.xlsx", xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up.status_code == 200, up.text
+    # 没配 AI 时只绑规则高置信的那一个
+    assert [item["signal"] for item in up.json()["data"]["auto_binding"]["applied"]] == ["EE_Trigger"]
+    hash1 = client.get(f"{base}/{pid}").json()["data"]["spec_hash"]
+
+    def fake_llm(unmatched: list[dict], available: list[dict]) -> dict[str, str]:
+        by_name = {entry["name"]: entry["id"] for entry in available}
+        return {"Dock1_ProtExt": by_name["Zyl1_Schutz_Aus"]}
+
+    monkeypatch.setattr(blueprint_io_binder, "_llm_suggest_unmatched", fake_llm)
+    again = client.post(f"{base}/{pid}/io-bindings/auto", json={"use_llm": True})
+    assert again.status_code == 200, again.text
+    second = again.json()["data"]
+    assert [item["signal"] for item in second["applied"]] == ["Dock1_ProtExt"]
+    assert second["applied"][0]["method"] == "ai" and second["skipped"] == ""
+    hash2 = client.get(f"{base}/{pid}").json()["data"]["spec_hash"]
+    assert len({hash0, hash1, hash2}) == 3
+
+    # 没有可绑的了：不再产生新版本
+    idle = client.post(f"{base}/{pid}/io-bindings/auto", json={"use_llm": True}).json()["data"]
+    assert idle["applied"] == [] and idle["skipped"] == "no_match"
+    assert client.get(f"{base}/{pid}").json()["data"]["spec_hash"] == hash2
+
+    # 人工改绑之后，这一行不再标成 AI 自动绑定
+    rebound = client.post(
+        f"{base}/{pid}/io-bindings/apply",
+        json={"bindings": [{"signal": "Dock1_ProtExt", "address": "%Q9.7", "manual": True}], "allow_manual": True},
+    )
+    assert rebound.status_code == 200, rebound.text
+    rows_after = {row["signal"]: row for row in rebound.json()["data"]["binding_view"]["rows"]}
+    assert rows_after["Dock1_ProtExt"]["address"] == "%Q9.7" and rows_after["Dock1_ProtExt"]["auto_binding"] is None
+    assert rows_after["EE_Trigger"]["auto_binding"]["method"] == "rule"
 
 
 def test_binding_rejects_type_and_form_mismatch_and_keeps_the_table_data_type() -> None:

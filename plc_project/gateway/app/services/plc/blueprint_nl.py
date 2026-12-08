@@ -451,18 +451,39 @@ def _resolve_single_nl(
     if ws is None:
         raise SpecError("项目尚无可执行工站规格")
 
+    if kind == "update_device":
+        station_id = operation.get("station") or scope_info.get("station")
+        device_name = str(operation.get("device") or "").strip()
+        if not station_id or not device_name:
+            raise SpecError("update_device 需要指定工站与设备名称")
+        return {
+            "status": "resolved",
+            "operation": {
+                "kind": "update_device",
+                "station": station_id,
+                "device": device_name,
+                **({"device_id": operation["device_id"]} if "device_id" in operation else {}),
+                **({"location": operation["location"]} if "location" in operation else {}),
+                **({"label": operation["label"]} if "label" in operation else {}),
+            },
+            "llm_status": llm_status(),
+        }
+
     # 0) Add CM device to existing station
     if kind in {"nl", "add_device"} and any(k in prompt for k in ("增加", "添加", "新增")) and _SYNTH_DEVICE_HINT_RE.search(prompt) and "步骤" not in prompt and "端口" not in prompt:
         station_m = _STATION_ID_RE.search(prompt)
         station_id = operation.get("station") or (station_m.group(1).upper() if station_m else None) or scope_info["station"]
         if not station_id:
-            if len(ws.stations) == 1:
+            non_process = [(sid, st) for sid, st in ws.stations.items() if st.role != "process"]
+            if len(non_process) == 1:
+                station_id = non_process[0][0]
+            elif len(ws.stations) == 1:
                 station_id = next(iter(ws.stations))
             else:
                 return {
                     "status": "clarify",
-                    "message": "请选择要添加执行元件的目标工站：",
-                    "candidates": [{"station": sid, "label": st.name} for sid, st in ws.stations.items()],
+                    "message": "请选择要添加执行元件的目标物理工位：",
+                    "candidates": [{"station": sid, "label": st.name} for sid, st in (non_process or list(ws.stations.items()))],
                     "llm_status": llm_status(),
                 }
         return {
@@ -473,6 +494,8 @@ def _resolve_single_nl(
                 "prompt": prompt,
                 **({"driver": operation["driver"]} if operation.get("driver") else {}),
                 **({"label": operation["label"]} if operation.get("label") else {}),
+                **({"device_id": operation["device_id"]} if operation.get("device_id") else {}),
+                **({"location": operation["location"]} if operation.get("location") else {}),
             },
             "llm_status": llm_status(),
         }
@@ -701,7 +724,7 @@ def resolve_nl_intent(
     kind = operation.get("kind", "step")
     explicit_kinds = {
         "import_files", "restore", "edit_step", "insert_step", "delete_step",
-        "reorder_steps", "link", "unlink", "update_link", "upsert_port",
+        "reorder_steps", "set_step_exits", "link", "unlink", "update_link", "upsert_port",
         "delete_port", "upsert_handshake", "delete_handshake", "bind_io", "add_device", "batch",
     }
     if kind in explicit_kinds:

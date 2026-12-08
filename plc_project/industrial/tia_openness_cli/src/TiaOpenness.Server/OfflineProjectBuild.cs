@@ -57,6 +57,10 @@ internal static class OfflineProjectBuild
             var created = projects.CreateProject(directory, name);
             if (!Record("create", created, created.Ok)) return receipt;
             receipt["project"] = created.ProjectPath ?? "";
+            // 下载到仿真实例的前提（S7-PLCSIM Advanced 手册 3.6 / 6.1.3）：Openness 新建的工程默认不勾
+            // “编译块时支持仿真”，不打开的话块不是按仿真目标编译的。
+            var simulationSupport = projects.SimulationSupport(enable: true);
+            if (!Record("simulationSupport", new { simulationSupport.Ok, simulationSupport.Enabled, simulationSupport.Changed, simulationSupport.Error }, simulationSupport.Ok && simulationSupport.Enabled)) return receipt;
             var device = projects.CreateDevice(typeId, "AcceptancePLC");
             if (!Record("device", device, device.Ok)) return receipt;
             if (tagTablePath is not null)
@@ -121,14 +125,20 @@ internal static class OfflineProjectBuild
             }
             var saved = projects.SaveProject();
             if (!Record("save", saved, saved.Ok)) return receipt;
-            var archived = projects.ArchiveProject(archiveDir, name + ".zap19");
-            if (!Record("archive", archived, archived.Ok)) return receipt;
+            // 先关再开、核对块，最后归档。刚建完存盘就归档会偶发 “Could not find file <归档名>”（2026-12-05：同一个
+            // 工程单独打开再归档两次都成功），重开之后归档是已知可靠的顺序；仍失败就再重开重试一次。
             var closed = projects.CloseProject();
             if (!Record("close", closed, closed.Ok)) return receipt;
             var reopened = projects.OpenProject(created.ProjectPath!);
             if (!Record("reopen", reopened, reopened.Ok)) return receipt;
             var listing = blocks.ListBlocks();
             if (!Record("blocks", listing, listing.Ok)) return receipt;
+            var archived = projects.ArchiveProject(archiveDir, name + ".zap19");
+            if (!archived.Ok && projects.CloseProject().Ok && projects.OpenProject(created.ProjectPath!).Ok)
+            {
+                archived = projects.ArchiveProject(archiveDir, name + ".zap19");
+            }
+            if (!Record("archive", archived, archived.Ok)) return receipt;
             receipt["ok"] = true;
             return receipt;
         }

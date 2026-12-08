@@ -107,7 +107,62 @@ def _stmts(stmts: tuple[Statement, ...], sc: Scope) -> list[str]:
     return out
 
 
-def _alarm(ref: AlarmRef, sc: Scope, where: str, explicit_target: bool) -> list[str]:
+def _resolve_alarm_device(ref: AlarmRef, sc: Scope) -> tuple[str, str, str, str]:
+    """Resolve the physical device key, unique device_id, driver, and physical_location for an alarm."""
+    ws = sc.ws
+    dev: DevUse | None = None
+    idx: int | None = None
+    if ref.device.strip():
+        raw = ref.device.strip()
+        if "[" in raw and raw.endswith("]"):
+            base, _, idx_str = raw[:-1].partition("[")
+            dev = sc.devices.get(base.strip())
+            if idx_str.strip().isdigit():
+                idx = int(idx_str.strip())
+        else:
+            dev = sc.devices.get(raw)
+    if dev is None:
+        for candidate in sc.devices.values():
+            if candidate.name != "Req" and candidate.component == ref.component:
+                dev = candidate
+                break
+    if dev is None:
+        comp_spec = ws.cell.components.get(ref.component)
+        target_st = sc.st.number if comp_spec and comp_spec.station == "self" else (comp_spec.station if comp_spec and isinstance(comp_spec.station, int) else None)
+        for candidate in sc.devices.values():
+            if candidate.name == "Req":
+                continue
+            for binds in candidate.io:
+                for sig_name in binds.values():
+                    sig = ws.cell.signals.get(sig_name)
+                    if sig is not None and sig.component == ref.component and (target_st is None or sig.station == target_st):
+                        dev = candidate
+                        break
+                if dev is not None:
+                    break
+            if dev is not None:
+                break
+    fallback_loc = ""
+    comp_spec = ws.cell.components.get(ref.component)
+    if comp_spec is not None:
+        if comp_spec.station == "self":
+            fallback_loc = ws.cell.stations.get(sc.st.number, sc.st.name or sc.st.station)
+        elif isinstance(comp_spec.station, int):
+            fallback_loc = ws.cell.stations.get(comp_spec.station, "")
+    if dev is None:
+        return "", "", "", fallback_loc
+    if idx is not None and 1 <= idx <= len(dev.device_ids):
+        dev_id = dev.device_ids[idx - 1]
+        loc = dev.locations[idx - 1] if idx - 1 < len(dev.locations) else ""
+    else:
+        ids = [x for x in dev.device_ids if x]
+        locs = list(dict.fromkeys(x for x in dev.locations if x))
+        dev_id = ", ".join(ids)
+        loc = ", ".join(locs)
+    return dev.name, dev_id, dev.spec.driver, (loc or fallback_loc)
+
+
+def _alarm(ref: AlarmRef, sc: Scope, where: str, explicit_target: bool, step_no: int | None = None) -> list[str]:
     component = sc.ws.cell.components.get(ref.component)
     problem = sc.ws.cell.problems.get(ref.problem)
     if component is None or problem is None:
@@ -117,16 +172,30 @@ def _alarm(ref: AlarmRef, sc: Scope, where: str, explicit_target: bool) -> list[
             raise SpecError(
                 f"{sc.st.station}: {where}: 执行元件 {ref.component} 属于工具休息工位，报警时必须用 station 给出工位"
             )
-        station = str(component.station)
+        if component.station == "self":
+            # 执行元件装在报警所在的工站：同型工位的多个实例各自报自己的工位号
+            station = str(sc.st.number)
+        else:
+            station = str(component.station)
     else:
         station = scl(ref.station, sc)
     reaction = alarm_reaction(ref, explicit_target)
+    dev_key, dev_id, driver, phys_loc = _resolve_alarm_device(ref, sc)
+    station_name = sc.st.name or sc.ws.cell.stations.get(sc.st.number, sc.st.station)
     sc.alarms.append({
         "where": where,
+        "step": step_no,
+        "station_id": sc.st.station,
+        "station_name": station_name,
         "component": ref.component, "component_no": component.number,
         "problem": ref.problem, "problem_no": problem,
         "station": station if ref.station == "" else str(ref.station),
+        "extra": str(ref.extra) if ref.extra is not None else "0",
         "reaction": reaction,
+        "device": dev_key,
+        "device_id": dev_id,
+        "driver": driver,
+        "physical_location": phys_loc,
     })
     return [
         "#tmp_bAlmRaise := TRUE;",
@@ -157,7 +226,7 @@ def _handlers(handlers: tuple[Handler, ...], sc: Scope, step: Step | None, where
         body = _stmts(h.do, sc)
         explicit = h.goto is not None or h.call is not None
         if h.alarm is not None:
-            body += _alarm(h.alarm, sc, where, explicit)
+            body += _alarm(h.alarm, sc, where, explicit, step.step if step is not None else None)
         if h.call is not None:
             entry = sc.st.sequences.get(h.call)
             ret = h.return_ if h.return_ is not None else (step.next if step is not None else None)
@@ -380,7 +449,7 @@ def sequence_fb(ws: Workspace, st: Station, devices: dict[str, DevUse], names: N
         for s in timed:
             engine.append(f"        {s.step}:")
             engine += indent(
-                _alarm(s.on_timeout.alarm, sc, f"步骤 {s.step} {s.name}".rstrip(), s.on_timeout.goto is not None), 3,
+                _alarm(s.on_timeout.alarm, sc, f"步骤 {s.step} {s.name}".rstrip(), s.on_timeout.goto is not None, s.step), 3,
             )
         engine.append("        END_CASE;")
     engine.append("        #stat_iStep := #tmp_iOnTimeout;")

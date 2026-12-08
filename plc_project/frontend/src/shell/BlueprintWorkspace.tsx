@@ -2,15 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { type Connection } from "@xyflow/react";
 import { GATEWAY_BASE, GatewayError, requestPlc } from "../lib/plcGateway";
 import type { CanvasStateData } from "../canvas/types";
-import { createProject as createCanvasProject } from "../state/projects";
 import type { TiaImportFile } from "../state/tiaXmlImport";
 import {
   STATION_API,
   analyzeBlueprint,
   applyHostComm,
   applyIoBindings,
+  autoBindIo,
   blueprintApi,
   deleteDocument,
+  describeAutoBinding,
+  documentParseSummary,
   generateBlueprint,
   getIoBindings,
   listDocuments,
@@ -19,6 +21,7 @@ import {
   type BlueprintAnalysis,
   type BlueprintConversation,
   type BlueprintDiagnostic,
+  type BlueprintGenerateResult,
   type BlueprintProject,
   type BlueprintProposal,
   type BlueprintRecord,
@@ -33,25 +36,32 @@ import {
   type IoBindingView,
   type ProjectDocument,
   type StationLink,
-  type StationPort,
   type Version,
 } from "../state/stationWorkspace";
-import { BlueprintCanvas } from "./BlueprintCanvas";
+import {
+  BlueprintCanvas,
+  interfaceLogicSteps,
+  interfaceLogicSummary,
+  stationRoleLabel,
+} from "./BlueprintCanvas";
 import { type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
 import { BlueprintImportModal, type ImportableProjectItem } from "./BlueprintImportModal";
 import {
   type ReplayComparePayload,
   type ReplayProviderRef,
 } from "./BlueprintReplayPanel";
+import { BlueprintRuntimePanel } from "./BlueprintRuntimePanel";
 import { BlueprintStepBinding } from "./BlueprintStepBinding";
 import { BlueprintStepDelivery } from "./BlueprintStepDelivery";
+import { BlueprintStepEditor } from "./BlueprintStepEditor";
+import type { ExitEdit } from "./stepEditor";
 import { BlueprintStepIntake, CRAFT_PRESETS } from "./BlueprintStepIntake";
+import { useRuntimeDebug } from "../state/useRuntimeDebug";
 import "./blueprint-workspace.css";
 
 interface Props {
-  onBack: () => void;
+  /** 打开首页时预填进「工艺描述」的一句话。 */
   initialPrompt?: string;
-  onLegacy?: () => void;
 }
 
 export interface ProjectListItem {
@@ -68,7 +78,6 @@ export type GatewayDiagnostic = BlueprintDiagnostic & {
 };
 
 export type ExtendedBlueprintView = BlueprintView;
-export type ExtendedStationPort = StationPort;
 export type ExtendedBlueprintProject = BlueprintProject;
 export type ExtendedBlueprintRecord = BlueprintRecord;
 export type ExtendedBlueprintConversation = BlueprintConversation & {
@@ -97,10 +106,51 @@ export type ConflictState = {
   collisions?: string[];
 };
 
-type StepId = "intake" | "blueprint" | "binding" | "delivery";
+type StepId = "intake" | "blueprint" | "binding" | "delivery" | "runtime";
 type DrawerMode = "closed" | "review" | "history";
 
 const LAST_PROJECT = "af-blueprint-last-project";
+
+/** 删除项目没有撤销：第一次点只是记住要删哪个（按钮变成确认），再点一次才真删 */
+export function deleteClick(
+  armed: string | null,
+  projectId: string,
+): { armed: string | null; remove: string | null } {
+  return armed === projectId ? { armed: null, remove: projectId } : { armed: projectId, remove: null };
+}
+
+/** 计算“+ 添加元件”的目标物理工位、调度节点门禁与全局编号查重 */
+export function resolveQuickAddState(
+  stations: BlueprintStation[],
+  view: { level?: string; station?: string | null },
+  selectedStation: string,
+  candidateDeviceId: string,
+  deviceIndex?: Record<string, unknown> | null,
+): {
+  physicalStations: BlueprintStation[];
+  inProcessStation: boolean;
+  resolvedTarget: string;
+  duplicateId: boolean;
+  trimmedId: string;
+} {
+  const physicalStations = stations.filter((st) => st.role !== "process");
+  const current = view.level === "station" && view.station
+    ? stations.find((st) => st.station === view.station)
+    : undefined;
+  const inProcessStation = view.level === "station" && current?.role === "process";
+  const resolvedTarget =
+    view.level === "station" && view.station
+      ? view.station
+      : (selectedStation && physicalStations.some((st) => st.station === selectedStation)
+          ? selectedStation
+          : physicalStations[0]?.station || "");
+  const trimmedId = candidateDeviceId.trim();
+  const duplicateId = Boolean(
+    trimmedId &&
+      Object.keys(deviceIndex || {}).some((k) => k.toLowerCase() === trimmedId.toLowerCase()),
+  );
+  return { physicalStations, inProcessStation, resolvedTarget, duplicateId, trimmedId };
+}
 const short = (value?: string) => (value ? value.slice(0, 12) : "空白");
 
 const api = <T,>(path: string, body?: unknown, method = "POST") =>
@@ -317,6 +367,19 @@ export function focusDiagnosticView(
   };
 }
 
+/**
+ * 总图上选中的可执行工站。选中后工具栏直接给出「进入工站」：
+ * 节点上的「进入步序」会跟着画布缩放变小，不能是唯一的入口。
+ */
+export function enterableStation(
+  view: ExtendedBlueprintView,
+  project: BlueprintProject,
+): string | undefined {
+  if (view.level === "station") return undefined;
+  const id = view.selected_station;
+  return id && project.stations.some(station => station.station === id) ? id : undefined;
+}
+
 function sourceLabel(source: string): string {
   if (source === "kuka") return "KUKA AF 示例";
   if (source === "yaml") return "YAML 规格导入";
@@ -324,7 +387,26 @@ function sourceLabel(source: string): string {
   return "AF V3.0 工程";
 }
 
-export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Props) {
+/** 蓝图生成结果里和 IO 绑定有关的那半句：绑了多少、其中 AI 语义几个、还剩几个要人来定。 */
+export function generationBindingSummary(res: BlueprintGenerateResult): string {
+  const bound = res.auto_bound_io?.length ?? 0;
+  if (!bound) return "";
+  const ai = res.auto_binding?.applied?.filter((item) => item.method === "ai").length ?? 0;
+  const left = res.binding_view?.summary.pending ?? 0;
+  return (
+    `自动绑定 ${bound} 个 IO 点位` +
+    (ai ? `（其中 AI 语义 ${ai} 个）` : "") +
+    (left ? `，还有 ${left} 个待人工绑定` : "")
+  );
+}
+
+/** 自动绑定之后还剩多少没绑：有绑定视图就按它报，没有就不提。 */
+function pendingBindingText(result: { binding_view?: { summary: { pending: number } } | null }): string {
+  const left = result.binding_view?.summary?.pending;
+  return left ? `，还剩 ${left} 个待绑定` : "";
+}
+
+export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [projects, setProjects] = useState<ProjectListItem[]>([]);
   const [importable, setImportable] = useState<ImportableProjectItem[]>([]);
   const [project, setProject] = useState<ExtendedBlueprintRecord | null>(null);
@@ -341,13 +423,16 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
   const [firstPrompt, setFirstPrompt] = useState(initialPrompt);
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [renamingProjectName, setRenamingProjectName] = useState("");
+  // 最近项目里正在等待“再点一次确认删除”的项目
+  const [deleteArmedId, setDeleteArmedId] = useState<string | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
 
   // 4-step workbench navigation & drawer
   const [activeStep, setActiveStep] = useState<StepId>("intake");
   const [drawerMode, setDrawerMode] = useState<DrawerMode>("closed");
   const [showRelations, setShowRelations] = useState(false);
-  const [showStepEditor, setShowStepEditor] = useState(false);
+  // 站内选中一步就打开步骤编辑器；用户收起后，换一步也不再自动弹出
+  const [stepEditorCollapsed, setStepEditorCollapsed] = useState(false);
   const [showSource, setShowSource] = useState(false);
 
   // Step 1 Intake + Documents state
@@ -357,11 +442,12 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
   const [documents, setDocuments] = useState<ProjectDocument[]>([]);
   const [facts, setFacts] = useState<DocumentListPayload["facts"] | null>(null);
 
-  // Step 2 NL refinement & step editor state
+  // Step 2 NL refinement state
   const [prompt, setPrompt] = useState("");
   const [addDevPrompt, setAddDevPrompt] = useState("");
-  const [field, setField] = useState("stable_ms");
-  const [fieldValue, setFieldValue] = useState("500");
+  const [addDevStation, setAddDevStation] = useState("");
+  const [addDevId, setAddDevId] = useState("");
+  const [addDevLocation, setAddDevLocation] = useState("");
 
   // Step 3 IO & Host Binding state
   const [bindingView, setBindingView] = useState<IoBindingView | null>(null);
@@ -392,9 +478,12 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
   const [replays, setReplays] = useState<ReplayComparePayload | null>(null);
   const [scanIndex, setScanIndex] = useState(0);
   const [relayoutSignal, setRelayoutSignal] = useState(0);
+  const [fitSignal, setFitSignal] = useState(0);
   const [selectedInterface, setSelectedInterface] = useState<string | null>(null);
   const [sourceFile, setSourceFile] = useState("");
   const initialized = useRef(false);
+  /** 新插入的步骤应用后自动选中，接着就能编辑它。 */
+  const followUpStep = useRef<{ station: string; step: number } | null>(null);
 
   const graphProject: ExtendedBlueprintProject =
     (proposal?.preview?.project as ExtendedBlueprintProject) ||
@@ -409,6 +498,10 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
   const currentStation = graphProject.stations.find((item) => item.station === view.station);
   const currentStep = currentStation?.steps.find((item) => item.step === view.selected_step);
   const trace = replays?.after.trace[scanIndex] || null;
+  // 调试运行：会话连着时画布显示实时状态；第 ④ 步拖回放进度条时回放证据优先。
+  const runtime = useRuntimeDebug(project?.project_id, graphProject.stations.length ? graphProject : null, activeStep === "runtime");
+  const showLive = runtime.connected && runtime.liveScan !== null && !(activeStep === "delivery" && trace);
+  const liveScan = showLive ? runtime.liveScan : null;
   const activeJob = jobs.find((item) => item.state === "running");
   const activeCandidates = conversation ? candidatesByChat[conversation.id] || [] : [];
 
@@ -595,6 +688,16 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     return () => window.clearInterval(timer);
   }, [project?.project_id, activeJob?.job_id]);
 
+  const stepEditorOpen = view.level === "station" && Boolean(currentStation && currentStep) && !stepEditorCollapsed;
+  // 编辑器打开 / 收起会改变画布宽度：立即校正一次视口，保证正在编辑的步骤还在画面里
+  const lastSplit = useRef(stepEditorOpen);
+  const [refitSignal, setRefitSignal] = useState(0);
+  useEffect(() => {
+    if (lastSplit.current === stepEditorOpen) return;
+    lastSplit.current = stepEditorOpen;
+    setRefitSignal((n) => n + 1);
+  }, [stepEditorOpen]);
+
   useEffect(() => {
     if (!project) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -650,6 +753,14 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     });
   }
 
+  /** 物理工位没有自己的步序：从总图进到控制它的那一步，并说明为什么落在这一步。 */
+  function openControllingStep(station: string, step: number, location?: number) {
+    const where =
+      location === undefined ? "这个物理工位" : `「${graphProject.locations?.[location] ?? `位置 ${location}`}」`;
+    openStep(station, step);
+    setNotice(`已进入 ${station} 的步骤 ${step}：这里就是控制${where}的逻辑，可在右侧编辑器里改。`);
+  }
+
   function backView() {
     const previous = viewHistory[viewHistory.length - 1];
     if (previous) {
@@ -695,8 +806,13 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     if (reference.startsWith("Interface:") || reference.startsWith("Interface.")) {
       const num = reference.slice("Interface:".length);
       const title = graphProject.locations?.[num] || `位置 ${num}`;
+      const logic = interfaceLogicSteps(graphProject, Number(num));
       setSelectedInterface(num);
-      setNotice(`已聚焦外部接口「${title}」，可在第 ③ 步完成物理 IO 映射。`);
+      setNotice(
+        logic.length
+          ? `「${title}」是物理工位，没有自己的步序：${interfaceLogicSummary(logic)}。双击这个节点，或点下方列出的步骤，即可进入编辑。`
+          : `已聚焦物理工位「${title}」：还没有工站的步骤用到它的信号，可在第 ③ 步完成物理 IO 映射。`,
+      );
       return;
     }
     if (reference.startsWith("Host:") || reference.startsWith("Host.")) {
@@ -754,8 +870,10 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
       });
       await open(created.project_id, "blueprint");
       if (res.analysis && Array.isArray(res.analysis.stations)) setIntakeAnalysis(res.analysis);
+      const binding = generationBindingSummary(res);
       setNotice(
-        `已完成 AF V3.0 蓝图生成（${res.compiled_summary?.stations.length || 0} 工站，AF-01~AF-16 零违规）`,
+        `已完成 AF V3.0 蓝图生成（${res.compiled_summary?.stations.length || 0} 工站，AF-01~AF-16 零违规）` +
+          (binding ? `；${binding}` : ""),
       );
     } else {
       await open(created.project_id, "intake");
@@ -793,29 +911,14 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     canvas: CanvasStateData,
     files: TiaImportFile[],
   ) {
-    try {
-      const xmlMap = Object.fromEntries(files.map((item) => [item.name, item.text]));
-      const created = await api<ExtendedBlueprintRecord>("/projects/import-tia", {
-        name: projectName,
-        xml_files: xmlMap,
-        canvas,
-      });
-      await list();
-      await open(created.project_id, "blueprint");
-    } catch (caught) {
-      if (
-        caught instanceof GatewayError &&
-        (caught.status === 404 || caught.status === 405 || caught.status === 422)
-      ) {
-        const created = await createCanvasProject(projectName, canvas);
-        if (!created) throw new Error("创建 TIA 工程失败");
-        await blueprintApi(created.id, "/attach", "POST", {});
-        await list();
-        await open(created.id, "blueprint");
-        return;
-      }
-      throw caught;
-    }
+    const xmlMap = Object.fromEntries(files.map((item) => [item.name, item.text]));
+    const created = await api<ExtendedBlueprintRecord>("/projects/import-tia", {
+      name: projectName,
+      xml_files: xmlMap,
+      canvas,
+    });
+    await list();
+    await open(created.project_id, "blueprint");
   }
 
   async function renameProject(projectId: string) {
@@ -837,6 +940,7 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
 
   async function deleteProject(projectId: string) {
     await api(`/projects/${projectId}`, {}, "DELETE");
+    setDeleteArmedId(null);
     if (localStorage.getItem(LAST_PROJECT) === projectId) {
       localStorage.removeItem(LAST_PROJECT);
     }
@@ -863,19 +967,37 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     });
     if (res.analysis && Array.isArray(res.analysis.stations)) setIntakeAnalysis(res.analysis);
     await open(project.project_id, "blueprint");
-    setNotice(
-      `AF V3.0 蓝图生成完成（自动绑定 ${res.auto_bound_io.length} 个 IO 点位，合规校验 0 违规）`,
-    );
+    // 只报网关真实返回的数字：工站数、违规数、绑定了多少点位
+    const parts: string[] = [];
+    if (res.compiled_summary) parts.push(`${res.compiled_summary.stations.length} 工站`);
+    if (typeof res.compiled_summary?.lint_violations === "number") {
+      parts.push(`合规校验 ${res.compiled_summary.lint_violations} 项违规`);
+    }
+    const binding = generationBindingSummary(res);
+    if (binding) parts.push(binding);
+    setNotice(`AF V3.0 蓝图生成完成${parts.length ? `（${parts.join("，")}）` : ""}`);
   }
 
   async function handleUploadDoc(file: File, docKind: DocKind) {
     if (!project) return;
     const res = await uploadDocument(project.project_id, file, docKind);
-    setDocuments(res.documents);
-    setFacts(res.facts);
-    const bind = await getIoBindings(project.project_id, false).catch(() => null);
-    setBindingView(bind);
-    setNotice(`资料「${res.document.filename}」解析成功（IO ${res.document.stats.io_count} 条）`);
+    const auto = res.auto_binding;
+    if (auto?.applied?.length) {
+      // 自动绑定改了规格版本：整份重新读一遍，后面生成草案才是基于新版本
+      await open(project.project_id, "intake");
+    } else {
+      setDocuments(res.documents);
+      setFacts(res.facts);
+      setBindingView(await getIoBindings(project.project_id, false).catch(() => null));
+    }
+    // 只采用物理 IO：提示里把 IO 变量和没被采用的非 IO 变量分开报数，提醒的明细在资料列表里。
+    const warningCount = (res.document.warnings || []).length;
+    const autoText = describeAutoBinding(auto);
+    setNotice(
+      `资料「${res.document.filename}」解析成功：${documentParseSummary(res.document.stats)}` +
+        (autoText ? `；${autoText}${pendingBindingText(auto ?? {})}` : "") +
+        (warningCount ? `；${warningCount} 条提醒，见下方资料列表` : ""),
+    );
   }
 
   async function handleDeleteDoc(docId: string) {
@@ -973,41 +1095,68 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
 
   function submitAddDevice() {
     if (!project || !addDevPrompt.trim()) return;
-    const targetStation = view.station || graphProject.stations[0]?.station || "ST01";
+    const { inProcessStation, resolvedTarget, duplicateId, trimmedId } = resolveQuickAddState(
+      graphProject.stations,
+      view,
+      addDevStation,
+      addDevId,
+      graphProject.device_index,
+    );
+    if (!resolvedTarget) return;
+    if (inProcessStation || graphProject.stations.find((st) => st.station === resolvedTarget)?.role === "process") {
+      setError("调度节点不直接挂载物理元件，请切换到对应物理工位后再添加。");
+      return;
+    }
+    if (duplicateId) {
+      setError(`设备编号 ${trimmedId} 已存在，请使用全局唯一编号。`);
+      return;
+    }
     void run(async () => {
       await makeProposal({
         kind: "nl",
-        station: targetStation,
+        station: resolvedTarget,
         prompt: addDevPrompt.includes("增加") || addDevPrompt.includes("添加")
           ? addDevPrompt.trim()
-          : `给 ${targetStation} 增加${addDevPrompt.trim()}`,
+          : `给 ${resolvedTarget} 增加${addDevPrompt.trim()}`,
+        ...(trimmedId ? { device_id: trimmedId } : {}),
+        ...(addDevLocation.trim() ? { location: addDevLocation.trim() } : {}),
       });
       setAddDevPrompt("");
+      setAddDevId("");
+      setAddDevLocation("");
     });
   }
 
-  function manualStep() {
+  // 站内直接编辑：表单的改动先成为草案，审查后才应用
+  function submitStepEdit(changes: Record<string, unknown>, prompt: string) {
     if (!currentStation || !currentStep) return;
+    void run(() =>
+      makeProposal({ kind: "edit_step", station: currentStation.station, step: currentStep.step, changes, prompt }),
+    );
+  }
+
+  function insertStepAfter(afterStep: number, newStep: number, prompt: string) {
+    if (!currentStation) return;
     void run(async () => {
-      const numeric = ["stable_ms", "timeout_ms", "next"].includes(field);
-      const structured = ["do", "then", "when"].includes(field);
-      const boolField = field === "return";
-      const value = structured
-        ? JSON.parse(fieldValue)
-        : numeric
-          ? Number(fieldValue)
-          : boolField
-            ? fieldValue === "true"
-            : fieldValue;
-      if (numeric && !Number.isInteger(value)) throw new Error("请输入整数");
+      followUpStep.current = { station: currentStation.station, step: newStep };
       await makeProposal({
-        kind: "edit_step",
+        kind: "insert_step",
         station: currentStation.station,
-        step: currentStep.step,
-        changes: { [field]: value },
-        prompt: `${currentStation.station} 步骤 ${currentStep.step} 的 ${field} 改为 ${fieldValue}`,
+        after_step: afterStep,
+        new_step: { step: newStep, name: "新步骤" },
+        prompt,
       });
     });
+  }
+
+  function deleteStep(stepNo: number, prompt: string) {
+    if (!currentStation) return;
+    void run(() => makeProposal({ kind: "delete_step", station: currentStation.station, step: stepNo, prompt }));
+  }
+
+  function moveStep(edits: ExitEdit[], prompt: string) {
+    if (!currentStation) return;
+    void run(() => makeProposal({ kind: "set_step_exits", station: currentStation.station, edits, prompt }));
   }
 
   function connect(connection: Connection) {
@@ -1070,6 +1219,19 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
         {},
       );
       await open(project.project_id, activeStep);
+      // 刚插入的步骤应用后直接选中，接着就能编辑它
+      const follow = followUpStep.current;
+      followUpStep.current = null;
+      if (follow && proposal.operation?.kind === "insert_step") {
+        setView((prev) => ({
+          ...prev,
+          level: "station",
+          station: follow.station,
+          selected_station: follow.station,
+          selected_step: follow.step,
+          viewport: prev.station === follow.station ? prev.viewport : undefined,
+        }));
+      }
       setDrawerMode("closed");
       setNotice("变更已应用为新版本，AF V3.0 校验通过。");
     } catch (caught) {
@@ -1135,7 +1297,27 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     if (!project) return;
     const bind = await getIoBindings(project.project_id, useLlm);
     setBindingView(bind);
-    if (useLlm) setNotice("已更新 AI 语义 IO 推荐匹配");
+  }
+
+  /** 再跑一轮自动绑定（第 ③ 步按钮）：蓝图改过、新加了信号之后用它补绑。 */
+  async function handleAutoBind(useLlm: boolean) {
+    if (!project) return;
+    const res = await autoBindIo(project.project_id, useLlm);
+    if (res.error) throw new Error(res.error);
+    const text = describeAutoBinding(res);
+    if (res.applied.length) {
+      await open(project.project_id, "binding");
+    } else {
+      setBindingView(res.binding_view ?? (await getIoBindings(project.project_id, false).catch(() => null)));
+    }
+    const left = res.binding_view?.summary.pending ?? 0;
+    setNotice(
+      text
+        ? `${text}${pendingBindingText(res)}。`
+        : left
+          ? `没有拿得准的点位可自动绑定，还剩 ${left} 个需要人工确认。`
+          : "全部信号都已绑定，不需要再自动绑定。",
+    );
   }
 
   async function handleApplyBindings(
@@ -1233,18 +1415,10 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     return (
       <div className="bp-root bp-home" data-ui="blueprint-home">
         <header className="bp-home__topbar">
-          <button type="button" onClick={onBack}>
-            ← 返回
-          </button>
           <div className="bp-home__brand">
             <span className="bp-eyebrow">SIEMENS AUTOMATION FRAMEWORK V3.0</span>
             <strong>AF-PLC 工程蓝图工作台</strong>
           </div>
-          {onLegacy && (
-            <button type="button" onClick={onLegacy}>
-              旧版工具
-            </button>
-          )}
         </header>
 
         {error && (
@@ -1254,10 +1428,10 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
         )}
 
         <div className="bp-home__content">
-          <small>PROJECT BLUEPRINT · 4-STEP WORKBENCH</small>
+          <small>PROJECT BLUEPRINT · 5-STEP WORKBENCH</small>
           <h1>从需求与资料直接构建 AF V3.0 博途工程</h1>
           <p>
-            四步引导式工程工作流：① 上传资料与描述工艺 → ② 逻辑蓝图可视化编排 → ③ 实体 %I/%Q 与 DB_Host 绑定 → ④ AF-01~AF-16 合规验证与 TIA V19 一键生成。
+            五步引导式工程工作流：① 上传资料与描述工艺 → ② 逻辑蓝图可视化编排 → ③ 实体 %I/%Q 与 DB_Host 绑定 → ④ AF-01~AF-16 合规验证与 TIA V19 一键生成 → ⑤ PLCSIM 仿真运行与 OPC UA 只读监控。
           </p>
 
           <div className="bp-card bp-home__create-card">
@@ -1367,11 +1541,16 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
                   </button>
                   <button
                     type="button"
-                    className="bp-danger-ghost"
+                    className={deleteArmedId === item.id ? "bp-danger-armed" : "bp-danger-ghost"}
                     disabled={busy}
-                    onClick={() => void run(() => deleteProject(item.id))}
+                    aria-label={deleteArmedId === item.id ? `确认删除 ${item.name}` : `删除 ${item.name}`}
+                    onClick={() => {
+                      const click = deleteClick(deleteArmedId, item.id);
+                      setDeleteArmedId(click.armed);
+                      if (click.remove) void run(() => deleteProject(click.remove));
+                    }}
                   >
-                    删除
+                    {deleteArmedId === item.id ? "再点一次确认删除" : "删除"}
                   </button>
                 </div>
               </div>
@@ -1423,13 +1602,24 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
     ]),
   );
 
+  // 聚焦的物理工位：它没有自己的步序，列出控制它的步骤，点一下就进到那一步的编辑器
+  const focusedInterface =
+    selectedInterface && selectedInterface !== "host"
+      ? {
+          title: graphProject.locations?.[selectedInterface] || `位置 ${selectedInterface}`,
+          logic: interfaceLogicSteps(graphProject, Number(selectedInterface)),
+        }
+      : null;
+
   const canvasProps = {
     project: graphProject,
     baseProject: proposal ? project.project : undefined,
     view,
     proposal,
-    scan: trace,
-    replayMeta: replays
+    scan: liveScan || trace,
+    replayMeta: liveScan
+      ? { live: true, scenarioName: runtime.snapshot?.session?.endpoint || "" }
+      : replays
       ? {
           scenarioName: replays.scenario_name || "",
           scanIndex,
@@ -1449,8 +1639,12 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
       setView((previous) => ({ ...previous, selected_link: linkId })),
     onConnect: connect,
     onLocate: locate,
+    onOpenStep: openControllingStep,
     relayoutSignal,
+    fitSignal,
+    refitSignal,
   };
+  const enterStation = enterableStation(view, graphProject);
 
   const ioSummary = bindingView?.summary;
   const stepItems: { id: StepId; num: string; title: string; badge?: string }[] = [
@@ -1463,6 +1657,7 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
       badge: ioSummary && ioSummary.total > 0 ? `${ioSummary.bound}/${ioSummary.total}` : undefined,
     },
     { id: "delivery", num: "④", title: "验证与生成博途", badge: jobs.length ? `${jobs.length} 构建` : undefined },
+    { id: "runtime", num: "⑤", title: "调试运行", badge: runtime.connected ? "监控中" : undefined },
   ];
 
   return (
@@ -1502,16 +1697,11 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
           >
             对话与版本 ({versions.length})
           </button>
-          {onLegacy && (
-            <button type="button" onClick={onLegacy}>
-              旧版工具
-            </button>
-          )}
         </div>
       </header>
 
-      {/* 4-Step Engineering Stepper */}
-      <nav className="bp-stepper" aria-label="4 步工程工作流">
+      {/* 5-Step Engineering Stepper */}
+      <nav className="bp-stepper" aria-label="5 步工程工作流">
         {stepItems.map((step) => (
           <button
             key={step.id}
@@ -1609,14 +1799,25 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
                           ? "bp-chip-btn is-active"
                           : "bp-chip-btn"
                       }
-                      onClick={() => enter(st.station)}
-                    >
-                      {st.station} · {st.name}
-                    </button>
-                  ))}
-                </div>
+                    onClick={() => enter(st.station)}
+                    title={`进入 ${st.station}：${stationRoleLabel(st)}`}
+                  >
+                    {st.station} · {st.name}
+                    {st.role === "process"
+                      ? "（调度）"
+                      : st.station_type && (st.instances?.length ?? 0) > 1
+                        ? `（实例 ${(st.instances?.findIndex((item) => item.station === st.station) ?? -1) + 1}/${st.instances?.length}）`
+                        : ""}
+                  </button>
+                ))}
+              </div>
 
                 <div className="bp-card__actions">
+                  {view.level === "project" && enterStation && (
+                    <button type="button" className="bp-enter-btn" onClick={() => enter(enterStation)}>
+                      进入工站 {enterStation} →
+                    </button>
+                  )}
                   {view.level === "station" && (
                     <button type="button" onClick={backView}>
                       返回总图
@@ -1631,12 +1832,21 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
                   >
                     重新布局
                   </button>
+                  <button type="button" onClick={() => setFitSignal((n) => n + 1)}>
+                    适配视图
+                  </button>
                   <button type="button" onClick={() => setShowRelations((v) => !v)}>
                     {showRelations ? "收起关系表" : "关系表"}
                   </button>
-                  <button type="button" onClick={() => setShowStepEditor((v) => !v)}>
-                    {showStepEditor ? "收起属性" : "属性微调"}
-                  </button>
+                  {view.level === "station" && currentStep && (
+                    <button
+                      type="button"
+                      className={stepEditorOpen ? "" : "bp-primary"}
+                      onClick={() => setStepEditorCollapsed((v) => !v)}
+                    >
+                      {stepEditorOpen ? "收起编辑器" : `步骤编辑 · 步 ${currentStep.step}`}
+                    </button>
+                  )}
                   <button type="button" onClick={() => setShowSource((v) => !v)}>
                     {showSource ? "收起源码" : "YAML 规格"}
                   </button>
@@ -1650,35 +1860,109 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
                 </div>
               </div>
 
-              {graphProject.stations.length > 0 && (
-                <div className="bp-quick-add">
-                  <input
-                    type="text"
-                    value={addDevPrompt}
-                    disabled={busy}
-                    placeholder={`快速给 ${view.station || graphProject.stations[0]?.station} 添加标准 CM 设备，如：夹紧气缸 / 视觉相机 / 光电传感器`}
-                    onChange={(e) => setAddDevPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        submitAddDevice();
+              {graphProject.stations.length > 0 && (() => {
+                const { physicalStations, inProcessStation, resolvedTarget, duplicateId, trimmedId } = resolveQuickAddState(
+                  graphProject.stations,
+                  view,
+                  addDevStation,
+                  addDevId,
+                  graphProject.device_index,
+                );
+                return (
+                  <div className="bp-quick-add">
+                    {view.level !== "station" && physicalStations.length > 0 && (
+                      <select
+                        aria-label="目标物理工位"
+                        value={resolvedTarget}
+                        disabled={busy}
+                        onChange={(e) => setAddDevStation(e.target.value)}
+                      >
+                        {physicalStations.map((st) => (
+                          <option key={st.station} value={st.station}>
+                            {st.station} · {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={addDevPrompt}
+                      disabled={busy || inProcessStation || !resolvedTarget}
+                      placeholder={
+                        inProcessStation
+                          ? "当前为调度节点，不直接挂物理元件（请进入物理工位添加）"
+                          : `快速给 ${resolvedTarget} 添加标准 CM 设备，如：夹紧气缸 / 视觉相机 / 光电传感器`
                       }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || !addDevPrompt.trim()}
-                    onClick={submitAddDevice}
-                  >
-                    + 添加元件
-                  </button>
-                </div>
+                      onChange={(e) => setAddDevPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          submitAddDevice();
+                        }
+                      }}
+                    />
+                    {!inProcessStation && resolvedTarget && (
+                      <>
+                        <input
+                          type="text"
+                          value={addDevId}
+                          disabled={busy}
+                          aria-label="设备编号（可选）"
+                          placeholder="设备编号（可选，如 ST01-YV02）"
+                          style={{ maxWidth: 190 }}
+                          onChange={(e) => setAddDevId(e.target.value)}
+                        />
+                        <input
+                          type="text"
+                          value={addDevLocation}
+                          disabled={busy}
+                          aria-label="物理位置（可选）"
+                          placeholder="物理位置（可选）"
+                          style={{ maxWidth: 160 }}
+                          onChange={(e) => setAddDevLocation(e.target.value)}
+                        />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || inProcessStation || !resolvedTarget || !addDevPrompt.trim() || duplicateId}
+                      title={duplicateId ? `设备编号 ${trimmedId} 已存在` : undefined}
+                      onClick={submitAddDevice}
+                    >
+                      + 添加元件
+                    </button>
+                    {duplicateId && <span className="bp-error-text">编号重复</span>}
+                  </div>
+                );
+              })()}
+
+              {view.level === "station" && !currentStep && graphProject.stations.length > 0 && (
+                <p className="bp-hint-line">
+                  点击一个步骤节点即可编辑它的等待条件、动作和跳转；从「顺序出口」拖到另一个步骤可以改接下一步。
+                </p>
               )}
 
               {graphProject.stations.length ? (
-                <BlueprintCanvas
-                  {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
-                />
+                <div className={stepEditorOpen ? "bp-blueprint-body is-split" : "bp-blueprint-body"}>
+                  <BlueprintCanvas
+                    {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+                  />
+                  {stepEditorOpen && currentStation && currentStep && (
+                    <BlueprintStepEditor
+                      key={`${project.project_id}:${currentStation.station}:${currentStep.step}:${proposal?.candidate_hash ?? project.spec_hash}`}
+                      project={graphProject}
+                      station={currentStation}
+                      step={currentStep}
+                      busy={busy}
+                      draftPending={Boolean(proposal)}
+                      onSubmit={submitStepEdit}
+                      onInsertAfter={insertStepAfter}
+                      onDelete={deleteStep}
+                      onMove={moveStep}
+                      onClose={() => setStepEditorCollapsed(true)}
+                    />
+                  )}
+                </div>
               ) : (
                 <div className="bp-empty">
                   当前项目尚未生成可执行工站。请前往「① 需求与资料」用自然语言生成，或导入 YAML。
@@ -1694,13 +1978,45 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
                 </div>
               )}
 
-              {selectedInterface && (
+              {selectedInterface === "host" && (
                 <div className="bp-sub-notice" style={{ marginTop: "12px" }}>
-                  当前聚焦外部接口 <code>{selectedInterface}</code> — 实体物理地址请在{" "}
+                  当前聚焦上位机通信接口 (DB_Host) — 通信字段请在{" "}
                   <button type="button" onClick={() => setActiveStep("binding")}>
                     ③ 实体 IO 与通信绑定
                   </button>{" "}
-                  中绑定。
+                  中维护。
+                </div>
+              )}
+              {focusedInterface && (
+                <div className="bp-sub-notice bp-interface-focus" style={{ marginTop: "12px" }}>
+                  <div>
+                    <strong>物理工位「{focusedInterface.title}」没有自己的步序</strong>
+                    {focusedInterface.logic.length
+                      ? " — 它的动作由下面这些步骤控制，点一步即可进入编辑："
+                      : " — 还没有工站的步骤用到它的信号。"}
+                  </div>
+                  {focusedInterface.logic.length > 0 && (
+                    <div className="bp-chip-row">
+                      {focusedInterface.logic.map((item) => (
+                        <button
+                          key={`${item.station}:${item.step}`}
+                          type="button"
+                          className="bp-chip-btn"
+                          onClick={() => openControllingStep(item.station, item.step, Number(selectedInterface))}
+                        >
+                          {item.station} · 步骤 {item.step}
+                          {item.name ? ` ${item.name}` : ""}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div>
+                    它的传感器 / 执行元件的物理地址在{" "}
+                    <button type="button" onClick={() => setActiveStep("binding")}>
+                      ③ 实体 IO 与通信绑定
+                    </button>{" "}
+                    里绑定。
+                  </div>
                 </div>
               )}
 
@@ -1746,30 +2062,6 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
                       </tbody>
                     </table>
                   </div>
-                </section>
-              )}
-
-              {showStepEditor && currentStation && currentStep && (
-                <section className="bp-inspector">
-                  <h3>
-                    步骤参数微调 · {currentStation.station} 步 {currentStep.step} ({currentStep.name})
-                  </h3>
-                  <label className="bp-field">
-                    <span>字段</span>
-                    <select value={field} onChange={(e) => setField(e.target.value)}>
-                      <option value="stable_ms">stable_ms（稳定保持 ms）</option>
-                      <option value="timeout_ms">timeout_ms（超时 ms）</option>
-                      <option value="wait">wait（等待表达式）</option>
-                      <option value="next">next（下一步号）</option>
-                    </select>
-                  </label>
-                  <label className="bp-field">
-                    <span>新值</span>
-                    <input value={fieldValue} onChange={(e) => setFieldValue(e.target.value)} />
-                  </label>
-                  <button type="button" className="bp-primary" disabled={busy} onClick={manualStep}>
-                    生成改动草案
-                  </button>
                 </section>
               )}
 
@@ -1866,6 +2158,7 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
             bindingView={bindingView}
             busy={busy}
             onRefresh={(useLlm) => run(() => handleRefreshBindings(useLlm))}
+            onAutoBind={(useLlm) => run(() => handleAutoBind(useLlm))}
             onApplyBindings={(items, allowManual) =>
               run(() => handleApplyBindings(items, allowManual))
             }
@@ -1906,6 +2199,78 @@ export function BlueprintWorkspace({ onBack, initialPrompt = "", onLegacy }: Pro
             onGoStep={(step) => setActiveStep(step)}
             onError={(msg) => setError(msg)}
           />
+        )}
+
+        {activeStep === "runtime" && (
+          <section className="bp-stage-card" aria-label="步骤 5：调试运行">
+            <div className="bp-runtime-layout">
+              <div className="bp-card bp-runtime-canvas-card">
+                <div className="bp-blueprint-topbar">
+                  <div className="bp-station-pills">
+                    <button
+                      type="button"
+                      className={view.level === "project" ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                      onClick={returnToProjectOverview}
+                    >
+                      项目总图
+                    </button>
+                    {graphProject.stations.map((st) => (
+                      <button
+                        key={st.station}
+                        type="button"
+                        className={
+                          view.level === "station" && view.station === st.station
+                            ? "bp-chip-btn is-active"
+                            : "bp-chip-btn"
+                        }
+                        onClick={() => enter(st.station)}
+                      >
+                        {st.station} · {st.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="bp-card__actions">
+                    {view.level === "station" && (
+                      <button type="button" onClick={backView}>
+                        返回总图
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="bp-primary"
+                      onClick={() => setActiveStep("blueprint")}
+                    >
+                      去蓝图修改逻辑 →
+                    </button>
+                  </div>
+                </div>
+                {graphProject.stations.length ? (
+                  <BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} />
+                ) : (
+                  <div className="bp-empty">
+                    当前项目尚未生成可执行工站，请先在「① 需求与资料」生成蓝图并在第 ④ 步生成博途工程。
+                  </div>
+                )}
+              </div>
+              <BlueprintRuntimePanel
+                project={graphProject}
+                scl={project.scl}
+                jobs={jobs}
+                runtime={runtime}
+                onLocateStep={(sid, step) => openStep(sid, step)}
+                onLocateProvider={(provider: ReplayProviderRef) => {
+                  const [epSid, epPort] = provider.endpoint.split(".");
+                  const sid = epSid || provider.source.split(".")[0];
+                  const port = epPort || provider.source.split(".")[1] || "";
+                  if (allStationIds.includes(sid) && port) {
+                    locatePortOnOverview(sid, port);
+                  } else {
+                    locate(provider.reference);
+                  }
+                }}
+              />
+            </div>
+          </section>
         )}
       </main>
 

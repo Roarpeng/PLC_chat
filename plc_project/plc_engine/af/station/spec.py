@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from . import expr
 
 NAME_RE = re.compile(r"^[A-Za-z_]\w*$")
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
+_PHYSICAL_INPUT_DRIVERS = frozenset({"digital_sensor", "analog_in", "tool_id_pins", "battery_mon"})
 SCL_TYPES = {"Bool", "Int", "DInt", "Real", "Time"}
 # 这些名字进了 SCL 源文件就是标识符。和保留字重名只有博途才报错，一轮原生编译要一分钟，所以在这里先拦住。
 SCL_RESERVED = frozenset(["AT", "ON", "OFF", "AND", "OR", "NOT", "XOR", "MOD", "DIV", "TO", "DOWNTO", "DO", "FOR", "WHILE", "REPEAT", "UNTIL", "IF", "THEN", "ELSE", "ELSIF", "END_IF", "CASE", "OF", "GOTO", "BEGIN", "END", "CONST", "RETAIN", "NON_RETAIN", "STRUCT", "END_STRUCT", "TYPE", "END_TYPE", "ARRAY", "VOID", "POINTER", "ANY", "VARIANT", "REF", "NIL", "BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT", "REAL", "LREAL", "TIME", "LTIME", "DATE", "DTL", "TOD", "LTOD", "DT", "LDT", "STRING", "WSTRING", "CHAR", "WCHAR", "TIMER", "COUNTER", "IEC_TIMER", "IEC_COUNTER", "TRUE", "FALSE", "EN", "ENO", "VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT", "VAR_TEMP", "VAR_GLOBAL", "VAR_DB", "STATICTEMP", "FUNCTION", "FUNCTION_BLOCK", "ORGANIZATION_BLOCK", "DATA_BLOCK", "END_FUNCTION", "END_FUNCTION_BLOCK", "END_ORGANIZATION_BLOCK", "END_DATA_BLOCK", "RETURN", "EXIT", "CONTINUE", "REGION", "END_REGION"])
@@ -158,7 +160,10 @@ class RegistrySpec(Strict):
 # ---------------------------------------------------------------- cell
 
 class ComponentSpec(Strict):
-    station: int | Literal["dock"]
+    # int：执行元件固定在这个工位号。
+    # self：装在报警所在的工站。同型工位的多个实例共用一张元件表，工位号跟着实例走，不用在每条报警里手写。
+    # dock：由报警的 station 给出工位，可以是表达式（如 "DockNo"）。
+    station: int | Literal["self", "dock"]
     # 字段名用 number 而不是 no：YAML 会把裸写的 no 解析成布尔值
     number: int
 
@@ -259,6 +264,16 @@ class DeviceSpec(Strict):
     count: int | None = None
     io: dict[str, str] | list[dict[str, str]] = {}
     params: dict[str, bool | int | float | str] = {}
+    device_id: str | tuple[str, ...] = ""
+    location: str | tuple[str, ...] = ""
+    component: str = ""
+
+
+class DeviceInstanceOverrideSpec(Strict):
+    device_id: str | tuple[str, ...] = ""
+    location: str | tuple[str, ...] = ""
+    label: str = ""
+    component: str = ""
 
 
 class Statement(Strict):
@@ -279,6 +294,8 @@ class AlarmRef(Strict):
     extra: str | int | None = None
     # Unit 对这条报警的反应，不写就是 abort。带 goto 或 call 的报警由步序自己处理，不能再写 reaction
     reaction: Literal["abort", "stop", "hold"] | None = None
+    # 可选：显式指明报警触发的设备名（如 "Cyl" 或 "Dock[DockNo]"），便于定位具体驱动实例和物理位置
+    device: str = ""
 
 
 def alarm_reaction(alarm: AlarmRef, explicit_target: bool) -> str:
@@ -327,6 +344,19 @@ class Step(Strict):
     no_guard: bool = False
 
 
+class StationInstanceSpec(Strict):
+    id: str
+    # 实例的工位号：要在 cell.yaml 的工位表里，报警和信号都按它归属
+    number: int
+    name: str = ""
+    em_index: int | None = None
+    location: str = ""
+    # 这个实例自己的接线，按设备名给出；没写的引脚沿用工位类型里的接线
+    io: dict[str, dict[str, str] | list[dict[str, str]]] = {}
+    # 按设备名覆盖本实例的唯一设备 ID、物理位置、标签或元件关联
+    devices: dict[str, DeviceInstanceOverrideSpec] = {}
+
+
 class Station(Strict):
     schema_: Literal["station/1"] = Field(alias="schema")
     station: str
@@ -337,6 +367,10 @@ class Station(Strict):
     em_index: int | None = None
     shared: bool = False
     unlinked_allowed: bool = True
+    # process：调度节点。只通过端口请求物理工位、等它们的回执，不拥有要在步骤里编排的设备
+    role: Literal["station", "process"] = "station"
+    # 工位类型的实例：步骤、常驻监视、端口只有一份，每个实例展开成一台设备，各有自己的工位号、名字和接线
+    instances: tuple[StationInstanceSpec, ...] = ()
     devices: dict[str, DeviceSpec] = {}
     vars: dict[str, str] = {}
     ports: dict[str, PortSpec] = {}
@@ -362,6 +396,107 @@ class Station(Strict):
             if not port.id:
                 object.__setattr__(port, "id", f"{self.station}.{port_name}")
         return self
+
+
+def _instance_doc(data: dict[str, Any], station: Station, index: int, inst: StationInstanceSpec) -> dict[str, Any]:
+    """One instance of a station type as raw station data: shared steps, guards and ports; own id, number, name and wiring."""
+    devices_out: dict[str, Any] = {}
+    devices_doc = data.get("devices") or {}
+    for name, spec in devices_doc.items():
+        spec_doc = dict(spec) if isinstance(spec, dict) else {}
+        base_io = spec_doc.get("io", {})
+        own = inst.io.get(name)
+        if isinstance(base_io, list):
+            # 数组设备：实例给出列表就整个替换，给出映射就并进每一个元素
+            if isinstance(own, list):
+                io: Any = own
+            elif isinstance(own, dict):
+                io = [{**elem, **own} for elem in base_io]
+            else:
+                io = base_io
+        else:
+            io = {**base_io, **own} if isinstance(own, dict) else base_io
+        spec_doc["io"] = io
+        override = inst.devices.get(name)
+        if override is not None:
+            if override.device_id:
+                spec_doc["device_id"] = list(override.device_id) if isinstance(override.device_id, tuple) else override.device_id
+            if override.location:
+                spec_doc["location"] = list(override.location) if isinstance(override.location, tuple) else override.location
+            if override.label:
+                spec_doc["label"] = override.label
+            if override.component:
+                spec_doc["component"] = override.component
+        if not spec_doc.get("location") and inst.location:
+            spec_doc["location"] = inst.location
+        devices_out[name] = spec_doc
+    em_index = inst.em_index
+    if em_index is None and station.em_index is not None:
+        em_index = station.em_index + index
+    return {
+        **data,
+        "station": inst.id,
+        "number": inst.number,
+        "name": inst.name or station.name or inst.id,
+        "em_index": em_index,
+        "role": station.role,
+        "instances": [],
+        "devices": devices_out,
+    }
+
+
+def _station_models(data: dict[str, Any], path: Path, rel: str) -> list[tuple[Station, str | None, str]]:
+    """Parse one station file into station models, each paired with its station type id and name (``None``/``""`` for a plain station).
+
+    A station type with ``instances`` is not a station itself: it yields one model per instance, so everything
+    downstream (checks, AF layout, SCL, replay) sees ordinary stations that happen to share one step sequence.
+    """
+    parsed = _model(Station, data, path, rel)
+    if not parsed.instances:
+        return [(parsed, None, "")]
+    if parsed.role == "process":
+        raise SpecError(
+            f"{rel}: 调度工站 {parsed.station} 不能声明 instances（调度节点只有一个）",
+            code="invalid_instances",
+            file=rel,
+            station=parsed.station,
+        )
+    seen: set[str] = set()
+    out: list[tuple[Station, str | None, str]] = []
+    for index, inst in enumerate(parsed.instances):
+        if inst.id == parsed.station:
+            raise SpecError(
+                f"{rel}: 工位类型 {parsed.station} 的实例不能与类型同名",
+                code="invalid_instances",
+                file=rel,
+                station=parsed.station,
+            )
+        if inst.id in seen:
+            raise SpecError(
+                f"{rel}: 工位类型 {parsed.station} 的实例 {inst.id} 重复",
+                code="invalid_instances",
+                file=rel,
+                station=parsed.station,
+            )
+        seen.add(inst.id)
+        unknown = sorted(set(inst.io) - set(data.get("devices") or {}))
+        if unknown:
+            raise SpecError(
+                f"{rel}: 工位类型 {parsed.station} 的实例 {inst.id} 给不存在的设备 {unknown} 写了接线",
+                code="invalid_instances",
+                file=rel,
+                station=parsed.station,
+            )
+        unknown_devs = sorted(set(inst.devices) - set(data.get("devices") or {}))
+        if unknown_devs:
+            raise SpecError(
+                f"{rel}: 工位类型 {parsed.station} 的实例 {inst.id} 给不存在的设备 {unknown_devs} 写了实例元数据",
+                code="invalid_instances",
+                file=rel,
+                station=parsed.station,
+            )
+        out.append((_model(Station, _instance_doc(data, parsed, index, inst), path, rel), parsed.station, parsed.name or parsed.station))
+    return out
 
 
 # ---------------------------------------------------------------- loading
@@ -422,6 +557,9 @@ class DevUse:
     driver: DriverSpec
     count: int | None
     io: tuple[dict[str, str], ...]
+    device_ids: tuple[str, ...] = ()
+    locations: tuple[str, ...] = ()
+    component: str = ""
 
     @property
     def is_array(self) -> bool:
@@ -711,17 +849,13 @@ class Workspace:
                 raise SpecError("stations 目录下没有工站文件", code="missing_file", file="stations/")
             self.stations: dict[str, Station] = {}
             self.station_files: dict[str, str] = {}
+            # 实例工站 → 它的工位类型。同类型的实例共用一份步序文件，改一处全部生效
+            self.station_types: dict[str, str] = {}
+            self.station_type_names: dict[str, str] = {}
             for key in station_keys:
-                station = _model(Station, _load_yaml_text(self._memory_files[key], Path(key), key), Path(key), key)
-                if station.station in self.stations:
-                    raise SpecError(
-                        f"{Path(key).name}: 工站 {station.station} 重复",
-                        code="duplicate_station",
-                        file=key,
-                        station=station.station,
-                    )
-                self.stations[station.station] = station
-                self.station_files[station.station] = key
+                doc = _load_yaml_text(self._memory_files[key], Path(key), key)
+                for station, type_id, type_name in _station_models(doc, Path(key), key):
+                    self._register_station(station, type_id, type_name, key)
         else:
             registry_path = self.root / "af-driver-registry.yaml"
             self.registry = _model(RegistrySpec, _load_yaml(registry_path, "af-driver-registry.yaml"), registry_path, "af-driver-registry.yaml")
@@ -730,25 +864,34 @@ class Workspace:
             self.cell = _model(CellSpec, _load_yaml(cell_path, "cell.yaml"), cell_path, "cell.yaml")
             self.stations = {}
             self.station_files = {}
+            self.station_types = {}
+            self.station_type_names = {}
             station_dir = self.root / "stations"
             if not station_dir.is_dir():
                 raise SpecError("工作区缺少 stations 目录", code="missing_file", file="stations/")
             for path in sorted(station_dir.glob("*.yaml")):
                 rel = f"stations/{path.name}"
-                station = _model(Station, _load_yaml(path, rel), path, rel)
-                if station.station in self.stations:
-                    raise SpecError(
-                        f"{path.name}: 工站 {station.station} 重复",
-                        code="duplicate_station",
-                        file=rel,
-                        station=station.station,
-                    )
-                self.stations[station.station] = station
-                self.station_files[station.station] = rel
+                doc = _load_yaml(path, rel)
+                for station, type_id, type_name in _station_models(doc, path, rel):
+                    self._register_station(station, type_id, type_name, rel)
             if not self.stations:
                 raise SpecError("stations 目录下没有工站文件", code="missing_file", file="stations/")
         self.plans: dict[str, dict[str, DevUse]] = {}
         self._validate()
+
+    def _register_station(self, station: Station, type_id: str | None, type_name: str, file: str) -> None:
+        if station.station in self.stations or (type_id is None and station.station in self.station_types):
+            raise SpecError(
+                f"{Path(file).name}: 工站 {station.station} 重复",
+                code="duplicate_station",
+                file=file,
+                station=station.station,
+            )
+        self.stations[station.station] = station
+        self.station_files[station.station] = file
+        if type_id is not None:
+            self.station_types[station.station] = type_id
+            self.station_type_names[type_id] = type_name
 
     @classmethod
     def from_files(cls, files: dict[str, str]) -> Workspace:
@@ -830,11 +973,74 @@ class Workspace:
             check_identifier(sid, f"{self.station_files[sid]} 工站 {sid}", file=self.station_files[sid], station=sid)
         self._check_cell()
         self.plans = {sid: plan_devices(self, st, file=self.station_files[sid]) for sid, st in sorted(self.stations.items())}
+        self._check_device_ids()
         self._check_multi_writers()
+        self._check_process_stations()
         for sid, st in sorted(self.stations.items()):
             graph.check_graph(st, file=self.station_files[sid])
         self._check_stations_semantics()
         self._check_handshakes_behavior()
+
+    def _check_device_ids(self) -> None:
+        """Verify global uniqueness and format of every declared physical device_id."""
+        seen: dict[str, tuple[str, str]] = {}
+        for sid, devices in sorted(self.plans.items()):
+            sfile = self.station_files[sid]
+            for dev in devices.values():
+                if dev.name == "Req":
+                    continue
+                for idx, raw_id in enumerate(dev.device_ids, 1):
+                    dev_id = raw_id.strip()
+                    if not dev_id:
+                        continue
+                    if not _DEVICE_ID_RE.fullmatch(dev_id):
+                        raise SpecError(
+                            f"{sid}.{dev.name}: 设备编号 {dev_id!r} 格式不合法（仅允许字母、数字及 _ . : -）",
+                            code="invalid_device_id",
+                            file=sfile,
+                            station=sid,
+                        )
+                    key = dev_id.lower()
+                    if key in seen:
+                        prev_sid, prev_dev = seen[key]
+                        raise SpecError(
+                            f"{sid}.{dev.name}: 设备编号 {dev_id!r} 重复（已被 {prev_sid}.{prev_dev} 占用）",
+                            code="duplicate_device_id",
+                            file=sfile,
+                            station=sid,
+                        )
+                    seen[key] = (sid, f"{dev.name}[{idx}]" if dev.is_array else dev.name)
+
+    def _check_process_stations(self) -> None:
+        """调度节点只做协调：它通过端口请求物理工位，不能自己拥有物理执行机构或底层现场 IO 设备。
+
+        和机器人控制器之间的报文（UDT）不算物理现场设备：机器人作业等纯粹顶层协调通信可保留。
+        """
+        for sid, st in sorted(self.stations.items()):
+            if st.role != "process":
+                continue
+            if st.tool is not None:
+                raise SpecError(
+                    f"{sid}: 调度工站不能配置物理扳机输出 tool（{st.tool.signal}）。调度节点只通过端口请求物理工位。",
+                    code="process_owns_device",
+                    file=self.station_files[sid],
+                    station=sid,
+                )
+            for name, dev in self.plans[sid].items():
+                if name == "Req":
+                    continue
+                has_phys_out = any(ps.kind == "io" and ps.type in SCL_TYPES for ps in dev.driver.pins_out.values())
+                is_phys_in = dev.spec.driver in _PHYSICAL_INPUT_DRIVERS
+                binds_phys_io = any(not ref.startswith("@") for binds in dev.io for ref in binds.values())
+                if not (has_phys_out or is_phys_in or binds_phys_io):
+                    continue
+                raise SpecError(
+                    f"{sid}: 调度工站不能拥有执行机构 {name}（{dev.spec.driver}）。"
+                    "调度节点只通过端口请求物理工位、等它们的回执；气缸、电磁阀、电机、伺服及传感器设备放到对应物理工位的步序里",
+                    code="process_owns_device",
+                    file=self.station_files[sid],
+                    station=sid,
+                )
 
     def _check_registry(self) -> dict[str, DriverSpec]:
         by_block: dict[str, DriverSpec] = {}
@@ -876,10 +1082,12 @@ class Workspace:
                 raise SpecError(f"{where}: 参数 {name} 的类型 {param.type} 不支持", code="unsupported_type", file="cell.yaml")
         seen: set[tuple[int, int]] = set()
         for name, component in cell.components.items():
-            if (component.station != "dock" and component.station not in cell.stations) or component.number < 1:
+            # self 的工位号在报警时才知道，这里不查；dock 的合法性在报警引用处查
+            fixed = component.station if isinstance(component.station, int) else None
+            if (fixed is not None and fixed not in cell.stations) or component.number < 1:
                 raise SpecError(f"{where}: 执行元件 {name} 的工位或元件号不合法", code="invalid_component", file="cell.yaml")
-            if component.station != "dock":
-                key = (int(component.station), component.number)
+            if fixed is not None:
+                key = (fixed, component.number)
                 if key in seen:
                     raise SpecError(f"{where}: 工位 {key[0]} 里元件号 {key[1]} 重复", code="duplicate_component", file="cell.yaml")
                 seen.add(key)
@@ -1248,6 +1456,16 @@ class Workspace:
                 station=sid,
                 step=step_no,
             )
+        if ref.device.strip():
+            dev_base = ref.device.split("[", 1)[0].strip()
+            if dev_base not in devices:
+                raise SpecError(
+                    f"{sid}: {where} 的报警引用了不存在的设备 {ref.device!r}",
+                    code="dangling_ref",
+                    file=file,
+                    station=sid,
+                    step=step_no,
+                )
         if ref.station == "":
             if component.station == "dock":
                 raise SpecError(
@@ -1694,7 +1912,41 @@ def plan_devices(ws: Workspace, st: Station, *, file: str = "") -> dict[str, Dev
         for pin in spec.params:
             if pin not in driver.pins_in or driver.pins_in[pin].kind != "param":
                 raise SpecError(f"{where}: {pin} 不是参数引脚", code="device_io_error", file=sfile, station=st.station)
-        out[name] = DevUse(name, spec, driver, spec.count, io)
+        device_ids = _resolve_device_meta(spec.device_id, spec.count, "device_id", where, sfile, st.station)
+        locations = _resolve_device_meta(spec.location, spec.count, "location", where, sfile, st.station)
+        comp = spec.component.strip()
+        if comp and comp not in ws.cell.components:
+            raise SpecError(f"{where}: 关联的执行元件 {comp!r} 没有在 cell.yaml 里定义", code="dangling_ref", file=sfile, station=st.station)
+        out[name] = DevUse(name, spec, driver, spec.count, io, device_ids=device_ids, locations=locations, component=comp)
     if "req_id" in ws.registry.drivers:
-        out["Req"] = DevUse("Req", DeviceSpec(driver="req_id"), ws.registry.drivers["req_id"], None, ({},))
+        out["Req"] = DevUse("Req", DeviceSpec(driver="req_id"), ws.registry.drivers["req_id"], None, ({},), device_ids=("",), locations=("",))
     return out
+
+
+def _resolve_device_meta(
+    raw: str | tuple[str, ...],
+    count: int | None,
+    field_name: str,
+    where: str,
+    sfile: str,
+    sid: str,
+) -> tuple[str, ...]:
+    if count is None:
+        if isinstance(raw, tuple):
+            raise SpecError(f"{where}: 只有数组设备才能使用列表形式的 {field_name}", code="device_metadata_error", file=sfile, station=sid)
+        return (str(raw).strip(),)
+    if isinstance(raw, tuple):
+        if len(raw) != count:
+            raise SpecError(
+                f"{where}: count={count} 时 {field_name} 列表长度必须等于 {count}（当前 {len(raw)}）",
+                code="device_metadata_error",
+                file=sfile,
+                station=sid,
+            )
+        return tuple(str(item).strip() for item in raw)
+    text = str(raw).strip()
+    if not text:
+        return ("",) * count
+    if field_name == "device_id":
+        return tuple(f"{text}-{i}" for i in range(1, count + 1))
+    return (text,) * count

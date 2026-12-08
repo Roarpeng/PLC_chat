@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     )
     plc_work_dir: str | None = Field(default=None, alias="PLC_WORK_DIR")
     plc_upload_max_mb: int = Field(default=200, alias="PLC_UPLOAD_MAX_MB")
+    allow_legacy_ai_codegen: bool = Field(
+        default=False,
+        alias="RESEARCHOS_ALLOW_LEGACY_AI_CODEGEN",
+        description="Whether legacy AI direct-SCL endpoints (/canvas/chat-ops, /canvas/fix-loop) are allowed",
+    )
 
     @property
     def cors_origin_list(self) -> list[str]:

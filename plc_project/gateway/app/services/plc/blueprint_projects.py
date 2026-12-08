@@ -357,6 +357,12 @@ def delete_project(project_id: str) -> dict[str, Any]:
         return {"deleted": project_id, "conversations_removed": cascaded or 0}
 
 
+def restore_project(project_id: str) -> dict[str, Any]:
+    """把误删的项目从回收站挪回来；项目还在、或回收站里没有时 restored 为 False。"""
+    restored = project_store.restore_project(project_id)
+    return {"restored": restored, "project": read_project(project_id) if restored else None}
+
+
 def read_project(project_id: str) -> dict[str, Any]:
     root = _root(project_id)
     meta = _read(root / "meta.json", {})
@@ -546,14 +552,41 @@ def _diff(old: dict[str, str], new: dict[str, str]) -> str:
 
 
 def _parsed_cell_and_stations(files: dict[str, str]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Station docs keyed by the station ids the engine knows.
+
+    工位类型（带 instances 的文件）不是工站：它的每个实例都记一份，步序的变化算在每个实例名下。
+    """
     cell = yaml.safe_load(files["cell.yaml"]) if "cell.yaml" in files else {}
     stations: dict[str, dict[str, Any]] = {}
     for name, content in files.items():
         if name.startswith("stations/") and name.endswith(".yaml"):
             data = yaml.safe_load(content)
             if isinstance(data, dict) and data.get("station"):
-                stations[str(data["station"])] = data
+                instances = [item for item in (data.get("instances") or []) if isinstance(item, dict) and item.get("id")]
+                if instances:
+                    for item in instances:
+                        stations[str(item["id"])] = data
+                else:
+                    stations[str(data["station"])] = data
     return cell if isinstance(cell, dict) else {}, stations
+
+
+def _station_path(files: dict[str, str], station_id: str) -> str:
+    """A station's YAML file. Instances of a station type all live in their type's file."""
+    for name, content in files.items():
+        if not (name.startswith("stations/") and name.endswith(".yaml")):
+            continue
+        try:
+            doc = yaml.safe_load(content)
+        except yaml.YAMLError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        if doc.get("station") == station_id or any(
+            isinstance(item, dict) and item.get("id") == station_id for item in (doc.get("instances") or [])
+        ):
+            return name
+    raise SpecError(f"工站 {station_id} 不存在")
 
 
 def _compute_graph_diff(
@@ -592,9 +625,11 @@ def _compute_graph_diff(
                         "before": o_s.get(field),
                         "after": n_s.get(field),
                     })
-        if (old_stations[sid].get("ports") or {}) != (new_stations[sid].get("ports") or {}) or (
-            old_stations[sid].get("guards") or []
-        ) != (new_stations[sid].get("guards") or []):
+        # 设备的增删改也算：工位类型的设备写在共用文件里，这份文件的每个实例都被触及
+        if any(
+            (old_stations[sid].get(part) or {}) != (new_stations[sid].get(part) or {})
+            for part in ("ports", "devices")
+        ) or (old_stations[sid].get("guards") or []) != (new_stations[sid].get("guards") or []):
             touched_stations.add(sid)
 
     old_links = old_cell.get("links") or {}
@@ -683,6 +718,19 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
             prompt=str(operation.get("prompt") or ""),
             driver_override=str(operation.get("driver") or ""),
             label_override=str(operation.get("label") or ""),
+            device_id=str(operation.get("device_id") or ""),
+            location=str(operation.get("location") or ""),
+        )
+    if kind == "update_device":
+        from gateway.app.services.plc import blueprint_synthesizer
+
+        return blueprint_synthesizer.update_device_metadata(
+            files,
+            station_id=str(operation["station"]),
+            device_name=str(operation["device"]),
+            device_id=operation.get("device_id"),
+            location=operation.get("location"),
+            label=operation.get("label"),
         )
     if kind == "step":
         result = station_workspace.propose(
@@ -697,9 +745,7 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return result["files"]
     if kind == "edit_step":
         station_id = operation["station"]
-        path = f"stations/{station_id}.yaml"
-        if path not in files:
-            raise SpecError(f"工站 {station_id} 不存在")
+        path = _station_path(files, station_id)
         updated_files = dict(files)
         if "guards" in operation:
             data = yaml.safe_load(updated_files[path])
@@ -716,30 +762,29 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return updated_files
     if kind == "insert_step":
         station_id = operation["station"]
-        path = f"stations/{station_id}.yaml"
-        if path not in files:
-            raise SpecError(f"工站 {station_id} 不存在")
+        path = _station_path(files, station_id)
         data = yaml.safe_load(files[path])
         new_step = operation.get("new_step")
         if not isinstance(new_step, dict) or type(new_step.get("step")) is not int:
             raise SpecError("新增步骤需要有效步号")
         if any(step["step"] == new_step["step"] for step in data["steps"]):
             raise SpecError(f"{station_id}: 步号 {new_step['step']} 已存在")
-        if "after_step" in operation and operation["after_step"] is not None:
-            prior = next((step for step in data["steps"] if step["step"] == int(operation["after_step"])), None)
+        after_step = operation.get("after_step")
+        if after_step is not None:
+            prior = next((step for step in data["steps"] if step["step"] == int(after_step)), None)
             if prior is None or prior.get("next") is None:
                 raise SpecError(f"{path}: 插入位置需要明确的顺序出口")
-            new_step = {**new_step, "next": prior["next"]}
-            prior["next"] = new_step["step"]
-        data["steps"].append(new_step)
-        data["steps"].sort(key=lambda step: step["step"])
-        return {**files, path: yaml.safe_dump(data, allow_unicode=True, sort_keys=False)}
+        # 按文本插入并接上顺序出口，工站文件里的注释原样保留
+        return {
+            **files,
+            path: station_review.insert_step_text(
+                files[path], int(after_step) if after_step is not None else None, new_step
+            ),
+        }
     if kind == "delete_step":
         station_id = operation["station"]
         step_no = int(operation["step"])
-        path = f"stations/{station_id}.yaml"
-        if path not in files:
-            raise SpecError(f"工站 {station_id} 不存在")
+        path = _station_path(files, station_id)
         data = yaml.safe_load(files[path])
         initial_step = data.get("initial_step", 0)
         fault_step = data.get("fault_step", 999)
@@ -750,19 +795,24 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         target = next((s for s in data["steps"] if s["step"] == step_no), None)
         if target is None:
             raise SpecError(f"{station_id}: 步骤 {step_no} 不存在")
-        bridge = operation.get("bridge_next", True)
-        if bridge and target.get("next") is not None:
-            for s in data["steps"]:
-                if s.get("next") == step_no:
-                    s["next"] = target["next"]
-        data["steps"] = [s for s in data["steps"] if s["step"] != step_no]
-        return {**files, path: yaml.safe_dump(data, allow_unicode=True, sort_keys=False)}
+        bridge = bool(operation.get("bridge_next", True)) and target.get("next") is not None
+        return {
+            **files,
+            path: station_review.delete_step_text(
+                files[path], step_no, bridge_next=target.get("next"), bridge=bridge
+            ),
+        }
+    if kind == "set_step_exits":
+        station_id = operation["station"]
+        path = _station_path(files, station_id)
+        edits = operation.get("edits")
+        if not isinstance(edits, list) or not edits:
+            raise SpecError("批量改顺序出口至少需要一项")
+        return station_review.patch_step_exits(files, station_id, edits)
     if kind == "reorder_steps":
         station_id = operation["station"]
         order = operation.get("order") or []
-        path = f"stations/{station_id}.yaml"
-        if path not in files:
-            raise SpecError(f"工站 {station_id} 不存在")
+        path = _station_path(files, station_id)
         data = yaml.safe_load(files[path])
         by_no = {s["step"]: s for s in data["steps"]}
         if set(order) != set(by_no):
@@ -799,9 +849,7 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
     if kind == "upsert_port":
         station_id = operation["station"]
-        path = f"stations/{station_id}.yaml"
-        if path not in files:
-            raise SpecError(f"工站 {station_id} 不存在")
+        path = _station_path(files, station_id)
         data = yaml.safe_load(files[path])
         port_name = str(operation["name"])
         data.setdefault("ports", {})[port_name] = {
@@ -812,9 +860,7 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return {**files, path: yaml.safe_dump(data, allow_unicode=True, sort_keys=False)}
     if kind == "delete_port":
         station_id = operation["station"]
-        path = f"stations/{station_id}.yaml"
-        if path not in files:
-            raise SpecError(f"工站 {station_id} 不存在")
+        path = _station_path(files, station_id)
         data = yaml.safe_load(files[path])
         port_name = str(operation["name"])
         ports = data.get("ports") or {}
@@ -867,16 +913,28 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
         dev_bind = operation.get("device_bind")
         if isinstance(dev_bind, dict) and dev_bind.get("station") and dev_bind.get("device") and dev_bind.get("pin"):
-            st_path = f"stations/{dev_bind['station']}.yaml"
+            bind_station = str(dev_bind["station"])
+            device = str(dev_bind["device"])
+            pin = str(dev_bind["pin"])
+            st_path = _station_path(updated, bind_station)
             st_data = yaml.safe_load(updated[st_path])
-            dev = (st_data.get("devices") or {}).get(dev_bind["device"])
-            if dev is None:
-                raise SpecError(f"设备 {dev_bind['station']}.{dev_bind['device']} 不存在")
-            if isinstance(dev.get("io"), list):
-                idx = int(dev_bind.get("index", 0))
-                dev["io"][idx][dev_bind["pin"]] = sig_name
+            if device not in (st_data.get("devices") or {}):
+                raise SpecError(f"设备 {bind_station}.{device} 不存在")
+            inst_doc = next(
+                (item for item in (st_data.get("instances") or []) if isinstance(item, dict) and item.get("id") == bind_station),
+                None,
+            )
+            if inst_doc is not None:
+                # 实例工站的接线写在该实例自己的 io 里，同类型的其它实例不受影响；没写过的引脚沿用类型里的接线
+                base = (st_data["devices"][device] or {}).get("io", {})
+                own = [dict(item) for item in base] if isinstance(base, list) else dict(base)
+                io: Any = inst_doc.setdefault("io", {}).setdefault(device, own)
             else:
-                dev.setdefault("io", {})[dev_bind["pin"]] = sig_name
+                io = st_data["devices"][device].setdefault("io", {})
+            if isinstance(io, list):
+                io[int(dev_bind.get("index", 0))][pin] = sig_name
+            else:
+                io[pin] = sig_name
             updated[st_path] = yaml.safe_dump(st_data, allow_unicode=True, sort_keys=False)
         return updated
     if kind == "batch":
@@ -1434,11 +1492,21 @@ def replays(project_id: str) -> list[dict[str, Any]]:
     return records
 
 
+def _native_output(project_id: str, job_id: str) -> Path:
+    """原生构建的输出目录（规格快照、博途工程、归档、回执）。
+
+    不放在任务目录 af_blueprint/jobs/<任务号> 下：TIA 限制“工程目录 + 工程名”不超过 143 个字符，而任务目录
+    在本机就有 127 个字符，拼上工程名就超限，Projects.Create 直接拒绝创建。这里放在项目目录下更短的
+    native/<任务号前 16 位>，删除项目时随项目目录一起清掉；job.json 仍留在任务目录。
+    """
+    return project_store.projects_root() / project_id / "native" / job_id[:16]
+
+
 def _native(root: Path, files: dict[str, str], record: dict[str, Any]) -> None:
     from tools.build_station_v19 import build as native_build
 
     try:
-        output = root / "jobs" / record["job_id"]
+        output = _native_output(record["project_id"], record["job_id"])
         workspace = station_workspace._snapshot(files, output)
         receipt = native_build(workspace, output, f"AF_{record['job_id'][:12]}")
         record.update(
@@ -1548,8 +1616,9 @@ def archive(project_id: str, job_id: str) -> Path:
     if record["state"] != "done" or not receipt.get("ok"):
         raise SpecError("该任务尚无通过验收的归档")
     path = Path(receipt.get("archive", "")).resolve()
-    expected = (_root(project_id) / "jobs" / job_id).resolve()
-    if not path.is_relative_to(expected) or not path.is_file():
+    # 归档在 native/<任务号前 16 位> 下；早期记录放在任务目录里，仍然认。
+    owned = (_native_output(project_id, job_id).resolve(), (_root(project_id) / "jobs" / job_id).resolve())
+    if not any(path.is_relative_to(folder) for folder in owned) or not path.is_file():
         raise SpecError("归档不属于该任务")
     if hashlib.sha256(path.read_bytes()).hexdigest() != receipt.get("archive_sha256"):
         raise SpecError("归档文件校验失败")
@@ -1573,7 +1642,106 @@ def get_io_bindings(project_id: str, *, use_llm: bool = False) -> dict[str, Any]
                 "collisions": facts.get("collisions") or [],
             }
         ws = Workspace.from_files(files)
-        return blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=use_llm)
+        view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=use_llm)
+        return _annotate_auto_bindings(view, _read(_root(project_id) / "meta.json", {}))
+
+
+def _annotate_auto_bindings(view: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    """给自动绑定的信号标上依据（规则匹配还是 AI 语义）；地址后来被人工改掉的不算。"""
+    items = (meta.get("io_auto_binding") or {}).get("items") or {}
+    for row in view.get("rows") or []:
+        item = items.get(row["signal"])
+        matched = bool(item) and bool(row["address"]) and row["address"] == str(item.get("address") or "").upper()
+        row["auto_binding"] = dict(item) if matched else None
+    return view
+
+
+def auto_bind_io_to_project(
+    project_id: str,
+    *,
+    use_llm: bool = True,
+    label: str = "自动 IO 绑定",
+) -> dict[str, Any]:
+    """IO 表解析后自动绑定，不需要人再点推荐和采纳。
+
+    只绑拿得准的：规则里的高置信匹配（符号名一致）和 AI 语义推荐。仍然一对一、方向和数据类型兼容，
+    已经绑过的不动；剩下的留给人在第 ③ 步处理。
+    """
+    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        files = _files(root)
+        facts = blueprint_docs.get_facts(project_id)
+        current = _read(root / "head.json", {}).get("spec_hash", "")
+        meta = _read(root / "meta.json", {})
+        if not files:
+            return {"applied": [], "skipped": "no_spec", "spec_hash": current, "binding_view": None}
+        ws = Workspace.from_files(files)
+        view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=use_llm)
+        picks = [
+            (row, row["suggestion"])
+            for row in view["rows"]
+            if row["status"] == "suggested"
+            and (row["suggestion"]["confidence"] == "high" or row["suggestion"].get("source") == "llm")
+        ]
+        if not picks:
+            return {
+                "applied": [],
+                "skipped": "no_match",
+                "spec_hash": current,
+                "binding_view": _annotate_auto_bindings(view, meta),
+            }
+        bindings = [
+            {"signal": row["signal"], "address": suggestion["address"], "tag_name": suggestion["tag_name"]}
+            for row, suggestion in picks
+        ]
+        updated = blueprint_io_binder.apply_io_bindings(files, bindings, facts)
+        new_hash, preview = _commit_project_files(project_id, root, updated, label)
+
+        items = {
+            row["signal"]: {
+                "address": suggestion["address"].upper(),
+                "method": "ai" if suggestion.get("source") == "llm" else "rule",
+                "score": suggestion["score"],
+                "reason": suggestion["reason"],
+            }
+            for row, suggestion in picks
+        }
+        _record_auto_binding(root, items, updated)
+        view = blueprint_io_binder.build_io_binding_view(Workspace.from_files(updated), facts, use_llm=False)
+        return {
+            "applied": [
+                {**items[row["signal"]], "signal": row["signal"], "tag_name": suggestion["tag_name"]}
+                for row, suggestion in picks
+            ],
+            "skipped": "",
+            "spec_hash": new_hash,
+            "io_binding": preview["manifest"].get("io_binding"),
+            "binding_view": _annotate_auto_bindings(view, _read(root / "meta.json", {})),
+        }
+
+
+def _record_auto_binding(root: Path, items: dict[str, Any], files: dict[str, str]) -> None:
+    """记下自动绑定的依据（规则匹配还是 AI 语义），绑定页据此标注。
+
+    只保留现在仍然生效的条目：地址后来被人工改掉或信号已不在的，不再算自动绑定。
+    """
+    signals = (yaml.safe_load(files["cell.yaml"]) or {}).get("signals") or {}
+    live = {name: str(sig.get("address") or "").strip().upper() for name, sig in signals.items()}
+    kept = {
+        name: item
+        for name, item in ((_read(root / "meta.json", {}).get("io_auto_binding") or {}).get("items") or {}).items()
+        if live.get(name) and live[name] == str(item.get("address") or "").upper()
+    }
+    kept.update(items)
+    meta = _read(root / "meta.json", {})
+    meta["io_auto_binding"] = {
+        "spec_hash": _read(root / "head.json", {}).get("spec_hash", ""),
+        "at": station_workspace._now(),
+        "items": kept,
+    }
+    _write(root / "meta.json", meta)
 
 
 def _commit_project_files(
@@ -1620,7 +1788,7 @@ def apply_io_bindings_to_project(
             "manifest": preview["manifest"],
             "scl": preview["scl"],
             "io_binding": preview["manifest"]["io_binding"],
-            "binding_view": view,
+            "binding_view": _annotate_auto_bindings(view, _read(root / "meta.json", {})),
         }
 
 
@@ -1679,7 +1847,7 @@ def generate_blueprint(
     label: str = "自然语言生成蓝图",
 ) -> dict[str, Any]:
     """Stage 2: Synthesize, self-heal, optionally auto-bind IO, verify AF V3.0, and commit blueprint."""
-    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder, blueprint_synthesizer
+    from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
 
     with _project_lock(project_id):
         root = _root(project_id)
@@ -1695,9 +1863,31 @@ def generate_blueprint(
             use_llm=use_llm,
         )
         new_hash, preview = _commit_project_files(project_id, root, res["files"], label)
+        auto_bound: list[dict[str, Any]] = [dict(item) for item in res["auto_bound_io"]]
+        if auto_bound:
+            # 生成时按符号名绑过的那一轮同样记下依据，绑定页才标得出「符号名匹配」
+            _record_auto_binding(
+                root,
+                {
+                    item["signal"]: {
+                        "address": str(item["address"]).upper(),
+                        "method": item.get("method") or "rule",
+                        "score": item.get("score"),
+                        "reason": item.get("reason") or "",
+                    }
+                    for item in auto_bound
+                },
+                res["files"],
+            )
+        auto_binding: dict[str, Any] | None = None
+        if auto_bind_io:
+            # 生成时已经按规则绑过一轮；剩下的再让 AI 语义补一轮，同样只绑拿得准的
+            auto_binding = auto_bind_io_to_project(project_id, use_llm=use_llm, label="AI 自动 IO 绑定")
+            if auto_binding["applied"]:
+                auto_bound += [dict(item) for item in auto_binding["applied"]]
+                new_hash = auto_binding["spec_hash"]
+                preview = _preview(_files(root)) or preview
         meta_after = _read(root / "meta.json", {})
-        ws = Workspace.from_files(res["files"])
-        binding_view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=False)
         return {
             "spec_hash": new_hash,
             "manifest": preview["manifest"],
@@ -1705,11 +1895,12 @@ def generate_blueprint(
             "project": preview["project"],
             "object_states": meta_after.get("object_states") or {},
             "io_binding": preview["manifest"].get("io_binding") or {},
-            "binding_view": binding_view,
+            "binding_view": auto_binding["binding_view"] if auto_binding else None,
             "analysis": res["analysis"],
             "repair_rounds": res["repair_rounds"],
             "repair_log": res["repair_log"],
             "fallback_used": res["fallback_used"],
-            "auto_bound_io": res["auto_bound_io"],
+            "auto_bound_io": auto_bound,
+            "auto_binding": auto_binding,
             "compiled_summary": res["compiled_summary"],
         }

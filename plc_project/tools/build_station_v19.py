@@ -91,9 +91,18 @@ def _stage_failure(result: dict) -> str:
     return f"{failed.get('stage', '原生构建')}阶段失败：{failure.get('message') or result.get('error') or failure}"
 
 
+#: TIA V19 拒绝创建“工程目录 + 工程名”超过这么多字符的工程（2026-12-05 实测，Projects.Create 的原话）。
+TIA_PROJECT_PATH_LIMIT = 143
+
+
 def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dict:
     output = output.resolve()
     project_dir = output / name
+    if len(str(project_dir)) > TIA_PROJECT_PATH_LIMIT:
+        # 到博途里才会被 Projects.Create 拒绝，错误还埋在嵌套结果里；这里先报清楚。
+        raise ValueError(
+            f"TIA 工程路径超过 {TIA_PROJECT_PATH_LIMIT} 个字符（{len(str(project_dir))}）：{project_dir}；请换更短的输出目录"
+        )
     if project_dir.exists():
         raise FileExistsError(f"目标工程已存在，请换一个名称或目录：{project_dir}")
     ws = Workspace(workspace)

@@ -80,18 +80,48 @@ def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def alive(pid: int | None) -> bool:
+# 旧的状态记录没有存进程映像名。重启后 PID 会被系统进程复用，只凭 PID 判断“在运行”，
+# 停止时就会 taskkill 到别的程序：没有映像名时只认这些开发工具的进程。
+KNOWN_SERVICE_IMAGES = {
+    "node.exe", "python.exe", "pythonw.exe", "uv.exe", "uvicorn.exe", "cmd.exe", "dotnet.exe",
+    "deno.exe", "bun.exe", "powershell.exe", "pwsh.exe", "tiaopenness.server.exe",
+}
+
+
+def _tasklist(pid: int) -> str:
+    # tasklist 在中文 Windows 输出 GBK，容错解码（映像名和 PID 数字不受影响）
+    return subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        creationflags=CREATE_NO_WINDOW,
+    ).stdout.decode("utf-8", errors="replace")
+
+
+def _image_from_tasklist(out: str, pid: int) -> str:
+    """`tasklist /FO CSV` 的输出里这个 PID 的映像名（小写，如 node.exe）；没有这一行就是空串。"""
+    for line in out.splitlines():
+        fields = [field.strip('"') for field in line.split('","')]
+        if len(fields) > 1 and fields[1] == str(pid):
+            return fields[0].lower()
+    return ""
+
+
+def image_name(pid: int) -> str:
+    """这个 PID 现在的映像名；不是 Windows 或查不到时为空串。"""
+    if sys.platform != "win32":
+        return ""
+    return _image_from_tasklist(_tasklist(pid), pid)
+
+
+def alive(pid: int | None, image: str = "") -> bool:
+    """服务进程是否还在：PID 在，而且映像名对得上记录（没记录时只认开发工具的映像）。"""
     if not pid:
         return False
     if sys.platform == "win32":
-        # tasklist 在中文 Windows 输出 GBK，容错解码（ASCII 的 PID 数字不受影响）
-        raw = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}"],
-            capture_output=True,
-            creationflags=CREATE_NO_WINDOW,
-        ).stdout
-        out = raw.decode("utf-8", errors="replace")
-        return str(pid) in out
+        current = _image_from_tasklist(_tasklist(pid), pid)
+        if not current:
+            return False
+        return current == image.lower() if image else current in KNOWN_SERVICE_IMAGES
     try:
         import os
 
@@ -177,8 +207,9 @@ def cmd_up(name: str) -> int:
         sys.exit(f"未知服务 {name}；可用：{', '.join(services)}")
     spec = services[name]
     state = load_state()
-    pid = state.get(name, {}).get("pid")
-    if alive(pid):
+    entry = state.get(name, {})
+    pid = entry.get("pid")
+    if alive(pid, entry.get("image", "")):
         _ok, detail = probe_health(spec.get("health", ""))
         print(f"[{name}] 已在运行 pid={pid} 健康={detail}")
         return 0
@@ -200,7 +231,8 @@ def cmd_up(name: str) -> int:
             creationflags=CREATE_FLAGS,
             env=env,
         )
-    state[name] = {"pid": proc.pid, "started_at": time.time()}
+    # 记下映像名：以后只认“PID 相同、映像也相同”的进程，PID 被别的程序复用时不会误杀
+    state[name] = {"pid": proc.pid, "started_at": time.time(), "image": image_name(proc.pid)}
     save_state(state)
 
     health = spec.get("health", "")
@@ -208,10 +240,10 @@ def cmd_up(name: str) -> int:
         deadline = time.time() + spec.get("health_timeout", 90)
         while time.time() < deadline:
             time.sleep(2)
-            if alive(proc.pid) and probe_health(health)[0]:
+            if alive(proc.pid, state[name]["image"]) and probe_health(health)[0]:
                 print(f"[{name}] 已启动 pid={proc.pid} 健康=OK 日志={log}")
                 return 0
-            if not alive(proc.pid):
+            if not alive(proc.pid, state[name]["image"]):
                 print(f"[{name}] 启动即退出，查看日志：{log}")
                 return 1
         print(f"[{name}] 健康检查超时（进程仍在跑 pid={proc.pid}），日志：{log}")
@@ -223,7 +255,7 @@ def cmd_up(name: str) -> int:
 def cmd_down(name: str) -> int:
     state = load_state()
     entry = state.get(name) or state.get(str(name))
-    if not entry or not alive(entry.get("pid")):
+    if not entry or not alive(entry.get("pid"), entry.get("image", "")):
         print(f"[{name}] 未在运行")
         if name in state:
             del state[name]
@@ -243,7 +275,7 @@ def cmd_status() -> int:
     for name, spec in services.items():
         entry = state.get(name)
         pid = entry and entry.get("pid")
-        run = alive(pid)
+        run = alive(pid, (entry or {}).get("image", ""))
         _ok, detail = probe_health(spec.get("health", "")) if run else (False, "—")
         up = f"{int(now - entry['started_at']) // 60} 分钟" if run and entry else "—"
         ttl = spec.get("idle_timeout")
@@ -262,7 +294,7 @@ def cmd_prune() -> int:
     for name, entry in list(state.items()):
         spec = services.get(name, {})
         ttl = spec.get("idle_timeout")
-        if not ttl or not alive(entry.get("pid")):
+        if not ttl or not alive(entry.get("pid"), entry.get("image", "")):
             continue
         if now - entry.get("started_at", 0) > ttl:
             print(f"[{name}] 超过 idle_timeout={ttl}s，回收")

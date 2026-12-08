@@ -255,6 +255,15 @@ def delete_blueprint_project(project_id: str) -> dict[str, Any]:
         return _response(bp.delete_project(project_id))
     except SpecError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        # 文件被占用删不掉：说清楚原因，不留下删了一半的状态
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/projects/{project_id}/restore")
+def restore_blueprint_project(project_id: str) -> dict[str, Any]:
+    """把误删的项目从回收站挪回来；项目还在、或回收站里没有时 restored 为 False。"""
+    return _response(bp.restore_project(project_id))
 
 
 @router.post("/projects/{project_id}/preview")
@@ -507,7 +516,14 @@ def upload_blueprint_document(
 ) -> dict[str, Any]:
     try:
         data = file.file.read()
-        return _response(blueprint_docs.upload_document(project_id, file.filename or "upload", data, doc_kind=doc_kind))
+        result = blueprint_docs.upload_document(project_id, file.filename or "upload", data, doc_kind=doc_kind)
+        # IO 表解析完就自动绑定，不用人再去点推荐和采纳。绑定出问题不影响已经上传的资料，把原因带回页面。
+        if (result.get("parsed") or {}).get("io_entries"):
+            try:
+                result["auto_binding"] = bp.auto_bind_io_to_project(project_id)
+            except SpecError as exc:
+                result["auto_binding"] = {"applied": [], "error": str(exc)}
+        return _response(result)
     except SpecError as exc:
         raise _blueprint_error(exc, 422) from exc
 
@@ -539,6 +555,20 @@ def apply_blueprint_io_bindings(project_id: str, body: IoBindingsApplyIn) -> dic
                 label=body.label,
             )
         )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+class IoBindingsAutoIn(BaseModel):
+    use_llm: bool = True
+    label: str = "自动 IO 绑定"
+
+
+@router.post("/projects/{project_id}/io-bindings/auto")
+def auto_bind_blueprint_io_bindings(project_id: str, body: IoBindingsAutoIn | None = None) -> dict[str, Any]:
+    try:
+        options = body or IoBindingsAutoIn()
+        return _response(bp.auto_bind_io_to_project(project_id, use_llm=options.use_llm, label=options.label))
     except SpecError as exc:
         raise _blueprint_error(exc, 422) from exc
 

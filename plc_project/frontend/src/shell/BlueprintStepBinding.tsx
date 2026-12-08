@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import type { HostCommItem, IoBindingView } from "../state/stationWorkspace";
+import {
+  type HostCommItem,
+  type IoBindingRow,
+  type IoBindingView,
+  orderEntriesForPicking,
+} from "../state/stationWorkspace";
 
 export interface BlueprintStepBindingProps {
   bindingView: IoBindingView | null;
   busy: boolean;
   onRefresh: (useLlm?: boolean) => Promise<void>;
+  /** 再跑一轮自动绑定：只绑拿得准的，已经绑过的不动。 */
+  onAutoBind: (useLlm: boolean) => Promise<void>;
   onApplyBindings: (
     bindings: { signal: string; address: string; tag_name?: string }[],
     allowManual: boolean,
@@ -20,10 +27,23 @@ const STATUS_LABEL: Record<string, { text: string; tone: "ok" | "warn" | "err" |
   unbound: { text: "未绑定", tone: "muted" },
 };
 
+/** 状态标签：自动绑上去的写明是按符号名对上的还是 AI 语义匹配的，人工绑的就是「已绑定」。 */
+export function bindingStatus(row: IoBindingRow): { text: string; tone: "ok" | "warn" | "err" | "muted"; basis?: string } {
+  const auto = row.auto_binding;
+  if (row.status !== "bound" || !auto) return STATUS_LABEL[row.status] || STATUS_LABEL.unbound;
+  const percent = typeof auto.score === "number" ? ` · ${Math.round(auto.score * 100)}%` : "";
+  return {
+    text: auto.method === "ai" ? "已绑定 · AI 语义" : "已绑定 · 规则匹配",
+    tone: "ok",
+    basis: `${auto.reason || (auto.method === "ai" ? "AI 语义推荐匹配" : "符号名匹配")}${percent}`,
+  };
+}
+
 export function BlueprintStepBinding({
   bindingView,
   busy,
   onRefresh,
+  onAutoBind,
   onApplyBindings,
   onApplyHostComm,
   onGoStep,
@@ -57,15 +77,10 @@ export function BlueprintStepBinding({
     }));
   }, [drafts]);
 
-  const suggestedBindings = useMemo(() => {
-    return rows
-      .filter((r) => r.status === "suggested" && r.suggestion?.address)
-      .map((r) => ({
-        signal: r.signal,
-        address: r.suggestion!.address,
-        tag_name: r.suggestion!.tag_name || r.signal,
-      }));
-  }, [rows]);
+  const aiBoundCount = useMemo(
+    () => rows.filter((r) => r.status === "bound" && r.auto_binding?.method === "ai").length,
+    [rows],
+  );
 
   const handleSaveDrafts = async () => {
     if (!pendingDraftList.length) return;
@@ -73,9 +88,8 @@ export function BlueprintStepBinding({
     setDrafts({});
   };
 
-  const handleAdoptAllSuggested = async () => {
-    if (!suggestedBindings.length) return;
-    await onApplyBindings(suggestedBindings, false);
+  const handleAutoBind = async () => {
+    await onAutoBind(true);
   };
 
   const handleSyncHostComm = async () => {
@@ -116,8 +130,8 @@ export function BlueprintStepBinding({
             <strong className={summary.pending > 0 ? "bp-text-warn" : ""}>{summary.pending}</strong>
           </div>
           <div className="bp-kpi">
-            <span>高置信推荐</span>
-            <strong>{summary.suggested_high}</strong>
+            <span>其中 AI 语义绑定</span>
+            <strong>{aiBoundCount}</strong>
           </div>
           <div className="bp-kpi">
             <span>冲突检查</span>
@@ -154,17 +168,18 @@ export function BlueprintStepBinding({
         {subTab === "io" && (
           <>
             <div className="bp-toolbar-inline">
+              <p className="bp-binding-rule">
+                IO 表解析完就已自动绑定拿得准的点位（符号名一致或 AI 语义匹配，一对一、方向与类型兼容，不会覆盖已有绑定）；
+                拿不准的标为「推荐待确认」，由你决定。改绑时下拉里未绑定的点位排在前面，已绑定的排在最后。
+              </p>
               <div className="bp-card__actions">
                 <button
                   type="button"
                   className="bp-primary"
-                  disabled={busy || suggestedBindings.length === 0}
-                  onClick={() => void handleAdoptAllSuggested()}
+                  disabled={busy || summary.pending === 0}
+                  onClick={() => void handleAutoBind()}
                 >
-                  一键采纳推荐匹配 ({suggestedBindings.length})
-                </button>
-                <button type="button" disabled={busy} onClick={() => void onRefresh(true)}>
-                  AI 语义推荐
+                  自动绑定剩余信号
                 </button>
                 <button type="button" disabled={busy} onClick={() => void onRefresh(false)}>
                   刷新列表
@@ -217,22 +232,30 @@ export function BlueprintStepBinding({
                         ? draft.tag_name
                         : row.tag_name || row.suggestion?.tag_name || row.signal;
                       const compatEntries = availableEntries.filter((e) => e.dir === row.dir);
-                      const statusMeta = STATUS_LABEL[row.status] || STATUS_LABEL.unbound;
+                      // 没绑过的点位排在前面，已经绑给别的信号的排在最后
+                      const groups = orderEntriesForPicking(compatEntries, rows, row.signal);
+                      const statusMeta = bindingStatus(row);
 
                       return (
                         <tr key={row.signal}>
                           <td>
-                            <span className={`bp-pill bp-pill--${statusMeta.tone}`}>
+                            <span
+                              className={`bp-pill bp-pill--${statusMeta.tone}`}
+                              title={statusMeta.basis ? `自动绑定依据：${statusMeta.basis}` : undefined}
+                            >
                               {statusMeta.text}
                             </span>
                           </td>
                           <td>
                             <div className="bp-mono">{row.signal}</div>
                             <div className="bp-muted">{row.label}</div>
+                            {statusMeta.basis && (
+                              <div className="bp-muted">自动绑定依据：{statusMeta.basis}</div>
+                            )}
                             {row.suggestion && !row.address && (
                               <div className="bp-hint-line">
-                                推荐: <code>{row.suggestion.address}</code> ({row.suggestion.tag_name} ·{" "}
-                                {Math.round(row.suggestion.score * 100)}%)
+                                待确认推荐: <code>{row.suggestion.address}</code> ({row.suggestion.tag_name} ·{" "}
+                                {row.suggestion.reason} · {Math.round(row.suggestion.score * 100)}%)
                               </div>
                             )}
                           </td>
@@ -261,6 +284,7 @@ export function BlueprintStepBinding({
                               />
                             ) : (
                               <select
+                                aria-label={`为 ${row.signal} 选择物理地址`}
                                 value={currentAddr}
                                 disabled={busy}
                                 onChange={(e) => {
@@ -283,12 +307,25 @@ export function BlueprintStepBinding({
                                       {row.address} ({row.tag_name || row.signal})
                                     </option>
                                   )}
-                                {compatEntries.map((entry) => (
-                                  <option key={entry.id} value={entry.logical_address}>
-                                    {entry.logical_address} · {entry.name}
-                                    {entry.comment ? ` (${entry.comment})` : ""}
-                                  </option>
-                                ))}
+                                {groups.free.length > 0 && (
+                                  <optgroup label="未绑定（优先）">
+                                    {groups.free.map((entry) => (
+                                      <option key={entry.id} value={entry.logical_address}>
+                                        {entry.logical_address} · {entry.name}
+                                        {entry.comment ? ` (${entry.comment})` : ""}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {groups.taken.length > 0 && (
+                                  <optgroup label="已绑定给其它信号">
+                                    {groups.taken.map(({ entry, owner }) => (
+                                      <option key={entry.id} value={entry.logical_address}>
+                                        {entry.logical_address} · {entry.name}（已绑定给 {owner}）
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
                               </select>
                             )}
                           </td>

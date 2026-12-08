@@ -307,7 +307,7 @@ export function parseTagTableDocument(doc: Document): CanvasTagData[] {
 /* ------------------------------------------------------------------ */
 
 /** 空画布：无块 / 无 HMI 控件 / 无标签 */
-export function blankCanvas(projectName: string): CanvasStateData {
+function blankCanvas(projectName: string): CanvasStateData {
   return {
     project_name: projectName,
     blocks: {},

@@ -42,12 +42,21 @@ _IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_]\w*)\b")
 
 
 def station_nodes(ws: Workspace) -> dict[str, tuple[Path, MappingNode]]:
-    result = {}
-    for path in sorted((ws.root / "stations").glob("*.yaml")):
-        node = yaml.compose(path.read_text(encoding="utf-8"))
-        if isinstance(node, MappingNode):
-            sid = next(value.value for key, value in node.value if key.value == "station")
-            result[sid] = (path, node)
+    """YAML node of every station, keyed by station id.
+
+    工位类型的多个实例指向同一个文件：步序只有一份，改一个实例的步骤，同类型的全部实例跟着变。
+    """
+    result: dict[str, tuple[Path, MappingNode]] = {}
+    composed: dict[str, tuple[Path, MappingNode]] = {}
+    for sid in sorted(ws.stations):
+        rel = ws.station_files[sid]
+        if rel not in composed:
+            path = ws.root / rel
+            node = yaml.compose(path.read_text(encoding="utf-8"))
+            if not isinstance(node, MappingNode):
+                raise SpecError(f"{path.name} 的顶层必须是一个映射", code="yaml_structure", file=rel)
+            composed[rel] = (path, node)
+        result[sid] = composed[rel]
     return result
 
 
@@ -251,7 +260,11 @@ def overview(ws: Workspace) -> dict[str, Any]:
             ],
             "subflows": list(st.sequences.keys()),
         })
+        st_plan = ws.plans.get(sid, {})
         for dname, dev in st.devices.items():
+            planned = st_plan.get(dname)
+            ids = [x for x in (planned.device_ids if planned else ()) if x]
+            locs = list(dict.fromkeys(x for x in (planned.locations if planned else ()) if x))
             nodes.append({
                 "id": f"device:{sid}.{dname}",
                 "node_id": f"{sid}.{dname}",
@@ -261,6 +274,10 @@ def overview(ws: Workspace) -> dict[str, Any]:
                 "driver": dev.driver,
                 "label": dev.label or dname,
                 "count": dev.count,
+                "device_id": ids[0] if len(ids) == 1 else (", ".join(ids) if ids else ""),
+                "device_ids": ids,
+                "location": ", ".join(locs),
+                "component": (planned.component if planned else "") or dev.component,
                 "executable": False,
             })
 
@@ -375,11 +392,55 @@ def overview(ws: Workspace) -> dict[str, Any]:
         for item in bundles.values()
     ]
 
+    # 同类型的实例：界面上标出「实例 2/3」，并说明这份步序是共用的
+    group_by_type: dict[str, list[dict[str, Any]]] = {}
+    for sid, st in ws.stations.items():
+        type_id = ws.station_types.get(sid)
+        if type_id is not None:
+            group_by_type.setdefault(type_id, []).append({"station": sid, "number": st.number, "name": st.name})
+
+    device_index: dict[str, dict[str, Any]] = {}
+    for sid, st_plan in sorted(ws.plans.items()):
+        st_obj = ws.stations[sid]
+        for dname, planned in st_plan.items():
+            if dname == "Req":
+                continue
+            for pos, dev_id in enumerate(planned.device_ids):
+                if not dev_id:
+                    continue
+                loc = planned.locations[pos] if pos < len(planned.locations) else ""
+                device_index[dev_id] = {
+                    "device_id": dev_id,
+                    "station": sid,
+                    "station_name": st_obj.name or sid,
+                    "device": dname,
+                    "index": (pos + 1) if planned.is_array else None,
+                    "driver": planned.spec.driver,
+                    "label": planned.spec.label or dname,
+                    "location": loc or ws.cell.stations.get(st_obj.number, st_obj.name or sid),
+                }
+
+    def _station_devices_payload(sid: str, station: Station) -> dict[str, Any]:
+        st_plan = ws.plans.get(sid, {})
+        out: dict[str, Any] = {}
+        for dname, dev in station.devices.items():
+            dumped = dev.model_dump(by_alias=True)
+            planned = st_plan.get(dname)
+            if planned is not None:
+                ids = [x for x in planned.device_ids if x]
+                locs = list(dict.fromkeys(x for x in planned.locations if x))
+                dumped["device_id"] = list(ids) if planned.is_array else (ids[0] if ids else "")
+                dumped["location"] = list(planned.locations) if planned.is_array else (", ".join(locs) if locs else "")
+                dumped["component"] = planned.component or dev.component
+            out[dname] = dumped
+        return out
+
     return {
         "name": ws.cell.name,
         "title": ws.cell.title or ws.cell.name,
         "profile": ws.cell.profile,
         "locations": ws.cell.stations,
+        "device_index": device_index,
         "links": {name: link.model_dump() for name, link in ws.cell.links.items()},
         "handshakes": {name: handshake.model_dump() for name, handshake in ws.cell.handshakes.items()},
         "references": references,
@@ -394,9 +455,13 @@ def overview(ws: Workspace) -> dict[str, Any]:
         "stations": [
             {
                 **station.model_dump(by_alias=True),
+                "devices": _station_devices_payload(sid, station),
                 "file": str(paths[sid][0].relative_to(ws.root)).replace("\\", "/"),
                 "subflows": subflows_by_station[sid],
                 "guards": guards_by_station[sid],
+                "station_type": ws.station_types.get(sid),
+                "station_type_name": ws.station_type_names.get(ws.station_types[sid]) if sid in ws.station_types else None,
+                "instances": group_by_type.get(ws.station_types[sid], []) if sid in ws.station_types else [],
             }
             for sid, station in ws.stations.items()
         ],
@@ -568,30 +633,8 @@ def patch_step(ws: Workspace, files: dict[str, str], station_id: str, step_no: i
         raise SpecError("步骤列表格式无效")
     node = next(item for item in steps.value if isinstance(item, MappingNode) and
                 any(key.value == "step" and int(value.value) == step_no for key, value in item.value))
-    fields = {key.value: value for key, value in node.value}
-    replacements = []
-    added = []
-    for field, value in changes.items():
-        literal = json.dumps(value, ensure_ascii=False)
-        if field in fields:
-            target = fields[field]
-            replacements.append((target.start_mark.index, target.end_mark.index, literal))
-        else:
-            added.append(f"{field}: {literal}")
-    if added:
-        if node.flow_style:
-            replacements.append((node.end_mark.index - 1, node.end_mark.index - 1, ", " + ", ".join(added)))
-        else:
-            step_key = next(key for key, _ in node.value if key.value == "step")
-            insertion = "".join(" " * step_key.start_mark.column + value + "\n" for value in added)
-            position = node.end_mark.index
-            line_start = position - node.end_mark.column
-            if not text[line_start:position].strip():
-                position = line_start
-            replacements.append((position, position,
-                                 ("" if text[:position].endswith("\n") else "\n") + insertion))
-    for start, end, value in sorted(replacements, reverse=True):
-        text = text[:start] + value + text[end:]
+    # 文本改写和 patch_step_extended 共用一套：只动被改的那几个字段，新字段紧跟在这一步最后一个字段后面
+    text = _apply_edits(text, _step_field_edits(text, node, changes))
     candidate = {**files, file: text}
     before = step.model_dump(by_alias=True)
     return {
@@ -603,6 +646,367 @@ def patch_step(ws: Workspace, files: dict[str, str], station_id: str, step_no: i
         "diff": "".join(difflib.unified_diff(files[file].splitlines(True), text.splitlines(True),
                                            fromfile=file, tofile=file)),
     }
+
+
+class _FlowLayout(Exception):
+    """步骤列表写成了行内流程样式，按文本定位不可靠，调用方退回整体重写。"""
+
+
+def _line_start(text: str, index: int) -> int:
+    return text.rfind("\n", 0, index) + 1
+
+
+def _block_end(text: str, index: int) -> int:
+    """``index`` 处的字段内容到哪一行结束：返回那一行换行之后的位置（下一行的行首）。
+
+    块式集合的结束标记会落在下一个 token 所在行的缩进上，那一行本身不属于这个字段。
+    """
+    start = _line_start(text, index)
+    if not text[start:index].strip():
+        return start
+    newline = text.find("\n", index)
+    return len(text) if newline == -1 else newline + 1
+
+
+def _apply_edits(text: str, edits: list[tuple[int, int, str]]) -> str:
+    """从后往前套用互不重叠的文本替换，文件里其余内容（包括注释）原样保留。"""
+    for start, end, value in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
+        text = text[:start] + value + text[end:]
+    return text
+
+
+_LIST_FIELDS = {"do", "then", "when"}
+
+
+def _node_value(node: yaml.Node) -> Any:
+    """节点对应的 Python 值（和 yaml.safe_load 的结果同构），用来和新值逐条比较。"""
+    return yaml.constructor.SafeConstructor().construct_document(node)
+
+
+def _dash_column(text: str, index: int) -> int | None:
+    """``index`` 所在的条目是不是以短横线开头；是的话返回短横线所在的列。"""
+    line_start = _line_start(text, index)
+    prefix = text[line_start:index]
+    stripped = prefix.lstrip(" ")
+    if not stripped.startswith("-"):
+        return None
+    return len(prefix) - len(stripped)
+
+
+def _list_field_edits(text: str, node: yaml.Node, value: Any) -> list[tuple[int, int, str]] | None:
+    """动作 / 处理器列表按条目改：两头没变的条目连同它们之间的注释原样留着，只重写中间变掉的一段。
+
+    逐条比较新旧列表，取公共前缀和公共后缀，中间一段整体重写。结构对不上（旧值不是块式列表）
+    时返回 None，由调用方整体替换。
+    """
+    if not isinstance(value, list) or not isinstance(node, SequenceNode):
+        return None
+    items = node.value
+    old_items = [_node_value(item) for item in items]
+    start = 0
+    while start < len(items) and start < len(value) and old_items[start] == value[start]:
+        start += 1
+    end_old, end_new = len(items), len(value)
+    while end_old > start and end_new > start and old_items[end_old - 1] == value[end_new - 1]:
+        end_old -= 1
+        end_new -= 1
+    if start == end_old and start == end_new:
+        return []
+    if node.flow_style or not items:
+        return None
+    dash_col = _dash_column(text, items[0].start_mark.index)
+    if dash_col is None:
+        return None
+    pad = " " * dash_col
+    if end_new == start:
+        if start == 0 and end_old == len(items):
+            # 整栏都删了：交给调用方整体写成空列表，免得只剩一个没有条目的键
+            return None
+        # 只删其中一段：整行删掉，后面的注释留给下一条
+        return [
+            (
+                _line_start(text, items[start].start_mark.index),
+                _block_end(text, items[end_old - 1].end_mark.index),
+                "",
+            )
+        ]
+    block = "".join(f"{pad}- {_literal(item)}\n" for item in value[start:end_new])
+    if start == len(items):
+        # 接在列表末尾
+        position = _block_end(text, items[-1].end_mark.index)
+        return [(position, position, block if position == 0 or text[position - 1] == "\n" else "\n" + block)]
+    if start == end_old:
+        # 插在第 start 条之前
+        position = _line_start(text, items[start].start_mark.index)
+        return [(position, position, block)]
+    # 换掉中间一段：第一条沿用原条目前的短横线，其余各占一行。
+    # 块式条目的结束标记落在下一条的开头，把中间的换行和缩进也吃掉了，要原样补回来。
+    head = _literal(value[start])
+    rest = "".join(f"\n{pad}- {_literal(item)}" for item in value[start + 1:end_new])
+    last = items[end_old - 1]
+    end = last.end_mark.index
+    if "\n" in text[_content_end(last):end]:
+        rest += "\n" + text[_line_start(text, end):end]
+    return [(items[start].start_mark.index, end, head + rest)]
+
+
+def _is_block_collection(node: yaml.Node) -> bool:
+    return isinstance(node, (SequenceNode, MappingNode)) and not node.flow_style
+
+
+def _content_end(node: yaml.Node) -> int:
+    """节点里最后一个实际内容之后的位置，不含后面跟着的注释行和空行。"""
+    if isinstance(node, SequenceNode) and node.value:
+        return _content_end(node.value[-1])
+    if isinstance(node, MappingNode) and node.value:
+        return _content_end(node.value[-1][1])
+    return node.end_mark.index
+
+
+_PLAIN_TEXT = re.compile(r"\w[\w.]*")
+
+
+def _flow_text(value: Any) -> str | None:
+    """简单结构写成源文件惯用的行内样式：键、变量名和名字不加引号，表达式和其余字符串加引号；写不出来的返回 None。"""
+    if isinstance(value, str):
+        return value if _PLAIN_TEXT.fullmatch(value) else json.dumps(value, ensure_ascii=False)
+    if value is None or isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    if isinstance(value, list):
+        parts = [_flow_text(item) for item in value]
+        if None in parts:
+            return None
+        return "[ " + ", ".join(parts) + " ]" if parts else "[]"
+    if isinstance(value, dict) and value:
+        parts = [(key, _flow_text(item)) for key, item in value.items()]
+        if any(not isinstance(key, str) or not _PLAIN_TEXT.fullmatch(key) or text is None for key, text in parts):
+            return None
+        return "{ " + ", ".join(f"{key}: {text}" for key, text in parts) + " }"
+    return None
+
+
+def _literal(value: Any) -> str:
+    """值写进 YAML 的文本：能用行内样式就用，并且重新解析必须等于原值，否则退回 JSON 字面量。"""
+    text = _flow_text(value)
+    if text is not None:
+        try:
+            if yaml.safe_load(text) == value:
+                return text
+        except yaml.YAMLError:
+            pass
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _step_field_edits(text: str, node: MappingNode, changes: dict[str, Any]) -> list[tuple[int, int, str]]:
+    """把对一个步骤各字段的修改（设值、新增，``None`` 表示删除）换算成原文本上的替换区间。"""
+    fields = {key.value: (key, value) for key, value in node.value}
+    edits: list[tuple[int, int, str]] = []
+    added: list[str] = []
+    for field, value in changes.items():
+        if value is None:
+            # 删掉整个字段，连同它所在的行。整体重写会把文件里的注释全部丢掉。
+            if field in fields:
+                key_node, value_node = fields[field]
+                start, end = key_node.start_mark.index, value_node.end_mark.index
+                if node.flow_style:
+                    if text.rfind(",", 0, start) > text.rfind("{", 0, start):
+                        start = text.rfind(",", 0, start)
+                    else:
+                        following = text.find(",", end)
+                        if following != -1:
+                            end = following + 1
+                else:
+                    start = _line_start(text, start)
+                    end = _block_end(text, value_node.end_mark.index)
+                edits.append((start, end, ""))
+            continue
+        literal = _literal(value)
+        if field in fields:
+            key_node, target = fields[field]
+            if field in _LIST_FIELDS:
+                item_edits = _list_field_edits(text, target, value)
+                if item_edits is not None:
+                    edits += item_edits
+                    continue
+            if _is_block_collection(target):
+                # 键和值不在同一行：从键后面（冒号之前）整段换成一行字面量，否则它会和下一行粘在一起
+                edits.append((key_node.end_mark.index, _block_end(text, _content_end(target)), f": {literal}\n"))
+            else:
+                edits.append((target.start_mark.index, target.end_mark.index, literal))
+        else:
+            added.append(f"{field}: {literal}")
+    if added:
+        if node.flow_style:
+            edits.append((node.end_mark.index - 1, node.end_mark.index - 1, ", " + ", ".join(added)))
+        else:
+            step_key = next(key for key, _ in node.value if key.value == "step")
+            insertion = "".join(" " * step_key.start_mark.column + item + "\n" for item in added)
+            # 紧跟在这一步最后一个字段后面。块式步骤的结束标记落在下一步所在行，从那里插会隔着一个空行，
+            # 读起来像是下一步的字段。
+            position = _block_end(text, _content_end(node))
+            edits.append((position, position, ("" if position == 0 or text[:position].endswith("\n") else "\n") + insertion))
+    return edits
+
+
+def _steps_sequence(text: str) -> tuple[MappingNode, SequenceNode]:
+    document = yaml.compose(text)
+    steps = next(
+        (value for key, value in document.value if key.value == "steps" and isinstance(value, SequenceNode)),
+        None,
+    ) if isinstance(document, MappingNode) else None
+    if steps is None:
+        raise SpecError("步骤列表格式无效")
+    return document, steps
+
+
+def _find_step_node(steps: SequenceNode, step_no: int) -> MappingNode | None:
+    return next(
+        (
+            item for item in steps.value
+            if isinstance(item, MappingNode)
+            and any(key.value == "step" and int(value.value) == step_no for key, value in item.value)
+        ),
+        None,
+    )
+
+
+_STEP_FIELD_ORDER = (
+    "do", "then", "wait", "stable", "stable_ms", "after", "next", "when", "call", "return",
+    "timeout_ms", "on_timeout", "tool_on", "no_guard",
+)
+
+
+def _step_block(new_step: dict[str, Any], dash_col: int) -> str:
+    """新步骤的 YAML 文本；值按源文件惯用的行内写法，写不出来的用 JSON 字面量（JSON 是 YAML 的子集）。"""
+    keys = ["step", "name"]
+    keys += [key for key in _STEP_FIELD_ORDER if key in new_step]
+    keys += [key for key in new_step if key not in keys]
+    pad = " " * dash_col
+    lines = [f"{pad}- step: {int(new_step['step'])}"]
+    lines += [f"{pad}  {key}: {_literal(new_step[key])}" for key in keys[1:] if new_step[key] is not None]
+    return "\n".join(lines) + "\n"
+
+
+def insert_step_text(text: str, after_step: int | None, new_step: dict[str, Any]) -> str:
+    """在 ``after_step`` 之后插入新步骤，并把顺序出口接上（新步骤接 ``after_step`` 原来的下一步）。"""
+    try:
+        return _insert_step_in_place(text, after_step, new_step)
+    except _FlowLayout:
+        data = yaml.safe_load(text)
+        step = dict(new_step)
+        if after_step is not None:
+            prior = next((item for item in data["steps"] if item["step"] == int(after_step)), None)
+            step = {**step, "next": prior["next"]}
+            prior["next"] = step["step"]
+        data["steps"].append(step)
+        data["steps"].sort(key=lambda item: item["step"])
+        return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+
+
+def _insert_step_in_place(text: str, after_step: int | None, new_step: dict[str, Any]) -> str:
+    _, steps = _steps_sequence(text)
+    if steps.flow_style or not steps.value:
+        raise _FlowLayout
+    prior = None if after_step is None else _find_step_node(steps, int(after_step))
+    if after_step is not None and prior is None:
+        raise SpecError(f"步骤 {after_step} 不存在")
+    edits: list[tuple[int, int, str]] = []
+    if prior is not None:
+        pointing = _find_step_field(prior, "next")
+        if pointing is None:
+            raise SpecError(f"步骤 {after_step} 没有顺序出口，不能在它后面插入")
+        # 新步骤接上前一步原来的顺序出口，前一步改为走向新步骤
+        new_step = {**new_step, "next": int(pointing.value)}
+        edits += _step_field_edits(text, prior, {"next": int(new_step["step"])})
+        # 紧跟前一步的最后一行。块式步骤的结束标记落在下一步所在行，两步之间可能隔着空行和分节注释，
+        # 从那里插会把新步骤归到下一节里。
+        anchor = _block_end(text, _content_end(prior))
+    else:
+        anchor = steps.end_mark.index
+    # 前面字段的改写会挪动插入点，先把它换算到改写之后的位置
+    position = anchor + sum(len(value) - (end - start) for start, end, value in edits if start < anchor)
+    # 缩进照着已有的步骤写：取第一步所在行里短横线前的空格数
+    first = steps.value[0]
+    prefix = text[_line_start(text, first.start_mark.index):first.start_mark.index]
+    if not prefix.lstrip(" ").startswith("-"):
+        raise _FlowLayout
+    dash_col = len(prefix) - len(prefix.lstrip(" "))
+    # 块式步骤的结束标记落在下一步所在行的缩进上；行内样式（一行写完的步骤）结束在行中间，要挪到下一行行首
+    if text[_line_start(text, position):position].strip():
+        newline = text.find("\n", position)
+        position = len(text) if newline == -1 else newline + 1
+    else:
+        position = _line_start(text, position)
+    if position >= len(text):
+        # 插在文件末尾：末尾没有换行时先补一个
+        lead = "\n" if text and not text.endswith("\n") else ""
+        edits.append((len(text), len(text), lead + _step_block(new_step, dash_col)))
+    else:
+        # 插在前一步最后一行的后面；两步之间原有的空行和分节注释留给后面的步骤
+        edits.append((position, position, _step_block(new_step, dash_col)))
+    return _apply_edits(text, edits)
+
+
+def delete_step_text(text: str, step_no: int, *, bridge_next: int | None, bridge: bool) -> str:
+    """删掉一个步骤；``bridge`` 为真时把指向它的顺序出口改接到 ``bridge_next``。注释原样保留。"""
+    try:
+        return _delete_step_in_place(text, step_no, bridge_next=bridge_next, bridge=bridge)
+    except _FlowLayout:
+        data = yaml.safe_load(text)
+        target = next((item for item in data["steps"] if item["step"] == int(step_no)), None)
+        if target is None:
+            raise SpecError(f"步骤 {step_no} 不存在") from None
+        if bridge and target.get("next") is not None:
+            for item in data["steps"]:
+                if item.get("next") == step_no:
+                    item["next"] = bridge_next
+        data["steps"] = [item for item in data["steps"] if item["step"] != step_no]
+        return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+
+
+def _delete_step_in_place(text: str, step_no: int, *, bridge_next: int | None, bridge: bool) -> str:
+    _, steps = _steps_sequence(text)
+    if steps.flow_style:
+        raise _FlowLayout
+    node = _find_step_node(steps, int(step_no))
+    if node is None:
+        raise SpecError(f"步骤 {step_no} 不存在")
+    if node.flow_style:
+        raise _FlowLayout
+    edits: list[tuple[int, int, str]] = []
+    if bridge:
+        for item in steps.value:
+            if isinstance(item, MappingNode) and item is not node:
+                pointing = _find_step_field(item, "next")
+                if pointing is not None and int(pointing.value) == step_no:
+                    edits += _step_field_edits(text, item, {"next": bridge_next})
+    # 这一步所在的行（短横线所在行到它的最后一个字段）整段删掉，后面的注释留给下一步
+    edits.append((_line_start(text, node.start_mark.index), _block_end(text, node.end_mark.index), ""))
+    return _apply_edits(text, edits)
+
+
+def _find_step_field(node: MappingNode, field: str):
+    return next((value for key, value in node.value if key.value == field), None)
+
+
+def patch_step_exits(files: dict[str, str], station_id: str, edits: list[dict[str, Any]]) -> dict[str, str]:
+    """一次改掉多个步骤的顺序出口（``[{"step": 50, "next": 52}, ...]``，``next`` 为空表示不接）。
+
+    挪动步骤顺序时，逐个改会经过“有步骤走不到”的中间状态而被校验拦下，所以必须整体成案。
+    """
+    path = f"stations/{station_id}.yaml"
+    text = files[path]
+    _, steps = _steps_sequence(text)
+    replacements: list[tuple[int, int, str]] = []
+    for item in edits:
+        node = _find_step_node(steps, int(item["step"]))
+        if node is None:
+            raise SpecError(f"{station_id}: 步骤 {item['step']} 不存在")
+        following = item.get("next")
+        replacements += _step_field_edits(
+            text, node, {"next": None if following is None else int(following)}
+        )
+    return {**files, path: _apply_edits(text, replacements)}
 
 
 def patch_step_extended(
@@ -652,34 +1056,8 @@ def patch_step_extended(
         if node is None:
             can_ast_patch = False
 
-    if can_ast_patch and all(v is not None for v in changes.values()):
-        fields = {key.value: value for key, value in node.value}
-        replacements: list[tuple[int, int, str]] = []
-        added: list[str] = []
-        for field, value in changes.items():
-            literal = json.dumps(value, ensure_ascii=False)
-            if field in fields:
-                target = fields[field]
-                replacements.append((target.start_mark.index, target.end_mark.index, literal))
-            else:
-                added.append(f"{field}: {literal}")
-        if added:
-            if node.flow_style:
-                replacements.append((node.end_mark.index - 1, node.end_mark.index - 1, ", " + ", ".join(added)))
-            else:
-                step_key = next(key for key, _ in node.value if key.value == "step")
-                insertion = "".join(" " * step_key.start_mark.column + item + "\n" for item in added)
-                position = node.end_mark.index
-                line_start = position - node.end_mark.column
-                if not text[line_start:position].strip():
-                    position = line_start
-                replacements.append((
-                    position,
-                    position,
-                    ("" if text[:position].endswith("\n") else "\n") + insertion,
-                ))
-        for start, end, value in sorted(replacements, reverse=True):
-            text = text[:start] + value + text[end:]
+    if can_ast_patch:
+        text = _apply_edits(text, _step_field_edits(text, node, changes))
     else:
         data = yaml.safe_load(text)
         match = next((item for item in data["steps"] if item["step"] == step_no), None)

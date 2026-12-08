@@ -10,11 +10,12 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from gateway.app.config import get_settings
-from gateway.app.routers import greenfield, plc, station_workspace
+from gateway.app.routers import greenfield, plc, runtime_debug, station_workspace
 from researchos_shared import configure_logging
 
 
@@ -48,8 +49,30 @@ def create_app() -> FastAPI:
         expose_headers=["X-Request-ID"],
     )
 
+    _ai_codegen_forbidden_paths = {
+        "/api/v1/plc/canvas/chat-ops",
+        "/api/v1/plc/canvas/fix-loop",
+    }
+
+    @app.middleware("http")
+    async def block_legacy_ai_codegen(request: Request, call_next):
+        if (
+            not get_settings().allow_legacy_ai_codegen
+            and request.method.upper() == "POST"
+            and request.url.path.rstrip("/") in _ai_codegen_forbidden_paths
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": "ai_codegen_forbidden",
+                    "detail": "严禁 AI 直接生成或修改 PLC 代码；请通过蓝图工作台修改蓝图后由确定性编译器生成。",
+                },
+            )
+        return await call_next(request)
+
     app.include_router(plc.router)
     app.include_router(greenfield.router)
+    app.include_router(runtime_debug.router)
     app.include_router(station_workspace.router)
 
     @app.get("/health")

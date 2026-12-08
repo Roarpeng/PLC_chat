@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import frame
+from . import frame, monitor_map
 from .scope import (
     ALARM_BLOCK,
     ALARM_DRIVER,
@@ -56,6 +56,8 @@ class CompileResult:
     drivers: list[str] = field(default_factory=list)
     block_groups: dict[str, str] = field(default_factory=dict)
     tag_table_file: str | None = None
+    #: 蓝图元素 ↔ 运行时变量对应表（调试监控用）。不进 files：存量链的输出保持逐字节不变。
+    monitor_map: dict[str, Any] = field(default_factory=dict)
 
 
 def _library_order(sources: dict[str, str]) -> list[str]:
@@ -189,7 +191,9 @@ def compile_workspace(ws: Workspace) -> CompileResult:
                 n.call_equipment, n.call_equipment_db)
             alarms += [dict(item, station_id=sid) for item in em.sc.alarms]
             units.append({
-                "station": sid, "index": n.index, "unit_index": n.index, "unit_id": n.effective_unit_id,
+                "station": sid, "role": em.st.role, "station_number": em.st.number,
+                "station_name": em.st.name or sid, "station_type": ws.station_types.get(sid, ""),
+                "index": n.index, "unit_index": n.index, "unit_id": n.effective_unit_id,
                 "em_index": n.em_index, "em_member": n.em_member, "shared": em.st.shared,
                 "unit": n.unit, "em": n.em,
                 "sequence": n.sequence, "sequence_file": f"{SCL_DIR}/33_{n.em}_Sequence.scl",
@@ -201,6 +205,25 @@ def compile_workspace(ws: Workspace) -> CompileResult:
                 "jobs": {"Main": 1, **job_numbers(em.st)},
                 "cms": [device.name for device in em.devices.values()]
                        + [f"{SIGNAL_PREFIX}{name}" for name in (*em.inputs, *em.outputs)],
+                "devices": [
+                    {
+                        "device": device.name,
+                        "driver": device.spec.driver,
+                        "block": device.driver.block,
+                        "label": device.spec.label or device.name,
+                        "component": device.component,
+                        "instances": [
+                            {
+                                "index": idx if device.is_array else None,
+                                "device_id": device.device_ids[pos] if pos < len(device.device_ids) else "",
+                                "location": device.locations[pos] if pos < len(device.locations) else "",
+                            }
+                            for pos, idx in enumerate(range(1, (device.count or 1) + 1))
+                        ],
+                    }
+                    for device in em.devices.values()
+                    if device.name != "Req"
+                ],
             })
 
     put(f"89_{CENTRAL_INIT_FC}", frame.central_init_fc(unit_groups), CENTRAL_INIT_FC)
@@ -223,4 +246,5 @@ def compile_workspace(ws: Workspace) -> CompileResult:
         tag_table_file = f"{TAGS_DIR}/PLC_IO.xml"
         files[tag_table_file] = tag_xml
     block_groups = frame.block_group_map(unit_groups, blocks, [*UDT_BLOCKS, *types], obs, sorted(used))
-    return CompileResult(files, blocks, alarms, [*UDT_BLOCKS, *types], obs, units, sorted(used), block_groups, tag_table_file)
+    return CompileResult(files, blocks, alarms, [*UDT_BLOCKS, *types], obs, units, sorted(used), block_groups, tag_table_file,
+                         monitor_map.build(ws, ems))

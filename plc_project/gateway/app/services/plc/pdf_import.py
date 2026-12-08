@@ -3,6 +3,7 @@
 遵循 Greenfield fail-closed 与零写盘铁律：
 - 仅在内存字节流（``stream=data``）解析，确认前零落盘。
 - PLC Tag 表 PDF：提取全部 ``%I / %Q`` 变量并与表头声明总数（如 ``PLC_IO [113]``）交叉核对。
+  变量表里的非 IO 变量（``%M`` 中间变量、DB 变量）只计数不提取（``parse_pdf_bytes_detailed``）。
 - DB 打印表 PDF：提取全部成员行与 ``Offset`` 列（``byte.bit``），调用
   ``plc_engine.af.std_layout.verify_and_build_std_db`` 做 100% 字节.位偏移校验，
   任何偏移不一致即以 ``GF_UPLOAD_PDF_LAYOUT_MISMATCH`` 整批拒绝。
@@ -18,6 +19,11 @@ from plc_engine.af.greenfield_contract import ReceiptError
 from plc_engine.af.std_layout import PdfDbRow, VerifiedDbLayout, verify_and_build_std_db
 
 IO_ADDR_RE = re.compile(r"^%[IQ][BWD]?\d+(?:\.\d+)?$")
+#: 变量表地址列里不是物理 IO 的地址：位存储区中间变量（%M / %MB / %MW / %MD）、DB 变量、定时器 / 计数器。
+NON_IO_ADDR_RE = re.compile(
+    r"^%(?:M[BWD]?\d+(?:\.\d+)?|DB\d+\.[A-Za-z]+\d+(?:\.\d+)?|[TC]\d+)$",
+    re.IGNORECASE,
+)
 DB_OFFSET_RE = re.compile(r"^\d+\.\d$")
 DB_HEADER_RE = re.compile(r"([A-Za-z0-9_]+)\s*\[DB(\d+)\]")
 IO_HEADER_COUNT_RE = re.compile(r"([A-Za-z0-9_]+)\s*\[(\d+)\]")
@@ -41,15 +47,34 @@ def parse_pdf_bytes(
     data: bytes,
     filename: str = "upload.pdf",
 ) -> tuple[list[dict[str, str]], list[dict[str, Any]], list[ReceiptError]]:
-    """解析单个 TIA Portal PDF（自动识别 PLC Tags 表或 DB 打印表）。
+    """解析单个 TIA Portal PDF（自动识别 PLC Tags 表或 DB 打印表），保持原有口径。
 
     Returns:
-        ``(io_entries, db_structs, errors)``
+        ``(io_entries, db_structs, errors)``——非 IO 变量行不计入表头声明的条数（存量通道在用）。
+    """
+    io_rows, db_structs, errors, _ = parse_pdf_bytes_detailed(data, filename, tolerate_non_io=False)
+    return io_rows, db_structs, errors
+
+
+def parse_pdf_bytes_detailed(
+    data: bytes,
+    filename: str = "upload.pdf",
+    *,
+    tolerate_non_io: bool = True,
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], list[ReceiptError], int]:
+    """解析单个 TIA Portal PDF（自动识别 PLC Tags 表或 DB 打印表），并报告非 IO 变量行数。
+
+    Returns:
+        ``(io_entries, db_structs, errors, non_io_count)``。``io_entries`` 只含物理 IO（%I/%Q）行；
+        ``non_io_count`` 是变量表里其余变量的行数（中间变量、DB 变量），它们不会被提取。
+
+    ``tolerate_non_io`` 为真时（项目蓝图工作台）：非 IO 变量不算错误——表头声明的条数用
+    “物理 IO + 非 IO”对上即可，只有非 IO 变量的 PDF 也不算识别失败。为假时保持原有口径。
     """
     if not data or not data.startswith(b"%PDF"):
         return [], [], [
             _err(filename, 0, "file", "GF_UPLOAD_PDF_PARSE_FAILED", "非合法 PDF 字节流（缺少 %PDF 头）")
-        ]
+        ], 0
 
     try:
         import pymupdf
@@ -62,48 +87,60 @@ def parse_pdf_bytes(
         except Exception as exc:
             return [], [], [
                 _err(filename, 0, "file", "GF_UPLOAD_PDF_PARSE_FAILED", f"PDF 无法打开：{exc}")
-            ]
+            ], 0
         try:
             if len(doc) == 0:
                 return [], [], [
                     _err(filename, 0, "file", "GF_UPLOAD_PDF_PARSE_FAILED", "PDF 页数为 0")
-                ]
+                ], 0
             first_text = doc[0].get_text("text")
             if DB_HEADER_RE.search(first_text) or ("Offset" in first_text and "Static" in first_text):
                 structs, errs = _parse_db_pdf_pymupdf(doc, filename, first_text)
-                return [], structs, errs
+                return [], structs, errs, 0
             if "PLC tags" in first_text or "Address" in first_text:
-                entries, errs = _parse_io_pdf_pymupdf(doc, filename, first_text)
-                return entries, [], errs
+                entries, errs, non_io = _parse_io_pdf_pymupdf(doc, filename, first_text, tolerate_non_io=tolerate_non_io)
+                return entries, [], errs, non_io
         finally:
             doc.close()
 
     # 文本流回退（适用于 pypdf 或合成单测 PDF）
-    return _parse_pdf_text_fallback(data, filename)
+    return _parse_pdf_text_fallback(data, filename, tolerate_non_io=tolerate_non_io)
 
 
 def _parse_io_pdf_pymupdf(
     doc: Any,
     filename: str,
     first_text: str,
-) -> tuple[list[dict[str, str]], list[ReceiptError]]:
+    *,
+    tolerate_non_io: bool = False,
+) -> tuple[list[dict[str, str]], list[ReceiptError], int]:
+    """提取变量表里的物理 IO 行；返回 ``(entries, errors, non_io_count)``。"""
     errors: list[ReceiptError] = []
     entries: list[dict[str, str]] = []
+    non_io_count = 0
     hdr_match = IO_HEADER_COUNT_RE.search(first_text)
     table_name = hdr_match.group(1) if hdr_match else "PLC_IO"
     expected_count = int(hdr_match.group(2)) if hdr_match else None
 
     for page in doc:
         words = page.get_text("words")
-        addr_words = [
+        io_addr_words = [
             w for w in words if 315.0 <= w[0] < 398.0 and IO_ADDR_RE.match(w[4])
         ]
-        addr_words.sort(key=lambda w: w[1])
-        for idx, aw in enumerate(addr_words):
+        # 地址列里的非 IO 地址（%M 中间变量、%DB 变量）同样是行锚点：不提取，但要把上一行截断在这里，
+        # 否则它的符号名、数据类型、注释会被并进上面那条物理 IO。
+        non_io_addr_words = [
+            w for w in words if 315.0 <= w[0] < 398.0 and NON_IO_ADDR_RE.match(w[4])
+        ]
+        non_io_count += len(non_io_addr_words)
+        anchors = sorted([*io_addr_words, *non_io_addr_words], key=lambda w: w[1])
+        for aw in io_addr_words:
             y_top = aw[1] - 4.0
+            # 行的下边界是地址列里紧挨着的下一条地址（不论是不是物理 IO）
+            next_anchor = next((a for a in anchors if a[1] - 4.0 > y_top), None)
             y_bot = (
-                addr_words[idx + 1][1] - 4.0
-                if idx + 1 < len(addr_words)
+                next_anchor[1] - 4.0
+                if next_anchor is not None
                 else page.rect.height - 30.0
             )
             row_words = [
@@ -135,21 +172,24 @@ def _parse_io_pdf_pymupdf(
                 }
             )
 
-    if not entries:
+    explained = len(entries) + (non_io_count if tolerate_non_io else 0)
+    if not entries and explained == 0:
         errors.append(
             _err(filename, 0, "table", "GF_UPLOAD_PDF_UNRECOGNIZED", "PDF 中未提取到任何 %I/%Q 变量行")
         )
-    elif expected_count is not None and len(entries) != expected_count:
-        errors.append(
-            _err(
-                filename,
-                0,
-                "table",
-                "GF_UPLOAD_IO_SILENT_DROP",
-                f"PDF 表头声明 {expected_count} 条变量，实际提取 {len(entries)} 条，拒绝静默丢行",
+    elif expected_count is not None and explained != expected_count:
+        if tolerate_non_io:
+            detail = f"PDF 表头声明 {expected_count} 条变量：物理 IO {len(entries)} 条、非 IO {non_io_count} 条"
+            # 只有“对不上”才报错：多出来的条数可能是版式变化丢了的物理 IO 行，非 IO 变量本身不是问题。
+            detail += (
+                f"，其余 {expected_count - explained} 条未能识别，拒绝静默丢行"
+                if expected_count > explained
+                else "，与表头声明的条数不符"
             )
-        )
-    return entries, errors
+        else:
+            detail = f"PDF 表头声明 {expected_count} 条变量，实际提取 {len(entries)} 条，拒绝静默丢行"
+        errors.append(_err(filename, 0, "table", "GF_UPLOAD_IO_SILENT_DROP", detail))
+    return entries, errors, non_io_count
 
 
 def _parse_db_pdf_pymupdf(
@@ -271,8 +311,10 @@ def _finalize_db_layout(
 def _parse_pdf_text_fallback(
     data: bytes,
     filename: str,
-) -> tuple[list[dict[str, str]], list[dict[str, Any]], list[ReceiptError]]:
-    """当 PyMuPDF 坐标流未命中时，使用文本行回退解析。"""
+    *,
+    tolerate_non_io: bool = False,
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], list[ReceiptError], int]:
+    """当 PyMuPDF 坐标流未命中时，使用文本行回退解析。返回 ``(io_entries, db_structs, errors, non_io_count)``。"""
     text = ""
     try:
         from pypdf import PdfReader
@@ -282,13 +324,13 @@ def _parse_pdf_text_fallback(
     except Exception as exc:
         return [], [], [
             _err(filename, 0, "file", "GF_UPLOAD_PDF_PARSE_FAILED", f"PDF 文本提取失败：{exc}")
-        ]
+        ], 0
 
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return [], [], [
             _err(filename, 0, "file", "GF_UPLOAD_PDF_UNRECOGNIZED", "PDF 不含可提取文本")
-        ]
+        ], 0
 
     joined = "\n".join(lines[:30])
     if DB_HEADER_RE.search(joined):
@@ -308,11 +350,14 @@ def _parse_pdf_text_fallback(
                     rows.append(PdfDbRow(level=lvl, name=name, data_type=dtype, pdf_offset=off))
         if rows:
             structs, errs = _finalize_db_layout(db_name, db_num, rows, filename, [])
-            return [], structs, errs
+            return [], structs, errs, 0
 
     io_entries: list[dict[str, str]] = []
+    non_io_count = 0
     for i in range(len(lines) - 2):
-        if TEXT_TYPES_RE.match(lines[i + 1]) and IO_ADDR_RE.match(lines[i + 2]):
+        if not TEXT_TYPES_RE.match(lines[i + 1]):
+            continue
+        if IO_ADDR_RE.match(lines[i + 2]):
             io_entries.append(
                 {
                     "name": lines[i],
@@ -322,9 +367,11 @@ def _parse_pdf_text_fallback(
                     "comment": "",
                 }
             )
-    if io_entries:
-        return io_entries, [], []
+        elif NON_IO_ADDR_RE.match(lines[i + 2]):
+            non_io_count += 1
+    if io_entries or (tolerate_non_io and non_io_count):
+        return io_entries, [], [], non_io_count
 
     return [], [], [
         _err(filename, 0, "file", "GF_UPLOAD_PDF_UNRECOGNIZED", "无法从 PDF 识别 TIA 变量表或 DB 块结构")
-    ]
+    ], non_io_count

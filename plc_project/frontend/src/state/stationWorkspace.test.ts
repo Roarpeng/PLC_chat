@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blueprintApi,
-  firstTraceDifference,
+  describeAutoBinding,
+  documentParseSummary,
   kukaScans,
+  orderEntriesForPicking,
   parseGatewayDetail,
-  postStation,
-  sameFiles,
   type BlueprintProject,
-  type ReplayResult,
 } from "./stationWorkspace";
 import {
   deriveObjectStates,
@@ -32,23 +31,6 @@ describe("station workspace review", () => {
     vi.restoreAllMocks();
   });
 
-  it("compares all files independently of object insertion order", () => {
-    expect(sameFiles({ a: "one", b: "two" }, { b: "two", a: "one" })).toBe(true);
-    expect(sameFiles({ a: "one" }, { a: "changed" })).toBe(false);
-    expect(sameFiles({ a: "one" }, { a: "one", b: "two" })).toBe(false);
-  });
-
-  it("finds a changed robot command even when the step is unchanged", () => {
-    const first = {
-      trace: [{ step: 54, actions: [{ call: "Robot.RunJob", args: [5, 17] }] }],
-    } as ReplayResult;
-    const second = {
-      trace: [{ step: 54, actions: [{ call: "Robot.RunJob", args: [5, 0] }] }],
-    } as ReplayResult;
-    expect(firstTraceDifference(first, second)).toBe(0);
-    expect(firstTraceDifference(first, first)).toBe(-1);
-  });
-
   it("provides a four-scan battery completion pulse followed by a stable feedback", () => {
     const scans = kukaScans(true) as { status: Record<string, unknown> }[];
     expect(scans.slice(40, 44).every((scan) => scan.status["IO.BattSt_SwapDone"] === true)).toBe(
@@ -59,7 +41,7 @@ describe("station workspace review", () => {
     expect(scans[20].status["Batt.LowPulse"]).toBe(true);
   });
 
-  it("unwraps { ok, data } envelope from blueprintApi and postStation", async () => {
+  it("unwraps { ok, data } envelope from blueprintApi", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/projects/prj-1/conversations") && init?.method === "POST") {
@@ -83,8 +65,8 @@ describe("station workspace review", () => {
     );
     expect(chat).toEqual({ id: "cv-1", title: "换电", scope: "ST60" });
 
-    const preview = await postStation<{ spec_hash: string }>("/preview", { files: {} });
-    expect(preview.spec_hash).toBe("abc123");
+    const workspace = await blueprintApi<{ spec_hash: string }>("prj-1");
+    expect(workspace.spec_hash).toBe("abc123");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -111,6 +93,18 @@ describe("station workspace review", () => {
       name: "GatewayError",
       status: 409,
     });
+  });
+
+  it("summarizes a parsed document as IO variables plus the non-IO variables that were not adopted", () => {
+    // 产品决策：IO 表只采用物理 IO（%I/%Q），中间变量只报数，不阻断流程。
+    expect(documentParseSummary({ io_count: 113, non_io_count: 21, db_count: 0, host_comm_count: 0 })).toBe(
+      "IO 变量 113 个，非 IO 变量 21 个（未采用）",
+    );
+    // 这个字段之前的资料没有：没有非 IO 变量时不多说一句。
+    expect(documentParseSummary({ io_count: 113, db_count: 0, host_comm_count: 0 })).toBe("IO 变量 113 个");
+    expect(documentParseSummary({ io_count: 0, db_count: 1, host_comm_count: 20 })).toBe(
+      "IO 变量 0 个，上位机字段 20 个，DB 契约 1 个",
+    );
   });
 
   it("parses structured GatewayError diagnostics via parseGatewayDetail", () => {
@@ -246,5 +240,67 @@ describe("station workspace review", () => {
       true,
     );
     expect(summarizeIoBinding(record, [])).toContain("FB_Pending 待确认");
+  });
+});
+
+describe("IO picking order and auto-binding summary", () => {
+  const entry = (id: string, name: string, logical_address: string, dir: "I" | "Q") => ({
+    id,
+    name,
+    data_type: "Bool",
+    logical_address,
+    dir,
+    byte: 0,
+    bit: 0,
+    width: "X",
+    comment: "",
+    source_file: "io.xlsx",
+  });
+  const rows = [
+    { signal: "SigA", address: "%I0.0" },
+    { signal: "SigB", address: " %q0.1 " },
+    { signal: "SigC", address: "" },
+    { signal: "SigD", address: "%I0.0" },
+  ];
+
+  it("puts unbound entries first and already-bound ones last, naming who holds them", () => {
+    const entries = [entry("e1", "A", "%I0.0", "I"), entry("e2", "B", "%Q0.1", "Q"), entry("e3", "C", "%I0.1", "I")];
+    expect(orderEntriesForPicking(entries, rows, "SigC")).toEqual({
+      free: [entries[2]],
+      taken: [
+        { entry: entries[0], owner: "SigA、SigD" },
+        { entry: entries[1], owner: "SigB" },
+      ],
+    });
+  });
+
+  it("keeps the signal's own address among the free ones so the dropdown does not jump away", () => {
+    const entries = [entry("e1", "A", "%I0.0", "I"), entry("e3", "C", "%I0.1", "I")];
+    // 只有 SigA 自己占着 %I0.0：对它来说这个点位没被别人占用
+    expect(orderEntriesForPicking(entries, [rows[0]], "SigA")).toEqual({
+      free: [entries[0], entries[1]],
+      taken: [],
+    });
+    // 但同一个地址还有别的信号占着（冲突）：仍然算已占用，并指出是谁
+    expect(orderEntriesForPicking(entries, rows, "SigA").taken).toEqual([
+      { entry: entries[0], owner: "SigD" },
+    ]);
+  });
+
+  it("describes only what the auto binding actually did", () => {
+    expect(describeAutoBinding(null)).toBe("");
+    expect(describeAutoBinding(undefined)).toBe("");
+    expect(describeAutoBinding({ applied: [], skipped: "no_match", spec_hash: "h1" })).toBe("");
+    expect(
+      describeAutoBinding({ applied: [], skipped: "", spec_hash: "h1", error: "规格预检失败" }),
+    ).toBe("自动绑定没有完成：规格预检失败");
+    const rule = { signal: "A", address: "%I0.0", method: "rule" as const, tag_name: "A" };
+    const ai = { signal: "B", address: "%Q0.1", method: "ai" as const, tag_name: "B" };
+    expect(describeAutoBinding({ applied: [rule], skipped: "", spec_hash: "h2" })).toBe(
+      "已自动绑定 1 个（符号名匹配 1 个）",
+    );
+    expect(describeAutoBinding({ applied: [ai, rule, rule], skipped: "", spec_hash: "h3" })).toBe(
+      "已自动绑定 3 个（符号名匹配 2 个、AI 语义 1 个）",
+    );
   });
 });
