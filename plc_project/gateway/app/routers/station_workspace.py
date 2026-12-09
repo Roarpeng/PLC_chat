@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from gateway.app.services.plc import blueprint_docs
+from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
 from plc_engine.af.station.spec import SpecError
@@ -194,6 +195,11 @@ class ReplayCompareIn(BaseModel):
 
 class ViewIn(BaseModel):
     view: dict[str, Any]
+
+
+@router.get("/llm/status")
+def blueprint_llm_status() -> dict[str, Any]:
+    return _response(blueprint_nl.llm_status())
 
 
 @router.get("/projects")
@@ -585,15 +591,59 @@ class BlueprintAnalyzeIn(BaseModel):
     prompt: str
     answers: dict[str, Any] = Field(default_factory=dict)
     use_llm: bool = True
+    require_llm: bool = False
 
 
 class BlueprintGenerateIn(BaseModel):
-    prompt: str
+    prompt: str = ""
     answers: dict[str, Any] = Field(default_factory=dict)
     plan: dict[str, Any] | None = None
     auto_bind_io: bool = True
     use_llm: bool = True
+    require_llm: bool = False
+    assumptions: list[dict[str, Any]] | None = None
     label: str = "自然语言生成蓝图"
+
+
+class IntakeTurnIn(BaseModel):
+    message: str = Field(default="", max_length=6000)
+    selected_options: dict[str, str] = Field(default_factory=dict)
+
+
+class AssumptionsAckIn(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+@router.get("/projects/{project_id}/blueprint/intake")
+def get_blueprint_intake(project_id: str) -> dict[str, Any]:
+    try:
+        return _response(bp.get_intake(project_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 404) from exc
+
+
+@router.post("/projects/{project_id}/blueprint/intake/turn")
+def turn_blueprint_intake(project_id: str, body: IntakeTurnIn) -> dict[str, Any]:
+    try:
+        return _response(bp.intake_turn(project_id, body.message, selected_options=body.selected_options))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.delete("/projects/{project_id}/blueprint/intake")
+def delete_blueprint_intake(project_id: str) -> dict[str, Any]:
+    try:
+        return _response(bp.reset_intake(project_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 404) from exc
+
+
+@router.post("/projects/{project_id}/assumptions/ack")
+def ack_blueprint_assumptions(project_id: str, body: AssumptionsAckIn) -> dict[str, Any]:
+    try:
+        return _response(bp.acknowledge_assumptions(project_id, body.ids))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 404) from exc
 
 
 @router.post("/projects/{project_id}/blueprint/analyze")
@@ -605,6 +655,7 @@ def analyze_blueprint_craft(project_id: str, body: BlueprintAnalyzeIn) -> dict[s
                 body.prompt,
                 answers=body.answers,
                 use_llm=body.use_llm,
+                require_llm=body.require_llm,
             )
         )
     except SpecError as exc:
@@ -622,6 +673,8 @@ def generate_blueprint_craft(project_id: str, body: BlueprintGenerateIn) -> dict
                 plan_override=body.plan,
                 auto_bind_io=body.auto_bind_io,
                 use_llm=body.use_llm,
+                require_llm=body.require_llm,
+                assumptions=body.assumptions,
                 label=body.label,
             )
         )

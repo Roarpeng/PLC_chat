@@ -910,4 +910,10 @@ describe("Physical workstations have no step sequence of their own", () => {
     expect(inProc.inProcessStation).toBe(true);
     expect(inProc.duplicateId).toBe(false);
   });
+
+  it("exposes BlueprintWorkspace without requiring live gateway on static render", () => {
+    const markup = renderToStaticMarkup(<BlueprintWorkspace />);
+    expect(markup).toContain("AF-PLC");
+    expect(markup).toContain("新建");
+  });
 });

@@ -19,22 +19,29 @@ _LINK_PORTS_RE = re.compile(
 )
 _NEXT_STEP_RE = re.compile(r"(?:后继(?:步骤)?|下一步|跳转到?)(?:改为|改成|设为)?\s*(\d+)")
 _WAIT_EXPR_RE = re.compile(r"(?:等待(?:条件)?)(?:改为|改成|设为)\s*[“\"]?([A-Za-z0-9_.!\s\[\]<>=-]+?)[”\"]?$")
+_CODEGEN_FORBIDDEN_RE = re.compile(
+    r"(FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR_INPUT|VAR_OUTPUT|<SW\.Blocks\.|<\?xml\b)",
+    re.IGNORECASE,
+)
 
 
 def llm_status() -> dict[str, Any]:
     """Return current LLM configuration status without exposing secrets."""
+    env_vars = ["DEEPSEEK_API_KEY", "PLC_LLM_BASE_URL", "PLC_LLM_API_KEY", "PLC_LLM_MODEL"]
     settings = llm_settings()
     if not settings:
         return {
             "configured": False,
             "model": "",
             "base_url": "",
-            "reason": "未配置 LLM 端点（PLC_LLM_* / DEEPSEEK_API_KEY），当前使用确定性规则解析",
+            "env_vars": env_vars,
+            "reason": "未配置 LLM（请设置 DEEPSEEK_API_KEY，或完整设置 PLC_LLM_BASE_URL / PLC_LLM_API_KEY / PLC_LLM_MODEL）",
         }
     return {
         "configured": True,
         "model": settings["model"],
         "base_url": settings["base_url"],
+        "env_vars": env_vars,
         "reason": "",
     }
 
@@ -371,6 +378,246 @@ def _scope_defaults(scope: str | dict[str, Any] | None) -> dict[str, Any]:
     if isinstance(scope, str) and scope.startswith("ST"):
         return {"station": scope, "step": None, "link_id": None, "level": "station"}
     return {"station": None, "step": None, "link_id": None, "level": "project"}
+
+
+def _build_rich_workspace_summary(ws: Workspace, scope_info: dict[str, Any]) -> dict[str, Any]:
+    """Build complete structured blueprint summary (roles, shared types, devices, steps, links, guards) for LLM understanding."""
+    type_instances: dict[str, list[str]] = {}
+    for sid, stype in ws.station_types.items():
+        type_instances.setdefault(stype, []).append(sid)
+
+    def _dump_item(val: Any) -> Any:
+        if val is None:
+            return None
+        if hasattr(val, "model_dump"):
+            return val.model_dump(exclude_none=True)
+        return val
+
+    stations_summary: list[dict[str, Any]] = []
+    for sid, st in ws.stations.items():
+        stype = ws.station_types.get(sid, "")
+        stations_summary.append({
+            "station": sid,
+            "name": st.name,
+            "number": st.number,
+            "role": st.role,
+            "location": getattr(st, "location", "") or ws.cell.stations.get(st.number, ""),
+            "station_type": stype,
+            "shared_instances": type_instances.get(stype, [sid]) if stype else [sid],
+            "devices": {
+                dname: {
+                    "driver": dev.driver,
+                    "label": dev.label,
+                    "device_id": getattr(dev, "device_id", ""),
+                    "location": getattr(dev, "location", ""),
+                }
+                for dname, dev in st.devices.items()
+            },
+            "ports": {pname: _dump_item(p) for pname, p in st.ports.items()},
+            "guards": [_dump_item(g) for g in st.guards],
+            "steps": [
+                {
+                    "step": s.step,
+                    "name": s.name,
+                    "do": [_dump_item(stmt) for stmt in s.do],
+                    "wait": s.wait,
+                    "stable_ms": s.stable_ms,
+                    "timeout_ms": s.timeout_ms,
+                    "then": [_dump_item(stmt) for stmt in s.then],
+                    "next": s.next,
+                    "when": [_dump_item(h) for h in s.when],
+                    "on_timeout": _dump_item(s.on_timeout),
+                }
+                for s in st.steps
+            ],
+        })
+    return {
+        "scope": scope_info,
+        "links": {lid: _dump_item(lk) for lid, lk in ws.cell.links.items()},
+        "handshakes": {hid: _dump_item(hs) for hid, hs in ws.cell.handshakes.items()},
+        "components": list(ws.cell.components.keys()),
+        "problems": list(ws.cell.problems.keys()),
+        "stations": stations_summary,
+    }
+
+
+def _llm_understand_intent(
+    ws: Workspace,
+    prompt: str,
+    scope_info: dict[str, Any],
+    *,
+    history: list[dict[str, Any]] | None = None,
+    pending_intent: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """LLM-first intent understanding producing IntentEnvelope JSON (strictly forbids SCL/XML code)."""
+    status = llm_status()
+    settings = llm_settings()
+    if not status["configured"] or not settings:
+        return None, status
+
+    summary = _build_rich_workspace_summary(ws, scope_info)
+    system = (
+        "你是 AF-PLC 蓝图工作台的修改意图理解守门员。你的职责是**充分理解用户自然语言修改意图后，再映射为结构化蓝图操作 JSON**。\n"
+        "严格红线：\n"
+        "1. 严禁输出任何 SCL、LAD、XML 代码或变量强制写命令。\n"
+        "2. 若指令中有任何分句/需求你无法映射为确定操作，必须填入 `unmapped_clauses` 并追问，绝不允许静默忽略后半句！\n"
+        "3. 若定位有歧义（如未说明工站/步骤且上下文不唯一）或缺少关键数值参数，填入 `ambiguities` / `missing_slots` / `questions`。\n"
+        "4. 允许输出多个原子操作（放入 `operations` 列表，支持跨工站/多步骤复合修改）；单步改参数优先用 kind='step' 或 'edit_step'，加设备用 kind='add_device'。\n"
+        "可用 operation 格式：\n"
+        '- {"kind": "step", "station": "ST01", "step": 10, "changes": {"name": "...", "wait": "...", "stable_ms": 500, "timeout_ms": 3000, "next": 20}}\n'
+        '- {"kind": "edit_step", "station": "ST01", "step": 10, "changes": {"do": [...], "then": [...], "when": [...], "on_timeout": {...}}, "guards": [...]}\n'
+        '- {"kind": "insert_step", "station": "ST01", "after_step": 10, "new_step": {"step": 15, "name": "...", "wait": "...", "timeout_ms": 5000, "next": 20}}\n'
+        '- {"kind": "delete_step", "station": "ST01", "step": 15}\n'
+        '- {"kind": "link", "id": "Link_...", "source": "ST00.X", "target": "ST01.Y", "relation": "...", "role": "request|ack|interlock|data"}\n'
+        '- {"kind": "unlink", "id": "Link_..."}\n'
+        '- {"kind": "add_device", "station": "ST01", "prompt": "...", "driver": "...", "label": "...", "device_id": "...", "location": "..."}\n'
+        '- {"kind": "update_device", "station": "ST01", "device": "Cyl", "device_id": "...", "location": "...", "label": "..."}\n'
+        "仅输出合法 JSON 对象：\n"
+        '{"understood_summary": "用简洁工程语言复述你理解的完整修改目标", "operations": [...], '
+        '"ambiguities": [{"text": "...", "reason": "..."}], "missing_slots": ["..."], '
+        '"unmapped_clauses": ["..."], "questions": ["需要向工程师确认的具体问题"], '
+        '"candidates": [{"station": "ST01", "step": 10, "name": "...", "behavior_diff": "..."}]}'
+    )
+    user = json.dumps(
+        {
+            "prompt": prompt,
+            "pending_intent": pending_intent or {},
+            "recent_history": (history or [])[-6:],
+            "workspace": summary,
+        },
+        ensure_ascii=False,
+    )
+    last_err = "LLM 输出未通过结构校验"
+    for _ in range(2):
+        try:
+            raw, _usage = chat_completion_raw(
+                [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                settings,
+                timeout_s=25.0,
+                max_tokens=1400,
+                json_mode=True,
+            )
+            if _CODEGEN_FORBIDDEN_RE.search(raw or ""):
+                last_err = "LLM 返回包含原始 PLC 代码片段，已被安全边界拒绝"
+                continue
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and "operations" in parsed:
+                return parsed, status
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"LLM 调用或解析异常：{str(exc)[:180]}"
+            continue
+    return None, {**status, "error": last_err}
+
+
+def _validate_and_classify_operations(
+    ws: Workspace,
+    raw_ops: Any,
+) -> tuple[list[dict[str, Any]], list[str], str, list[str], list[str], list[dict[str, Any]]]:
+    """Deterministically validate LLM-proposed operations and classify risk impact."""
+    if not isinstance(raw_ops, list):
+        return [], ["LLM 未给出结构化操作列表"], "low", [], [], []
+
+    type_instances: dict[str, list[str]] = {}
+    for sid, stype in ws.station_types.items():
+        type_instances.setdefault(stype, []).append(sid)
+
+    allowed_kinds = {
+        "step", "edit_step", "insert_step", "delete_step",
+        "link", "unlink", "add_device", "update_device",
+    }
+    validated: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    candidates: list[dict[str, Any]] = []
+    impact_reasons: list[str] = []
+    affected_stations: set[str] = set()
+    high_impact = False
+
+    for idx, item in enumerate(raw_ops):
+        if not isinstance(item, dict):
+            gaps.append(f"第 {idx + 1} 项操作格式无效")
+            continue
+        kind = str(item.get("kind") or "")
+        if kind not in allowed_kinds:
+            gaps.append(f"不支持的操作类型 {kind!r}")
+            continue
+
+        if kind in {"step", "edit_step", "insert_step", "delete_step", "add_device", "update_device"}:
+            sid = str(item.get("station") or "").strip()
+            if sid not in ws.stations:
+                gaps.append(f"目标工站 {sid or '(未指定)'} 不存在，请从现有工站中选择")
+                for real_sid, st in ws.stations.items():
+                    candidates.append({"station": real_sid, "step": 0, "name": st.name, "behavior_diff": f"{real_sid} · {st.name}"})
+                continue
+            st = ws.stations[sid]
+            stype = ws.station_types.get(sid, "")
+            siblings = type_instances.get(stype, [sid]) if stype else [sid]
+            affected_stations.update(siblings)
+            if len(siblings) > 1:
+                high_impact = True
+                reason = f"修改共享工位类型 {stype}，将同步影响 {len(siblings)} 个实例（{', '.join(siblings)}）"
+                if reason not in impact_reasons:
+                    impact_reasons.append(reason)
+            if st.role == "process":
+                high_impact = True
+                reason = f"修改逻辑调度节点 {sid}（{st.name}）的流程协同逻辑"
+                if reason not in impact_reasons:
+                    impact_reasons.append(reason)
+
+            step_nos = {s.step for s in st.steps}
+            if kind in {"step", "edit_step", "delete_step"}:
+                step_no = item.get("step")
+                if step_no is None or int(step_no) not in step_nos:
+                    gaps.append(f"{sid} 中不存在步骤 {step_no!r}，请明确具体步号")
+                    for s in st.steps[:6]:
+                        candidates.append({"station": sid, "step": s.step, "name": s.name, "behavior_diff": f"{sid} · 步 {s.step} · {s.name}"})
+                    continue
+            if kind == "delete_step":
+                high_impact = True
+                impact_reasons.append(f"删除 {sid} 的步骤 {item.get('step')}")
+            if kind == "edit_step":
+                changes = item.get("changes") or {}
+                if "guards" in item or (isinstance(changes, dict) and (set(changes) & {"on_timeout", "when"})):
+                    high_impact = True
+                    impact_reasons.append(f"修改 {sid} 步骤 {item.get('step')} 的守卫/超时报警或跳转条件")
+            if kind == "add_device" and st.role == "process":
+                driver = str(item.get("driver") or "").strip()
+                if driver and driver not in {"robot_job", "monitor"}:
+                    gaps.append(f"调度节点 {sid} 禁止挂载底层物理设备（{driver}），请选择物理工位")
+                    for real_sid, real_st in ws.stations.items():
+                        if real_st.role != "process":
+                            candidates.append({"station": real_sid, "step": 0, "name": real_st.name, "behavior_diff": f"物理工位 {real_sid} · {real_st.name}"})
+                    continue
+            if kind == "update_device":
+                dev_name = str(item.get("device") or "").strip()
+                if dev_name not in st.devices:
+                    gaps.append(f"工站 {sid} 中不存在设备 {dev_name!r}")
+                    continue
+        elif kind == "unlink":
+            lid = str(item.get("id") or "")
+            if lid not in ws.cell.links:
+                gaps.append(f"站间连线 {lid!r} 不存在")
+                continue
+            high_impact = True
+            impact_reasons.append(f"断开站间协作连线 {lid}")
+        elif kind == "link":
+            high_impact = True
+            impact_reasons.append(f"新增站间连线 {item.get('source')} → {item.get('target')}")
+            src_sid = str(item.get("source") or "").split(".")[0]
+            tgt_sid = str(item.get("target") or "").split(".")[0]
+            if src_sid in ws.stations:
+                affected_stations.add(src_sid)
+            if tgt_sid in ws.stations:
+                affected_stations.add(tgt_sid)
+
+        validated.append(item)
+
+    if len(validated) > 1 or len(affected_stations) > 1:
+        high_impact = True
+        if not any("复合" in r for r in impact_reasons):
+            impact_reasons.append(f"涉及 {len(validated)} 项关联操作 / {len(affected_stations) or 1} 个工站")
+
+    dedup_reasons = list(dict.fromkeys(impact_reasons))
+    return validated, gaps, ("high" if high_impact else "low"), dedup_reasons, sorted(affected_stations), candidates
 
 
 def _llm_fallback(
@@ -719,21 +966,120 @@ def resolve_nl_intent(
     operation: dict[str, Any],
     scope: str | dict[str, Any] | None = "project",
     registry_text: str = "",
+    *,
+    history: list[dict[str, Any]] | None = None,
+    pending_intent: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Resolve explicit or natural-language operations into deterministic blueprint edits or clarify prompts."""
+    """Resolve explicit or natural-language operations into deterministic blueprint edits, confirm_plan, or clarify."""
     kind = operation.get("kind", "step")
     explicit_kinds = {
         "import_files", "restore", "edit_step", "insert_step", "delete_step",
         "reorder_steps", "set_step_exits", "link", "unlink", "update_link", "upsert_port",
-        "delete_port", "upsert_handshake", "delete_handshake", "bind_io", "add_device", "batch",
+        "delete_port", "upsert_handshake", "delete_handshake", "bind_io",
+        "add_device", "update_device", "batch",
     }
     if kind in explicit_kinds:
         return {"status": "resolved", "operation": operation, "llm_status": llm_status()}
 
     scope_info = _scope_defaults(scope)
     prompt = str(operation.get("prompt") or "").strip()
+    require_llm = bool(operation.get("require_llm"))
+    use_llm_gate = require_llm or bool(operation.get("use_llm"))
 
-    # Multi-clause partial-proposal support for compound NL requests (`;` / `；`)
+    if require_llm and llm_settings() is None:
+        return {
+            "status": "llm_required",
+            "message": "当前未配置 LLM，无法理解自由自然语言修改指令。请先配置 DEEPSEEK_API_KEY 或 PLC_LLM_*，或使用右侧步骤表单 / 快捷添加元件。",
+            "llm_status": llm_status(),
+        }
+
+    # LLM-first understanding gate when explicitly requested (e.g. from Blueprint UI composer)
+    if ws is not None and files and use_llm_gate and llm_settings() is not None:
+        envelope, u_status = _llm_understand_intent(
+            ws,
+            prompt,
+            scope_info,
+            history=history,
+            pending_intent=pending_intent,
+        )
+        if envelope is None:
+            if require_llm:
+                return {
+                    "status": "llm_required",
+                    "message": str(u_status.get("error") or "LLM 语义解析失败，请重试或使用步骤表单精确修改。"),
+                    "llm_status": u_status,
+                }
+        else:
+            understood = str(envelope.get("understood_summary") or prompt).strip()
+            ambiguities = [a for a in (envelope.get("ambiguities") or []) if a]
+            missing_slots = [str(x) for x in (envelope.get("missing_slots") or []) if str(x).strip()]
+            unmapped = [str(x) for x in (envelope.get("unmapped_clauses") or []) if str(x).strip()]
+            questions = [str(q) for q in (envelope.get("questions") or []) if str(q).strip()]
+            raw_candidates = [c for c in (envelope.get("candidates") or []) if isinstance(c, dict)]
+
+            validated_ops, val_gaps, impact_level, impact_reasons, affected_stations, val_candidates = (
+                _validate_and_classify_operations(ws, envelope.get("operations") or [])
+            )
+            all_unmapped = list(dict.fromkeys(unmapped + val_gaps))
+            all_candidates = raw_candidates or val_candidates
+
+            if ambiguities or missing_slots or all_unmapped or not validated_ops:
+                clarify_parts = []
+                if questions:
+                    clarify_parts.append("；".join(questions))
+                if all_unmapped:
+                    clarify_parts.append(f"以下意图尚未能确定映射：{'；'.join(all_unmapped)}")
+                if missing_slots:
+                    clarify_parts.append(f"缺少参数：{', '.join(missing_slots)}")
+                message = "。".join(clarify_parts) or "尚未完全理解您的修改意图，请进一步说明或选择目标步骤。"
+                return {
+                    "status": "clarify",
+                    "understood_summary": understood,
+                    "message": message,
+                    "questions": questions,
+                    "ambiguities": ambiguities,
+                    "missing_slots": missing_slots,
+                    "unmapped_clauses": all_unmapped,
+                    "candidates": all_candidates,
+                    "pending_intent": {
+                        "original_prompt": prompt,
+                        "understood_summary": understood,
+                        "partial_operations": validated_ops,
+                        "questions": questions,
+                        "missing_slots": missing_slots,
+                        "unmapped_clauses": all_unmapped,
+                    },
+                    "llm_status": u_status,
+                }
+
+            for op in validated_ops:
+                op.setdefault("prompt", prompt)
+
+            if impact_level == "high" and not operation.get("confirmed_plan"):
+                return {
+                    "status": "confirm_plan",
+                    "understood_summary": understood,
+                    "operations": validated_ops,
+                    "impact_level": impact_level,
+                    "impact_reasons": impact_reasons,
+                    "affected_stations": affected_stations,
+                    "message": f"该修改影响范围较大（{'；'.join(impact_reasons)}），请先确认执行计划后再生成变更提案。",
+                    "llm_status": u_status,
+                }
+
+            effective_op = (
+                validated_ops[0]
+                if len(validated_ops) == 1
+                else {"kind": "batch", "operations": validated_ops, "prompt": prompt}
+            )
+            return {
+                "status": "resolved",
+                "operation": effective_op,
+                "understood_summary": understood,
+                "llm_status": u_status,
+            }
+
+    # Multi-clause partial-proposal support for compound NL requests (`;` / `；`) when offline/rule mode
     if kind == "nl" and files and any(sep in prompt for sep in ("；", ";")):
         clauses = [c.strip() for c in re.split(r"[；;]+", prompt) if c.strip()]
         if len(clauses) > 1:

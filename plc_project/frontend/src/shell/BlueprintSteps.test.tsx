@@ -124,6 +124,71 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     expect(html).toContain("像物理 IO 但写法不合法");
   });
 
+  it("renders LLM-required banner, 5-domain completeness, blocking gaps and gates generate CTA in interview mode", () => {
+    const htmlUnconfigured = renderToStaticMarkup(
+      <BlueprintStepIntake
+        prompt=""
+        onPromptChange={vi.fn()}
+        answers={{}}
+        onSelectAnswer={vi.fn()}
+        analysis={null}
+        documents={[]}
+        facts={null}
+        busy={false}
+        hasBlueprint={false}
+        llmStatus={{
+          configured: false,
+          model: "",
+          base_url: "",
+          reason: "请配置 DEEPSEEK_API_KEY",
+        }}
+        intakeSession={{
+          session_id: "s1",
+          project_id: "p1",
+          turn_count: 1,
+          messages: [
+            { role: "user", content: "做两个工具位" },
+            { role: "assistant", content: "请确认安全停机方式" },
+          ],
+          spec: {},
+          domain_status: {
+            architecture: "complete",
+            stations: "complete",
+            devices: "complete",
+            safety: "incomplete",
+            interfaces: "assumed",
+          },
+          blocking_gaps: [
+            {
+              id: "gap_safety",
+              domain: "safety",
+              question: "安全门打开后如何停机？",
+              reason: "决定 stop_step 生成",
+              options: [{ id: "stop", label: "受控停机", value: "stop_step=900" }],
+            },
+          ],
+          assumptions: [{ id: "asm1", domain: "devices", field: "timeout_ms", label: "气缸超时默认 5000ms", value: 5000 }],
+          ready_to_generate: false,
+          completeness_pct: 75,
+        }}
+        onIntakeTurn={vi.fn(async () => {})}
+        onRefreshLlm={vi.fn(async () => {})}
+        onAnalyze={vi.fn(async () => {})}
+        onGenerate={vi.fn(async () => {})}
+        onUploadDocument={vi.fn(async () => {})}
+        onDeleteDocument={vi.fn(async () => {})}
+        onGoStep={vi.fn()}
+      />,
+    );
+
+    expect(htmlUnconfigured).toContain("需要配置 LLM 才能进行工艺引导与蓝图理解");
+    expect(htmlUnconfigured).toContain("重新检测 LLM");
+    expect(htmlUnconfigured).toContain("完备度 75%");
+    expect(htmlUnconfigured).toContain("安全门打开后如何停机？");
+    expect(htmlUnconfigured).toContain("气缸超时默认 5000ms");
+    expect(htmlUnconfigured).toContain("2. 确认逻辑并生成 AF V3.0 蓝图");
+  });
+
   it("renders BlueprintStepBinding with auto-bound labels and unbound-first address options", () => {
     const entry = (id: string, name: string, logical_address: string, dir: "I" | "Q", comment: string) => ({
       id,

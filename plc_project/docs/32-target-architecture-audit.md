@@ -47,3 +47,22 @@
 | **前端构建与单元测试** | `npm run build` (`tsc -b && vite build`) + `vitest run` 全部通过 | 覆盖调度节点防错、重复设备 ID 拦截、数值型错误兼容、`resolvedAlarm` 渲染 |
 
 > **宿主仿真环境说明**：本机 Windows 宿主的 TIA Portal V19 + PLCSIM Advanced 8.0 在实机联调 `Softbus` 下载阶段，于 S7/SZL 通信协商处收到仿真器虚拟网卡复位（TCP RST `169.254.x.x`，详见[工作台验收记录 §1.6](file:///c:/Users/vboxuser/Desktop/Project/Code/PLC_chat/plc_project/docs/30-blueprint-workbench.md)）；该问题属于本机 Defender/ATP 或 PLCSIM 组件环境约束，在线 OPC UA 监控闭环已通过真实 `asyncua.Server` 本地环回实测验证逻辑正确性。
+
+---
+
+## 5. 多轮 LLM 工艺引导与蓝图修改理解门禁（2026-12-09）
+
+为解决「新建项目首句不完整、直接猜着生成」与「蓝图内 NL 修改被正则抢跑吞掉语义」的问题，全栈补齐以下三项能力（仍严格遵守 **AI 严禁直出 SCL/LAD/XML 代码**）：
+
+1. **LLM 配置透明化与未配置阻断指引**：
+   - `llm_explain.py` `llm_settings()` 同步探测进程与 Windows 注册表持久环境变量（`DEEPSEEK_API_KEY` 与 `PLC_LLM_*`）；`station_workspace.py` 新增 `GET /api/v1/plc/af-workspace/llm/status`。
+   - 前端顶栏展示模型徽章（或「LLM 未配置 · 查看指引」）；未配置时，Step 1 引导与 Step 2 自由自然语言修改返回 `llm_required` 明确提示配置 LLM，同时保留图形步骤表单与快捷「+ 添加元件」（`kind: "add_device"`）离线可用。
+2. **Step 1 槽位驱动多轮 LLM 工艺访谈（[blueprint_intake.py](file:///c:/Users/vboxuser/Desktop/Project/Code/PLC_chat/plc_project/gateway/app/services/plc/blueprint_intake.py)）**：
+   - 提供 `GET/POST/DELETE /projects/{id}/blueprint/intake*` 与 `POST /projects/{id}/assumptions/ack`，持久化 `intake_session.json`。
+   - 将工艺完备度拆解为 **架构与调度 / 物理工位 / 共享驱动与 ID / 安全与异常 / 外部接口** 5 个域，叠加后端确定性 L1 校验（如多站结构、`fault_reaction`、合法标准驱动），阻塞缺口未消前禁用生成；L2 非阻塞假设（`assumptions`）持久化进 `meta.json` 并在第 ② 步顶部展示供确认。
+3. **Step 2 LLM 优先理解门禁 + 高影响两步确认（[blueprint_nl.py](file:///c:/Users/vboxuser/Desktop/Project/Code/PLC_chat/plc_project/gateway/app/services/plc/blueprint_nl.py)、[blueprint_projects.py](file:///c:/Users/vboxuser/Desktop/Project/Code/PLC_chat/plc_project/gateway/app/services/plc/blueprint_projects.py)）**：
+   - UI 自由 NL 修改携带 `require_llm: true, use_llm: true`，先走 `_llm_understand_intent` 获取 `IntentEnvelope`（传入完整工位 `role`、`shared_instances`、设备与步序）；遇到 `ambiguities`、`missing_slots`、`unmapped_clauses` 或幻觉校验未通过时整条拦截为 `clarify` 并保存 `pending_intent` 支持多轮续接，禁止静默丢句。
+   - `_validate_and_classify_operations` 识别高影响修改（共享工位类型多实例、`role: "process"` 调度节点、跨站/多步 `batch`、删步、守卫/报警/连线修改）时先返回 `confirm_plan` 计划卡，待人工确认后再生成草案并进入右侧 Diff 审查抽屉。
+4. **验证结果（2026-12-09）**：
+   - 守卫 / 多轮引导 / NL 理解门禁测试：`20 passed`；AF 核心 / 环回 / 契约：`229 passed`；前端构建 `0 错误` + Vitest `88 passed`。
+   - 本地 Microsoft Edge（`edge-devtools` MCP）实测 `1440×900` 与窄视口：Console 0 报错、73/73 网络请求全 200（真实 `deepseek-flash` 引导返回完备度 35% + 3 项 L1 追问 + L2 假设），零横向溢出。

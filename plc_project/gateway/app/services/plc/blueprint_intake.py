@@ -1,0 +1,544 @@
+"""Slot-driven multi-turn LLM intake interview for clarifying new PLC blueprint logic.
+
+AI 在此仅作为工艺逻辑访谈与结构化澄清助手，严禁输出 SCL/LAD/XML 代码；
+最终蓝图与 PLC 程序完全由后端确定性合成与编译器生成。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer
+from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
+from plc_engine.af.station.spec import SpecError
+
+DOMAINS: tuple[str, ...] = ("architecture", "stations", "devices", "safety", "interfaces")
+_CODEGEN_FORBIDDEN_RE = re.compile(
+    r"(FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR_INPUT|VAR_OUTPUT|<SW\.Blocks\.|<\?xml\b)",
+    re.IGNORECASE,
+)
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _default_spec() -> dict[str, Any]:
+    return {
+        "project_summary": "",
+        "structure": None,
+        "process": None,
+        "stations": [],
+        "calls": [],
+        "safety": {
+            "inputs": {},
+            "outputs": {},
+            "fault_reaction": None,
+            "homing": "",
+        },
+        "host": {"notes": ""},
+    }
+
+
+def _empty_session(project_id: str) -> dict[str, Any]:
+    return {
+        "session_id": uuid.uuid4().hex[:12],
+        "project_id": project_id,
+        "turn_count": 0,
+        "messages": [],
+        "spec": _default_spec(),
+        "domain_status": {d: "incomplete" for d in DOMAINS},
+        "blocking_gaps": [],
+        "assumptions": [],
+        "ready_to_generate": False,
+        "completeness_pct": 0,
+        "preview_analysis": None,
+        "updated_at": _now_iso(),
+    }
+
+
+def _session_path(project_root: Path) -> Path:
+    return project_root / "intake_session.json"
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    if not path.exists():
+        return copy.deepcopy(default)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return copy.deepcopy(default)
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def get_intake_session(project_id: str, project_root: Path) -> dict[str, Any]:
+    session = _read_json(_session_path(project_root), None)
+    if not isinstance(session, dict):
+        session = _empty_session(project_id)
+    return session
+
+
+def reset_intake_session(project_id: str, project_root: Path) -> dict[str, Any]:
+    session = _empty_session(project_id)
+    _write_json(_session_path(project_root), session)
+    return session
+
+
+def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(current)
+    if not isinstance(patch, dict):
+        return merged
+    if isinstance(patch.get("project_summary"), str) and patch["project_summary"].strip():
+        merged["project_summary"] = patch["project_summary"].strip()
+    structure = patch.get("structure")
+    if isinstance(structure, str) and structure.strip().lower() in {"process", "line"}:
+        merged["structure"] = structure.strip().lower()
+    if isinstance(patch.get("process"), dict) and patch["process"]:
+        merged["process"] = copy.deepcopy(patch["process"])
+    if isinstance(patch.get("stations"), list) and patch["stations"]:
+        merged["stations"] = copy.deepcopy(patch["stations"])
+    if isinstance(patch.get("calls"), list) and patch["calls"]:
+        merged["calls"] = copy.deepcopy(patch["calls"])
+    if isinstance(patch.get("safety"), dict):
+        safety = merged.setdefault("safety", {})
+        p_safety = patch["safety"]
+        if isinstance(p_safety.get("inputs"), dict):
+            safety.setdefault("inputs", {}).update(p_safety["inputs"])
+        if isinstance(p_safety.get("outputs"), dict):
+            safety.setdefault("outputs", {}).update(p_safety["outputs"])
+        reaction = p_safety.get("fault_reaction")
+        if isinstance(reaction, str) and reaction.strip().lower() in {"abort", "stop"}:
+            safety["fault_reaction"] = reaction.strip().lower()
+        if isinstance(p_safety.get("homing"), str) and p_safety["homing"].strip():
+            safety["homing"] = p_safety["homing"].strip()
+    if isinstance(patch.get("host"), dict):
+        merged.setdefault("host", {}).update(patch["host"])
+    return merged
+
+
+def _merge_assumptions(
+    existing: list[dict[str, Any]],
+    incoming: list[Any],
+) -> list[dict[str, Any]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in existing:
+        if isinstance(item, dict) and item.get("id"):
+            by_id[str(item["id"])] = dict(item)
+    for idx, raw in enumerate(incoming):
+        if not isinstance(raw, dict):
+            continue
+        aid = str(raw.get("id") or f"assumption_{len(by_id) + idx + 1}")
+        prev = by_id.get(aid, {})
+        by_id[aid] = {
+            "id": aid,
+            "domain": str(raw.get("domain") or prev.get("domain") or "devices"),
+            "field": str(raw.get("field") or prev.get("field") or aid),
+            "label": str(raw.get("label") or prev.get("label") or aid),
+            "value": raw.get("value", prev.get("value", "")),
+            "confirmed": bool(raw.get("confirmed", prev.get("confirmed", False))),
+        }
+    return list(by_id.values())
+
+
+def _normalize_gap(raw: Any, idx: int) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    question = str(raw.get("question") or "").strip()
+    if not question:
+        return None
+    domain = str(raw.get("domain") or "stations").strip().lower()
+    if domain not in DOMAINS:
+        domain = "stations"
+    options_out: list[dict[str, str]] = []
+    for o_idx, opt in enumerate(raw.get("options") or []):
+        if isinstance(opt, dict) and str(opt.get("label") or "").strip():
+            oid = str(opt.get("id") or f"opt_{o_idx + 1}")
+            options_out.append({
+                "id": oid,
+                "label": str(opt["label"]).strip(),
+                "value": str(opt.get("value") or opt["label"]).strip(),
+            })
+    return {
+        "id": str(raw.get("id") or f"gap_{domain}_{idx + 1}"),
+        "domain": domain,
+        "question": question,
+        "reason": str(raw.get("reason") or "").strip(),
+        "options": options_out[:4],
+    }
+
+
+def _validate_intake_state(
+    spec: dict[str, Any],
+    llm_gaps: list[Any],
+    assumptions: list[dict[str, Any]],
+    catalog_drivers: set[str],
+) -> tuple[list[dict[str, Any]], dict[str, str], int, bool]:
+    """Deterministically enforce L1 blocking gaps and compute 5-domain completeness."""
+    gaps: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, raw in enumerate(llm_gaps):
+        item = _normalize_gap(raw, idx)
+        if item and item["id"] not in seen_ids:
+            seen_ids.add(item["id"])
+            gaps.append(item)
+
+    stations = [s for s in (spec.get("stations") or []) if isinstance(s, dict)]
+    structure = spec.get("structure")
+    has_multi_instance = any(len(s.get("instances") or []) > 1 for s in stations)
+    if not stations and not any(g["domain"] == "stations" for g in gaps):
+        gaps.append({
+            "id": "gap_stations_list",
+            "domain": "stations",
+            "question": "请描述单元内有哪些物理工位及各自承担的工艺动作？",
+            "reason": "必须至少确定 1 个物理工位及其动作逻辑后，才能生成 AF V3.0 蓝图。",
+            "options": [
+                {"id": "single_loading", "label": "单工位上下料/装配", "value": "包含 1 个物理工位 ST01 负责上料、定位夹紧与检测"},
+                {"id": "process_multi", "label": "调度节点 + 同型多工位", "value": "ST00 调度节点协调 2 个同型物理工位 ST01/ST02"},
+            ],
+        })
+
+    if (len(stations) >= 2 or has_multi_instance) and structure not in {"process", "line"}:
+        if not any(g["domain"] == "architecture" for g in gaps):
+            gaps.append({
+                "id": "gap_architecture_structure",
+                "domain": "architecture",
+                "question": "多个物理工位之间应如何组织协作？",
+                "reason": "调度节点只负责串联/调度，不直接操作底层；流水线则由相邻工位直接握手。",
+                "options": [
+                    {"id": "process", "label": "调度节点 + 物理工位", "value": "采用 ST00 逻辑调度节点统一串联协调各物理工位"},
+                    {"id": "line", "label": "相邻工位直接握手", "value": "按工艺顺序由上一工位完成信号触发下一工位"},
+                ],
+            })
+
+    all_devices = [d for s in stations for d in (s.get("devices") or []) if isinstance(d, dict)]
+    unknown_drivers = [
+        str(d.get("driver") or "")
+        for d in all_devices
+        if str(d.get("driver") or "") not in catalog_drivers
+    ]
+    if stations and (not all_devices or unknown_drivers):
+        if not any(g["domain"] == "devices" for g in gaps):
+            gaps.append({
+                "id": "gap_devices_cm",
+                "domain": "devices",
+                "question": (
+                    f"存在未匹配标准驱动的设备（{', '.join(unknown_drivers)}），请确认具体执行元件类型。"
+                    if unknown_drivers
+                    else "请为每个物理工位补充主要执行元件（如气缸、伺服轴、光电传感器、视觉等）。"
+                ),
+                "reason": "相同元器件将共用只读标准驱动 FB 并分配全局唯一设备编号（device_id）。",
+                "options": [
+                    {"id": "cyl_sensor", "label": "气缸 + 到位传感器", "value": "每个物理工位配置双控气缸(actuator_2pos)与光电到位传感器(digital_sensor)"},
+                    {"id": "servo_cyl", "label": "伺服轴 + 夹紧气缸", "value": "配置单轴运动(motion_axis)与夹紧气缸(actuator_2pos)"},
+                ],
+            })
+
+    safety = spec.get("safety") or {}
+    if not safety.get("fault_reaction") and not any(g["domain"] == "safety" for g in gaps):
+        gaps.append({
+            "id": "gap_safety_reaction",
+            "domain": "safety",
+            "question": "发生急停、安全门触发或步序超时时，工位应采取哪种安全停机策略？",
+            "reason": "决定每个工位是否生成受控停机路径（stop_step）与安全接口（EStopOk/SafetyDoorClosed）。",
+            "options": [
+                {"id": "stop", "label": "受控停机 (stop_step)", "value": "安全触发时安全完成当前关键动作后停在安全停机步（推荐）"},
+                {"id": "abort", "label": "立即中止 (abort)", "value": "安全或报警触发后立即切换至 Aborting/Aborted 并复位输出"},
+            ],
+        })
+
+    gaps = gaps[:3]
+    domain_status: dict[str, str] = {}
+    gap_domains = {g["domain"] for g in gaps}
+    assumption_domains = {a.get("domain") for a in assumptions if not a.get("confirmed")}
+
+    for dom in DOMAINS:
+        if dom in gap_domains:
+            domain_status[dom] = "incomplete"
+        elif dom in assumption_domains:
+            domain_status[dom] = "assumed"
+        elif dom == "architecture":
+            domain_status[dom] = "complete" if (structure in {"process", "line"} or len(stations) == 1) else "incomplete"
+        elif dom == "stations":
+            domain_status[dom] = "complete" if stations else "incomplete"
+        elif dom == "devices":
+            domain_status[dom] = "complete" if (all_devices and not unknown_drivers) else "incomplete"
+        elif dom == "safety":
+            domain_status[dom] = "complete" if safety.get("fault_reaction") else "incomplete"
+        else:
+            domain_status[dom] = "assumed" if (spec.get("host") or {}).get("notes") == "" else "complete"
+
+    score_map = {"complete": 1.0, "assumed": 0.75, "incomplete": 0.0}
+    pct = round(sum(score_map[v] for v in domain_status.values()) / len(DOMAINS) * 100)
+    ready = len(gaps) == 0 and bool(stations) and bool(all_devices) and not unknown_drivers
+    return gaps, domain_status, pct, ready
+
+
+def _build_preview_analysis(
+    spec: dict[str, Any],
+    prompt_text: str,
+    facts: dict[str, Any] | None,
+    project_name: str,
+    registry_text: str,
+) -> dict[str, Any] | None:
+    if not (spec.get("stations") or []):
+        return None
+    structure = spec.get("structure") or "line"
+    safety = spec.get("safety") or {}
+    answers = {
+        "structure_mode": structure,
+        "safety_reaction": safety.get("fault_reaction") or "abort",
+    }
+    raw_plan = {
+        "project_summary": spec.get("project_summary") or prompt_text,
+        "structure": structure,
+        "process": spec.get("process") or {"name": "单元调度"},
+        "stations": spec.get("stations") or [],
+        "calls": spec.get("calls") or [],
+        "safety": {
+            "inputs": safety.get("inputs") or {},
+            "outputs": safety.get("outputs") or {},
+        },
+    }
+    normalized = blueprint_synthesizer._normalize_llm_plan(
+        raw_plan,
+        prompt_text,
+        facts,
+        answers,
+        project_name or "AF_Cell",
+        registry_text,
+    )
+    return {
+        "status": "analyzed",
+        "source": "llm",
+        "project_summary": normalized["project_summary"],
+        "af_version": "3.0",
+        "structure": normalized.get("structure", structure),
+        "process": normalized.get("process"),
+        "calls": normalized.get("calls") or [],
+        "stations": [
+            {
+                "id": st["id"],
+                "number": st["number"],
+                "name": st["name"],
+                "unit": st["unit"],
+                "em_index": st.get("em_index"),
+                "shared": st.get("shared", False),
+                "stop_step": st.get("stop_step"),
+                "fault_step": st.get("fault_step", 999),
+                "instances": st.get("instances") or [],
+                "services": [
+                    {
+                        "key": svc["key"],
+                        "device": svc["device"],
+                        "name": svc["name"],
+                        "title": svc["title"],
+                        "phase": svc["phase"],
+                    }
+                    for svc in st.get("services") or []
+                ],
+                "devices": [
+                    {
+                        "id": d["id"],
+                        "driver": d["driver"],
+                        "label": d["label"],
+                        "io_pins": d["io_pins"],
+                    }
+                    for d in st["devices"]
+                ],
+            }
+            for st in normalized["stations"]
+        ],
+        "handshakes": normalized["handshakes"],
+        "safety": normalized["safety"],
+        "allocations": normalized.get("allocations") or {},
+        "host_params": normalized["host_params"],
+        "host_status": normalized["host_status"],
+        "matched_io_preview": normalized["matched_io_preview"],
+        "device_preview": normalized.get("device_preview") or [],
+        "clarifications": normalized.get("clarifications") or [],
+        "plan": normalized,
+    }
+
+
+def run_intake_turn(
+    project_id: str,
+    project_root: Path,
+    message: str,
+    *,
+    selected_options: dict[str, str] | None = None,
+    facts: dict[str, Any] | None = None,
+    project_name: str = "",
+    registry_text: str = "",
+) -> dict[str, Any]:
+    """Run one turn of slot-driven LLM craft interview without generating PLC code."""
+    reg_text = registry_text.strip() or blueprint_synthesizer.default_registry_text()
+    catalog = blueprint_synthesizer.load_driver_catalog(reg_text)
+    available_drivers = sorted(k for k in catalog["drivers"] if k not in {"req_id", "alarm_manager"})
+    session = get_intake_session(project_id, project_root)
+    status = blueprint_nl.llm_status()
+    settings = llm_settings()
+    if settings is None:
+        return {
+            "status": "llm_required",
+            "message": "新建任务的工艺引导与细化需要接入 LLM，请先配置 DEEPSEEK_API_KEY 或 PLC_LLM_* 环境变量。",
+            "llm_status": status,
+            "session": session,
+            "preview_analysis": session.get("preview_analysis"),
+        }
+
+    clean_msg = (message or "").strip()
+    opts = dict(selected_options or {})
+    if not clean_msg and not opts:
+        raise SpecError("请输入工艺描述或选择至少一项澄清选项")
+
+    opt_desc = "; ".join(f"{k}={v}" for k, v in opts.items())
+    user_display = clean_msg if not opt_desc else (f"{clean_msg}\n[已选澄清项] {opt_desc}" if clean_msg else f"[已选澄清项] {opt_desc}")
+
+    io_summary = [
+        {
+            "address": e.get("logical_address"),
+            "dir": e.get("dir"),
+            "type": e.get("data_type"),
+            "name": e.get("name"),
+            "comment": e.get("comment"),
+        }
+        for e in ((facts or {}).get("io_entries") or [])[:40]
+    ]
+    system_prompt = (
+        "你是西门子 TIA Portal V19 AF V3.0 蓝图架构访谈助手。职责：通过槽位驱动追问，帮助工程师理清完整工艺逻辑。\n"
+        "严格红线：严禁输出任何 SCL、LAD、OB XML 或代码片段！仅输出严格 JSON 对象。\n"
+        f"可用标准 CM 驱动仅限: {available_drivers}。\n"
+        "架构规范：\n"
+        "1. 两层节点：若存在协调多个工位的总控/主控逻辑，设为 structure='process'（ST00 调度节点只发端口请求与收完成回执，绝不直接挂物理传感器或执行元件）；各物理工位独立完成设备控制与步序；同类工位用工位类型 + instances 多实例共用步序。\n"
+        "2. 相同元器件共用只读标准驱动 FB，每个设备实例可带 device_id 与 location。\n"
+        "3. 区分 L1 阻塞缺口（必须问清的架构/工位清单/设备类型/安全急停与故障策略，每轮最多提 1-3 个最关键问题，提供工程选项）与 L2 可暂缓假设（具体超时毫秒数、消抖、未提供 IO 地址，记入 assumptions）。\n"
+        "输出 JSON 格式：\n"
+        "{\n"
+        '  "assistant_reply": "简要总结当前理解及本轮需确认的关键点",\n'
+        '  "spec_patch": {\n'
+        '    "project_summary": "...",\n'
+        '    "structure": "process" | "line" | null,\n'
+        '    "process": {"name": "单元调度"} | null,\n'
+        '    "stations": [{"id": "T01或ST01", "name": "...", "location": "...", "instances": [{"id": "ST01", "number": 1, "name": "..."}], '
+        '"devices": [{"id": "Cyl", "driver": "actuator_2pos", "label": "夹紧气缸", "device_id": "ST01-YV01", "location": "..."}], "services": []}],\n'
+        '    "calls": [],\n'
+        '    "safety": {"fault_reaction": "stop" | "abort" | null, "inputs": {"EStopOk": "Bool"}, "outputs": {"PlcSafeReady": "Bool"}, "homing": "..."},\n'
+        '    "host": {"notes": "..."}\n'
+        "  },\n"
+        '  "blocking_gaps": [{"id": "gap_1", "domain": "architecture|stations|devices|safety|interfaces", "question": "...", "reason": "...", '
+        '"options": [{"id": "o1", "label": "选项标题", "value": "工程描述"}]}],\n'
+        '  "assumptions": [{"id": "asm_1", "domain": "devices", "field": "timeout_ms", "label": "气缸超时暂按 5000ms", "value": 5000}],\n'
+        '  "ready_to_generate": false\n'
+        "}"
+    )
+    user_payload = json.dumps(
+        {
+            "current_spec": session.get("spec") or _default_spec(),
+            "previous_gaps": session.get("blocking_gaps") or [],
+            "existing_assumptions": session.get("assumptions") or [],
+            "history": (session.get("messages") or [])[-8:],
+            "new_user_message": clean_msg,
+            "selected_options": opts,
+            "parsed_io_sample": io_summary,
+            "host_comm_count": len((facts or {}).get("host_comm") or []),
+        },
+        ensure_ascii=False,
+    )
+
+    try:
+        raw, _usage = chat_completion_raw(
+            [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_payload}],
+            settings,
+            timeout_s=35.0,
+            max_tokens=2400,
+            json_mode=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "llm_error",
+            "message": f"LLM 调用失败，未改动访谈状态：{str(exc)[:240]}",
+            "llm_status": status,
+            "session": session,
+            "preview_analysis": session.get("preview_analysis"),
+        }
+
+    if _CODEGEN_FORBIDDEN_RE.search(raw or ""):
+        return {
+            "status": "llm_error",
+            "message": "AI 返回包含原始 PLC 代码片段，已被安全边界拦截，请重新补充工艺描述。",
+            "llm_status": status,
+            "session": session,
+            "preview_analysis": session.get("preview_analysis"),
+        }
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return {
+            "status": "llm_error",
+            "message": f"LLM 返回非合法 JSON，已拒绝： {exc}",
+            "llm_status": status,
+            "session": session,
+            "preview_analysis": session.get("preview_analysis"),
+        }
+    if not isinstance(parsed, dict):
+        return {
+            "status": "llm_error",
+            "message": "LLM 返回结构非 JSON 对象，已拒绝。",
+            "llm_status": status,
+            "session": session,
+            "preview_analysis": session.get("preview_analysis"),
+        }
+
+    merged_spec = _merge_spec(session.get("spec") or _default_spec(), parsed.get("spec_patch") or {})
+    merged_assumptions = _merge_assumptions(session.get("assumptions") or [], parsed.get("assumptions") or [])
+    llm_gaps = parsed.get("blocking_gaps") if isinstance(parsed.get("blocking_gaps"), list) else []
+    gaps, domain_status, pct, ready = _validate_intake_state(
+        merged_spec, llm_gaps, merged_assumptions, set(catalog["drivers"])
+    )
+
+    session["turn_count"] = int(session.get("turn_count") or 0) + 1
+    messages = list(session.get("messages") or [])
+    messages.append({"role": "user", "content": user_display, "at": _now_iso(), "selected_options": opts})
+    reply = str(parsed.get("assistant_reply") or "").strip() or (
+        "所有关键工艺槽位已确认完毕，可预览骨架并生成 AF V3.0 蓝图。" if ready else "已更新当前理解，请补充以下关键确认项。"
+    )
+    messages.append({"role": "assistant", "content": reply, "at": _now_iso()})
+    session["messages"] = messages[-30:]
+    session["spec"] = merged_spec
+    session["assumptions"] = merged_assumptions
+    session["blocking_gaps"] = gaps
+    session["domain_status"] = domain_status
+    session["completeness_pct"] = pct
+    session["ready_to_generate"] = ready
+    combined_prompt = "\n".join(
+        str(m["content"]) for m in messages if m.get("role") == "user" and str(m.get("content") or "").strip()
+    )
+    session["combined_prompt"] = combined_prompt
+    preview_analysis = _build_preview_analysis(
+        merged_spec,
+        combined_prompt or clean_msg,
+        facts,
+        project_name,
+        reg_text,
+    )
+    session["preview_analysis"] = preview_analysis
+    session["updated_at"] = _now_iso()
+    _write_json(_session_path(project_root), session)
+
+    return {
+        "status": "ready" if ready else "refining",
+        "assistant_reply": reply,
+        "session": session,
+        "preview_analysis": preview_analysis,
+        "llm_status": status,
+    }

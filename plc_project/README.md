@@ -22,7 +22,7 @@ plc_project/
 │   ├── routers/station_workspace.py  # 蓝图工作台、文档解析、IO 绑定、NL 合成与交付端点
 │   ├── routers/runtime_debug.py       # 调试运行：仿真实例、下载、OPC UA 只读监控、蓝图实时状态
 │   └── services/plc/             # session_store/compile_jobs/chat_ops/llm_explain/
-│                                  # blueprint_projects/blueprint_docs/blueprint_io_binder/blueprint_synthesizer
+│                                  # blueprint_projects/blueprint_docs/blueprint_io_binder/blueprint_intake/blueprint_synthesizer
 │                                  # runtime_debug/opcua_monitor/runtime_expressions
 ├── frontend/           # React 19 + Vite + TS 工业工作台(规范见 DESIGN.md)
 │   └── src/           # 5 步引导式蓝图工作台(BlueprintWorkspace + StepIntake/Binding/Delivery/RuntimePanel)/
@@ -49,7 +49,7 @@ plc_project/
 | **真机回写闭环** | 确认门禁→写前备份 fail-closed→外部源导入→严格编译→错误归因→一键自愈;TIA V19 真机验证全绿 |
 | **跨浏览器会话** | 服务端账本+本地缓存;删除墓碑防复活 |
 | **Chat UX** | 时间标签、复制、Markdown、流式打字机 |
-| **项目蓝图工作台 (AF V3.0)** | 五步引导式工程流（`① 需求与资料 → ② 逻辑蓝图 → ③ 实体 IO 与通信绑定 → ④ 验证与生成博途 → ⑤ 调试运行`）；AI 仅辅助工程师澄清逻辑并编辑结构化蓝图 YAML/JSON，严禁直接生成 PLC 代码（`RESEARCHOS_ALLOW_LEGACY_AI_CODEGEN=false` 默认拦截旧版 `/api/v1/plc/canvas/{chat-ops,fix-loop}` 返回 403），全部程序由后端确定性编译器与 V19 原生构建产出；支持两阶段自然语言 + AI 蓝图合成与 3 轮自愈、Excel IO/博途 PDF/上位机通信表解析与可溯源绑定（`IoMapping` + `PLC_IO.xml` + `DB_Host`）、AF V3.0 `[uu][ee][t]` 多 EM 架构、6 类只读共用标准 CM 驱动、`AF-01 ~ AF-18` 静态门禁、全局唯一 `device_id` 与物理位置标签、多对话 409 重算、多站回放对比与 V19 原生归档交付；第 ⑤ 步把构建下载到 PLCSIM 仿真实例/真机（必须由人确认 `confirm=true`），经 OPC UA **只读**监控实时状态、阻塞定位（含期待值与提供者溯源）与故障物理定位（`resolvedAlarm` 输出 `[deviceId @ physicalLocation]`，经本地 `asyncua.Server` 环回验证通过）。工程按「调度节点 + 物理工位」构建：调度节点只经端口串联物理工位（拥有物理设备会被编译器及 `AF-17` 拒绝），相同元器件共用标准驱动并凭 `device_id` 精确定位。见 `docs/30`、`docs/31`、`docs/32` 与 `DESIGN.md` |
+| **项目蓝图工作台 (AF V3.0)** | 五步引导式工程流（`① 需求与资料 → ② 逻辑蓝图 → ③ 实体 IO 与通信绑定 → ④ 验证与生成博途 → ⑤ 调试运行`）；AI 仅辅助工程师澄清逻辑并编辑结构化蓝图 YAML/JSON，严禁直接生成 PLC 代码（`RESEARCHOS_ALLOW_LEGACY_AI_CODEGEN=false` 默认拦截旧版 `/api/v1/plc/canvas/{chat-ops,fix-loop}` 返回 403），全部程序由后端确定性编译器与 V19 原生构建产出；支持 Step 1 槽位驱动多轮 LLM 引导访谈（5 域完备度追踪、L1 阻塞追问与 L2 显式假设）及 Step 2 LLM 优先理解门禁（未映射句段整条拦截不丢句、多轮 `pending_intent`、高影响修改两步 `confirm_plan` 先确认计划再进 Diff 审查；未配置 LLM 明确提示接入而保留表单/快捷添加离线通道）、两阶段自然语言 + AI 蓝图合成与 3 轮自愈、Excel IO/博途 PDF/上位机通信表解析与可溯源绑定（`IoMapping` + `PLC_IO.xml` + `DB_Host`）、AF V3.0 `[uu][ee][t]` 多 EM 架构、6 类只读共用标准 CM 驱动、`AF-01 ~ AF-18` 静态门禁、全局唯一 `device_id` 与物理位置标签、多对话 409 重算、多站回放对比与 V19 原生归档交付；第 ⑤ 步把构建下载到 PLCSIM 仿真实例/真机（必须由人确认 `confirm=true`），经 OPC UA **只读**监控实时状态、阻塞定位（含期待值与提供者溯源）与故障物理定位（`resolvedAlarm` 输出 `[deviceId @ physicalLocation]`，经本地 `asyncua.Server` 环回验证通过）。工程按「调度节点 + 物理工位」构建：调度节点只经端口串联物理工位（拥有物理设备会被编译器及 `AF-17` 拒绝），相同元器件共用标准驱动并凭 `device_id` 精确定位。见 `docs/30`、`docs/31`、`docs/32` 与 `DESIGN.md` |
 
 ## 快速启动
 
@@ -65,11 +65,11 @@ python tools/devctl.py up web       # 前端 :5173
 
 ```bash
 cd plc_project
-uv run pytest tests/unit/test_greenfield_legacy_guard.py tests/unit/test_arch_governance.py tests/unit/test_ai_no_codegen_guard.py -q  # 存量守卫 / 架构治理 / AI 禁写码门禁：13 passed（2026-12-08）
-uv run pytest tests/unit/test_af_station_compiler.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_types.py tests/unit/test_af_station_replay.py tests/unit/test_af_station_monitor_map.py tests/unit/test_runtime_debug.py tests/unit/test_opcua_loopback_e2e.py tests/contracts -q  # AF 核心 / 类型与唯一 ID / 回放 / 监控映射 / OPC UA 环回 / 网关契约：229 passed（2026-12-08）
+uv run pytest tests/unit/test_greenfield_legacy_guard.py tests/unit/test_arch_governance.py tests/unit/test_ai_no_codegen_guard.py tests/unit/test_blueprint_intake.py tests/unit/test_blueprint_nl_gate.py -q  # 存量守卫 / 架构治理 / AI 禁写码 / 多轮引导 / NL 理解门禁：20 passed（2026-12-09）
+uv run pytest tests/unit/test_af_station_compiler.py tests/unit/test_af_station_frame.py tests/unit/test_af_station_types.py tests/unit/test_af_station_replay.py tests/unit/test_af_station_monitor_map.py tests/unit/test_runtime_debug.py tests/unit/test_opcua_loopback_e2e.py tests/contracts -q  # AF 核心 / 类型与唯一 ID / 回放 / 监控映射 / OPC UA 环回 / 网关契约：229 passed（2026-12-09）
 dotnet test industrial/tia_openness_cli/TiaOpenness.sln --no-restore -v minimal  # 135 passed（2026-12-08）
 dotnet build industrial/tia_openness_cli/src/TiaOpenness.Server/TiaOpenness.Server.csproj -c Release  # 改过 C# 源码后必须执行：原生构建用的是 Release，dotnet test 只产出 Debug（0 错误）
-cd frontend && npm run build && npm test  # tsc/vite 0 错误 + 86 passed（8 个测试文件，2026-12-08）
+cd frontend && npm run build && npm test  # tsc/vite 0 错误 + 88 passed（8 个测试文件，2026-12-09）
 ```
 
 ## 工站编译器

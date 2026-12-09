@@ -81,9 +81,12 @@ def _validated_base_url(base: str) -> str:
 
 
 def llm_settings() -> dict[str, str] | None:
-    base = os.getenv("PLC_LLM_BASE_URL", "").strip().rstrip("/")
-    key = os.getenv("PLC_LLM_API_KEY", "").strip()
-    model = os.getenv("PLC_LLM_MODEL", "").strip()
+    def _env_or_registry(name: str) -> str:
+        return os.getenv(name, "").strip() or _registry_env_value(name)
+
+    base = _env_or_registry("PLC_LLM_BASE_URL").rstrip("/")
+    key = _env_or_registry("PLC_LLM_API_KEY")
+    model = _env_or_registry("PLC_LLM_MODEL")
 
     if not key:
         deepseek_key = _resolve_deepseek_key()

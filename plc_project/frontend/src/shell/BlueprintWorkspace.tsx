@@ -5,6 +5,7 @@ import type { CanvasStateData } from "../canvas/types";
 import type { TiaImportFile } from "../state/tiaXmlImport";
 import {
   STATION_API,
+  ackAssumptions,
   analyzeBlueprint,
   applyHostComm,
   applyIoBindings,
@@ -13,10 +14,14 @@ import {
   deleteDocument,
   describeAutoBinding,
   documentParseSummary,
+  fetchLlmStatus,
   generateBlueprint,
+  getIntakeSession,
   getIoBindings,
   listDocuments,
   parseGatewayDetail,
+  postIntakeTurn,
+  resetIntakeSession,
   uploadDocument,
   type BlueprintAnalysis,
   type BlueprintConversation,
@@ -28,12 +33,16 @@ import {
   type BlueprintStation,
   type BlueprintView,
   type ClarifyCandidate,
+  type ClarifyPayload,
+  type ConfirmPlanPayload,
   type DocKind,
   type DocumentListPayload,
   type GraphDiffSummary,
   type HostCommItem,
   type ImportedObjectState,
+  type IntakeSession,
   type IoBindingView,
+  type LlmStatus,
   type ProjectDocument,
   type StationLink,
   type Version,
@@ -439,6 +448,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [intakePrompt, setIntakePrompt] = useState(initialPrompt);
   const [intakeAnswers, setIntakeAnswers] = useState<Record<string, string>>({});
   const [intakeAnalysis, setIntakeAnalysis] = useState<BlueprintAnalysis | null>(null);
+  const [intakeSession, setIntakeSession] = useState<IntakeSession | null>(null);
+  const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
+  const [llmGuideOpen, setLlmGuideOpen] = useState(false);
   const [documents, setDocuments] = useState<ProjectDocument[]>([]);
   const [facts, setFacts] = useState<DocumentListPayload["facts"] | null>(null);
 
@@ -472,6 +484,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   } | null>(null);
   const [rebaseReviewed, setRebaseReviewed] = useState(false);
   const [candidatesByChat, setCandidatesByChat] = useState<Record<string, ClarifyCandidate[]>>({});
+  const [clarifyByChat, setClarifyByChat] = useState<Record<string, ClarifyPayload | null>>({});
+  const [confirmPlanByChat, setConfirmPlanByChat] = useState<Record<string, ConfirmPlanPayload | null>>({});
 
   const [versions, setVersions] = useState<Version[]>([]);
   const [jobs, setJobs] = useState<ExtendedNativeJob[]>([]);
@@ -504,6 +518,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const liveScan = showLive ? runtime.liveScan : null;
   const activeJob = jobs.find((item) => item.state === "running");
   const activeCandidates = conversation ? candidatesByChat[conversation.id] || [] : [];
+  const activeClarify = conversation ? clarifyByChat[conversation.id] || null : null;
+  const activeConfirmPlan = conversation ? confirmPlanByChat[conversation.id] || null : null;
 
   async function run(work: () => Promise<unknown>) {
     if (busy) return;
@@ -617,10 +633,22 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       );
       allChats = [created];
     }
+    if (loaded.llm_status) setLlmStatus(loaded.llm_status);
     setProject(loaded);
     setConversations(allChats);
     setVersions(history.versions);
     setJobs(builds.jobs);
+    setClarifyByChat({});
+    setConfirmPlanByChat({});
+    const intakeRes = await getIntakeSession(projectId).catch(() => null);
+    if (intakeRes) {
+      setIntakeSession(intakeRes.session);
+      setLlmStatus(intakeRes.llm_status);
+      setIntakeAnalysis(intakeRes.session.preview_analysis || null);
+    } else {
+      setIntakeSession(null);
+      setIntakeAnalysis(null);
+    }
     const savedChat = sessionStorage.getItem(`af-blueprint-chat-${projectId}`);
     const active =
       allChats.find((item) => item.id === savedChat && !item.closed && item.status !== "closed") ||
@@ -656,7 +684,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     initialized.current = true;
     void (async () => {
       try {
-        const items = await list();
+        const [items, llm] = await Promise.all([list(), fetchLlmStatus().catch(() => null)]);
+        if (llm) setLlmStatus(llm);
         const remembered = localStorage.getItem(LAST_PROJECT);
         if (remembered && items.some((item) => item.id === remembered)) {
           await open(remembered);
@@ -948,22 +977,83 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }
 
   // Step 1 Actions
+  async function refreshLlmStatus() {
+    const fresh = await fetchLlmStatus();
+    setLlmStatus(fresh);
+    if (fresh.configured) {
+      setLlmGuideOpen(false);
+      setNotice(`已检测到 LLM：${fresh.model}`);
+    } else {
+      setLlmGuideOpen(true);
+      setError(fresh.reason || "仍未检测到 LLM 配置，请检查环境变量。");
+    }
+  }
+
+  async function handleIntakeTurn(message: string, selectedOptions?: Record<string, string>) {
+    if (!project) return;
+    const res = await postIntakeTurn(project.project_id, message, selectedOptions || {});
+    setLlmStatus(res.llm_status);
+    setIntakeSession(res.session);
+    if (res.preview_analysis) setIntakeAnalysis(res.preview_analysis);
+    if (res.status === "llm_required") {
+      setLlmGuideOpen(true);
+      setError(res.message || "请先配置 LLM。");
+      return;
+    }
+    if (res.status === "llm_error") {
+      setError(res.message || "LLM 引导调用失败。");
+      return;
+    }
+    if (message.trim()) setIntakePrompt("");
+    setNotice(
+      res.status === "ready"
+        ? "关键工艺逻辑已梳理完毕，请核对下方骨架后点击生成 AF V3.0 蓝图。"
+        : res.assistant_reply || "已记录本轮补充，请继续确认剩余关键问题。",
+    );
+  }
+
+  async function handleResetIntake() {
+    if (!project) return;
+    const res = await resetIntakeSession(project.project_id);
+    setIntakeSession(res.session);
+    setLlmStatus(res.llm_status);
+    setIntakeAnalysis(null);
+    setNotice("已重置工艺引导访谈");
+  }
+
+  async function handleAckAssumptions(ids: string[]) {
+    if (!project) return;
+    const res = await ackAssumptions(project.project_id, ids);
+    setProject((prev) => (prev ? { ...prev, assumptions: res.assumptions } : prev));
+    setNotice("已确认显式工艺假设");
+  }
+
   async function handleAnalyzeIntake(overrideAnswers?: Record<string, string>) {
     if (!project || !intakePrompt.trim()) return;
     const ans = overrideAnswers ?? intakeAnswers;
-    const res = await analyzeBlueprint(project.project_id, intakePrompt.trim(), ans, true);
+    const res = await analyzeBlueprint(project.project_id, intakePrompt.trim(), ans, true, true);
+    if (res.status === "llm_required") {
+      if (res.llm_status) setLlmStatus(res.llm_status);
+      setLlmGuideOpen(true);
+      setError(res.message || "请先配置 LLM。");
+      return;
+    }
     setIntakeAnalysis(res);
     setNotice("已完成工艺需求分析，确认策略后即可一键生成蓝图。");
   }
 
   async function handleGenerateFromIntake() {
-    if (!project || !intakePrompt.trim()) return;
+    if (!project) return;
+    const effectivePrompt = intakePrompt.trim() || intakeSession?.combined_prompt || "";
+    if (!effectivePrompt && !intakeAnalysis?.plan) return;
     const res = await generateBlueprint(project.project_id, {
-      prompt: intakePrompt.trim(),
+      prompt: effectivePrompt,
       answers: intakeAnswers,
       plan: intakeAnalysis?.plan || null,
       auto_bind_io: true,
       use_llm: true,
+      require_llm: true,
+      assumptions: intakeSession?.assumptions,
     });
     if (res.analysis && Array.isArray(res.analysis.stations)) setIntakeAnalysis(res.analysis);
     await open(project.project_id, "blueprint");
@@ -1018,19 +1108,46 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   ) {
     const result = await blueprintApi<
       | ExtendedBlueprintProposal
-      | {
-          kind: "clarify";
-          message: string;
-          candidates: ClarifyCandidate[];
-          partial_proposal?: ExtendedBlueprintProposal;
-        }
+      | (ClarifyPayload & { partial_proposal?: ExtendedBlueprintProposal })
+      | ConfirmPlanPayload
+      | { kind: "llm_required"; message: string; llm_status?: LlmStatus }
+      | { kind: "cancelled"; message: string }
     >(targetProject.project_id, "/proposals", "POST", {
       conversation_id: targetChat.id,
       base_hash: targetProject.spec_hash,
       operation,
     });
 
+    if ("kind" in result && result.kind === "llm_required") {
+      if (result.llm_status) setLlmStatus(result.llm_status);
+      setLlmGuideOpen(true);
+      setError(result.message);
+      return;
+    }
+
+    if ("kind" in result && result.kind === "cancelled") {
+      setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: null }));
+      setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: null }));
+      setNotice(result.message);
+      return;
+    }
+
+    if ("kind" in result && result.kind === "confirm_plan") {
+      setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: result }));
+      setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: null }));
+      setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: [] }));
+      setNotice(result.message);
+      const refreshed = await blueprintApi<{ conversations: ExtendedBlueprintConversation[] }>(
+        targetProject.project_id,
+        "/conversations",
+      ).then((item) => item.conversations);
+      setConversations(refreshed);
+      return;
+    }
+
     if ("kind" in result && result.kind === "clarify") {
+      setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: result }));
+      setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: null }));
       setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: result.candidates || [] }));
       if (result.partial_proposal) {
         setProposal(result.partial_proposal);
@@ -1047,6 +1164,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
     const draft = result as ExtendedBlueprintProposal;
     setProposal(draft);
+    setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: null }));
+    setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: null }));
     setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: [] }));
     setConflict(null);
     setRebasedFrom(null);
@@ -1079,12 +1198,19 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
   function submitPrompt() {
     if (!project || !prompt.trim()) return;
+    if (llmStatus && !llmStatus.configured) {
+      setLlmGuideOpen(true);
+      setError("当前未配置 LLM，无法理解自然语言修改指令。请按上方指引配置 LLM，或使用步骤编辑器/快捷添加元件。");
+      return;
+    }
     void run(async () => {
       const operation = !project.files["cell.yaml"]
-        ? { kind: "create_stations", prompt }
+        ? { kind: "create_stations", prompt, require_llm: true }
         : {
             kind: "nl",
             prompt,
+            require_llm: true,
+            use_llm: true,
             station: view.level === "station" ? view.station : undefined,
             step: view.level === "station" ? view.selected_step : undefined,
           };
@@ -1113,7 +1239,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     }
     void run(async () => {
       await makeProposal({
-        kind: "nl",
+        kind: "add_device",
         station: resolvedTarget,
         prompt: addDevPrompt.includes("增加") || addDevPrompt.includes("添加")
           ? addDevPrompt.trim()
@@ -1680,6 +1806,22 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
           <h1>{project.name}</h1>
         </div>
         <div className="bp-header__actions">
+          {llmStatus && (
+            llmStatus.configured ? (
+              <span className="bp-pill bp-pill--ok" title={llmStatus.base_url}>
+                LLM · {llmStatus.model}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="bp-pill bp-pill--warn"
+                onClick={() => setLlmGuideOpen((prev) => !prev)}
+                title={llmStatus.reason}
+              >
+                LLM 未配置 · 查看指引
+              </button>
+            )
+          )}
           <span className="bp-version">
             版本 {short(project.spec_hash)}
             {proposal ? ` → 候选 ${short(proposal.candidate_hash)}` : ""}
@@ -1745,6 +1887,23 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         </div>
       )}
 
+      {llmGuideOpen && (
+        <div className="bp-llm-guide" role="region" aria-label="LLM 配置指引">
+          <div className="bp-llm-guide__head">
+            <strong>配置 LLM 以启用多轮工艺引导与自然语言理解修改</strong>
+            <div className="bp-card__actions">
+              <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => void run(refreshLlmStatus)}>
+                重新检测 LLM
+              </button>
+              <button type="button" onClick={() => setLlmGuideOpen(false)}>关闭</button>
+            </div>
+          </div>
+          <p className="bp-muted" style={{ margin: 0 }}>
+            请设置环境变量 <code>DEEPSEEK_API_KEY</code>，或同时设置 <code>PLC_LLM_BASE_URL</code>、<code>PLC_LLM_API_KEY</code>、<code>PLC_LLM_MODEL</code> 后点击「重新检测 LLM」。未配置时仍可使用图形步骤表单与「+ 添加元件」。
+          </p>
+        </div>
+      )}
+
       {notice && (
         <div className="bp-notice" role="status">
           <span>{notice}</span>
@@ -1770,6 +1929,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             facts={facts}
             busy={busy}
             hasBlueprint={Boolean(project.spec_hash)}
+            llmStatus={llmStatus}
+            intakeSession={intakeSession}
+            onIntakeTurn={(msg, opts) => run(() => handleIntakeTurn(msg, opts))}
+            onResetIntake={() => run(handleResetIntake)}
+            onRefreshLlm={() => run(refreshLlmStatus)}
             onAnalyze={() => run(() => handleAnalyzeIntake())}
             onGenerate={() => run(() => handleGenerateFromIntake())}
             onUploadDocument={(file, kind) => run(() => handleUploadDoc(file, kind))}
@@ -1780,6 +1944,25 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
         {activeStep === "blueprint" && (
           <section className="bp-stage-card" aria-label="步骤 2：逻辑蓝图">
+            {(project.assumptions || []).some((a) => !a.confirmed) && (
+              <div className="bp-assumptions-bar" role="status">
+                <div>
+                  <strong>存在 {(project.assumptions || []).filter((a) => !a.confirmed).length} 项待核对工艺假设：</strong>
+                  {(project.assumptions || [])
+                    .filter((a) => !a.confirmed)
+                    .map((a) => a.label)
+                    .join("；")}
+                </div>
+                <button
+                  type="button"
+                  className="bp-chip-btn"
+                  disabled={busy}
+                  onClick={() => void run(() => handleAckAssumptions([]))}
+                >
+                  确认已核对
+                </button>
+              </div>
+            )}
             <div className="bp-card">
               <div className="bp-blueprint-topbar">
                 <div className="bp-station-pills">
@@ -2109,6 +2292,69 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     生成候选草案
                   </button>
                 </div>
+
+                {activeConfirmPlan && (
+                  <div className="bp-confirm-plan" role="region" aria-label="待确认执行计划">
+                    <div className="bp-confirm-plan__head">
+                      <strong>两步确认 · 待确认修改计划</strong>
+                      <div className="bp-chip-row">
+                        {(activeConfirmPlan.affected_stations || []).map((sid) => (
+                          <span key={sid} className="bp-badge">影响：{sid}</span>
+                        ))}
+                      </div>
+                    </div>
+                    <p style={{ margin: 0 }}><strong>理解摘要：</strong>{activeConfirmPlan.understood_summary}</p>
+                    {(activeConfirmPlan.impact_reasons || []).length > 0 && (
+                      <ul>
+                        {(activeConfirmPlan.impact_reasons || []).map((reason, idx) => (
+                          <li key={idx}>{reason}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="bp-card__actions">
+                      <button
+                        type="button"
+                        className="bp-primary"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(() =>
+                            makeProposal({ kind: "confirm_plan", plan_id: activeConfirmPlan.plan_id }),
+                          )
+                        }
+                      >
+                        确认生成提案（进入 Diff 审查）
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void run(() => makeProposal({ kind: "cancel_plan" }))}
+                      >
+                        取消 / 重新说明
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeClarify && (
+                  <div className="bp-clarify-card" role="status" aria-label="需要补充理解的细节">
+                    {activeClarify.understood_summary && (
+                      <div><strong>已理解部分：</strong>{activeClarify.understood_summary}</div>
+                    )}
+                    {(activeClarify.unmapped_clauses || []).length > 0 && (
+                      <div className="bp-clarify-warn">
+                        未完整映射的要求（不会静默忽略）：{(activeClarify.unmapped_clauses || []).join("；")}
+                      </div>
+                    )}
+                    {(activeClarify.questions || []).length > 0 && (
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {(activeClarify.questions || []).map((q, idx) => (
+                          <li key={idx}>{q}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="bp-muted">请在上方输入框直接回复补充说明（系统会保留本轮理解上下文）。</div>
+                  </div>
+                )}
 
                 {activeCandidates.length > 0 && (
                   <div className="bp-candidates" aria-label="歧义候选目标">

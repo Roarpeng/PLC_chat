@@ -172,12 +172,90 @@ export interface BlueprintProject extends Omit<StationProject, "stations"> {
     location: string;
   }>;
 }
+export interface LlmStatus {
+  configured: boolean;
+  model: string;
+  base_url: string;
+  env_vars?: string[];
+  reason?: string;
+}
+export interface IntakeGap {
+  id: string;
+  domain: "architecture" | "stations" | "devices" | "safety" | "interfaces" | string;
+  question: string;
+  reason?: string;
+  options: { id: string; label: string; value: string }[];
+}
+export interface IntakeAssumption {
+  id: string;
+  domain: string;
+  field: string;
+  label: string;
+  value: unknown;
+  confirmed?: boolean;
+}
+export interface IntakeMessage {
+  role: "user" | "assistant" | string;
+  content: string;
+  at?: string;
+  selected_options?: Record<string, string>;
+}
+export interface IntakeSession {
+  session_id: string;
+  project_id: string;
+  turn_count: number;
+  messages: IntakeMessage[];
+  spec: Record<string, unknown>;
+  domain_status: Record<string, "complete" | "incomplete" | "assumed" | string>;
+  blocking_gaps: IntakeGap[];
+  assumptions: IntakeAssumption[];
+  ready_to_generate: boolean;
+  completeness_pct: number;
+  preview_analysis?: BlueprintAnalysis | null;
+  combined_prompt?: string;
+  updated_at?: string;
+}
+export interface IntakeTurnResult {
+  status: "ready" | "refining" | "llm_required" | "llm_error";
+  message?: string;
+  assistant_reply?: string;
+  session: IntakeSession;
+  preview_analysis?: BlueprintAnalysis | null;
+  llm_status: LlmStatus;
+}
+export interface ConfirmPlanPayload {
+  kind: "confirm_plan";
+  plan_id: string;
+  base_hash?: string;
+  prompt?: string;
+  understood_summary: string;
+  operations: Record<string, unknown>[];
+  impact_level?: "high" | "low" | string;
+  impact_reasons?: string[];
+  affected_stations?: string[];
+  message: string;
+  llm_status?: LlmStatus;
+}
+export interface ClarifyPayload {
+  kind: "clarify";
+  message: string;
+  understood_summary?: string;
+  questions?: string[];
+  ambiguities?: { text?: string; reason?: string }[];
+  missing_slots?: string[];
+  unmapped_clauses?: string[];
+  candidates?: ClarifyCandidate[];
+  unresolved?: unknown[];
+  llm_status?: LlmStatus;
+}
 export interface BlueprintRecord {
   project_id: string; name: string; source: string; imported_objects: string[]; pending_relations: string[];
   object_states?: ImportedObjectState[];
   files: WorkspaceFiles; spec_hash: string; source_sha256: string; project: BlueprintProject; view: BlueprintView;
   scl?: WorkspaceFiles;
   af_manifest?: Record<string, unknown>;
+  llm_status?: LlmStatus;
+  assumptions?: IntakeAssumption[];
 }
 export interface BlueprintView {
   level?: "project" | "station"; station?: string; selected_step?: number;
@@ -535,6 +613,8 @@ export interface BlueprintClarification {
 
 export interface BlueprintAnalysis {
   status: string;
+  message?: string;
+  llm_status?: LlmStatus;
   source: "llm" | "deterministic";
   project_summary: string;
   af_version: string;
@@ -595,6 +675,7 @@ export interface BlueprintGenerateResult {
   io_binding?: Record<string, unknown>;
   binding_view?: IoBindingView;
   analysis?: BlueprintAnalysis;
+  assumptions?: IntakeAssumption[];
   repair_rounds: number;
   repair_log: string[];
   fallback_used?: string | null;
@@ -697,16 +778,61 @@ export function autoBindIo(projectId: string, useLlm = true, label = "自动 IO 
   });
 }
 
+export function fetchLlmStatus(): Promise<LlmStatus> {
+  return requestPlc<LlmStatus>(`${STATION_API}/llm/status`);
+}
+
+export function getIntakeSession(
+  projectId: string,
+): Promise<{ session: IntakeSession; llm_status: LlmStatus }> {
+  return requestPlc<{ session: IntakeSession; llm_status: LlmStatus }>(
+    `${STATION_API}/projects/${projectId}/blueprint/intake`,
+  );
+}
+
+export function postIntakeTurn(
+  projectId: string,
+  message: string,
+  selectedOptions: Record<string, string> = {},
+): Promise<IntakeTurnResult> {
+  return requestPlc<IntakeTurnResult>(`${STATION_API}/projects/${projectId}/blueprint/intake/turn`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, selected_options: selectedOptions }),
+  });
+}
+
+export function resetIntakeSession(
+  projectId: string,
+): Promise<{ session: IntakeSession; llm_status: LlmStatus }> {
+  return requestPlc<{ session: IntakeSession; llm_status: LlmStatus }>(
+    `${STATION_API}/projects/${projectId}/blueprint/intake`,
+    { method: "DELETE" },
+  );
+}
+
+export function ackAssumptions(
+  projectId: string,
+  ids: string[] = [],
+): Promise<{ assumptions: IntakeAssumption[] }> {
+  return requestPlc<{ assumptions: IntakeAssumption[] }>(`${STATION_API}/projects/${projectId}/assumptions/ack`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+}
+
 export function analyzeBlueprint(
   projectId: string,
   prompt: string,
   answers: Record<string, string> = {},
   useLlm = true,
+  requireLlm = false,
 ): Promise<BlueprintAnalysis> {
   return requestPlc<BlueprintAnalysis>(`${STATION_API}/projects/${projectId}/blueprint/analyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, answers, use_llm: useLlm }),
+    body: JSON.stringify({ prompt, answers, use_llm: useLlm, require_llm: requireLlm }),
   });
 }
 
@@ -718,6 +844,8 @@ export function generateBlueprint(
     plan?: Record<string, unknown> | null;
     auto_bind_io?: boolean;
     use_llm?: boolean;
+    require_llm?: boolean;
+    assumptions?: IntakeAssumption[];
     label?: string;
   },
 ): Promise<BlueprintGenerateResult> {

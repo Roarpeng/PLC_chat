@@ -3,8 +3,18 @@ import type {
   BlueprintAnalysis,
   DocKind,
   DocumentListPayload,
+  IntakeSession,
+  LlmStatus,
   ProjectDocument,
 } from "../state/stationWorkspace";
+
+const DOMAIN_LABEL: Record<string, string> = {
+  architecture: "架构与调度",
+  stations: "物理工位",
+  devices: "共享驱动与 ID",
+  safety: "安全与异常",
+  interfaces: "外部接口",
+};
 
 export const CRAFT_PRESETS: { id: string; title: string; prompt: string }[] = [
   {
@@ -73,6 +83,11 @@ export interface BlueprintStepIntakeProps {
   facts: DocumentListPayload["facts"] | null;
   busy: boolean;
   hasBlueprint: boolean;
+  llmStatus?: LlmStatus | null;
+  intakeSession?: IntakeSession | null;
+  onIntakeTurn?: (message: string, selectedOptions?: Record<string, string>) => Promise<void>;
+  onResetIntake?: () => Promise<void>;
+  onRefreshLlm?: () => Promise<void>;
   onAnalyze: () => Promise<void>;
   onGenerate: () => Promise<void>;
   onUploadDocument: (file: File, docKind: DocKind) => Promise<void>;
@@ -90,6 +105,11 @@ export function BlueprintStepIntake({
   facts,
   busy,
   hasBlueprint,
+  llmStatus,
+  intakeSession,
+  onIntakeTurn,
+  onResetIntake,
+  onRefreshLlm,
   onAnalyze,
   onGenerate,
   onUploadDocument,
@@ -98,6 +118,14 @@ export function BlueprintStepIntake({
 }: BlueprintStepIntakeProps) {
   const [docKind, setDocKind] = useState<DocKind>("auto");
   const [dragOver, setDragOver] = useState(false);
+
+  const llmUnconfigured = Boolean(llmStatus && !llmStatus.configured);
+  const interviewMode = Boolean(onIntakeTurn || intakeSession);
+  const blockingGaps = intakeSession?.blocking_gaps ?? [];
+  const assumptions = intakeSession?.assumptions ?? [];
+  const canGenerate = interviewMode
+    ? !llmUnconfigured && Boolean(intakeSession?.ready_to_generate) && blockingGaps.length === 0
+    : !llmUnconfigured && Boolean(prompt.trim());
 
   const ioCount = facts?.io_entries?.length ?? 0;
   const hostCount = facts?.host_comm?.length ?? 0;
@@ -144,32 +172,150 @@ export function BlueprintStepIntake({
           ))}
         </div>
 
-        <label className="bp-field">
-          <span>工艺流程与执行元件描述</span>
+        {llmUnconfigured && (
+          <div className="bp-llm-guide" role="alert" style={{ margin: "0 0 10px" }}>
+            <div className="bp-llm-guide__head">
+              <strong>需要配置 LLM 才能进行工艺引导与蓝图理解</strong>
+              {onRefreshLlm && (
+                <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => void onRefreshLlm()}>
+                  重新检测 LLM
+                </button>
+              )}
+            </div>
+            <p className="bp-muted" style={{ margin: 0 }}>
+              {llmStatus?.reason || "请设置环境变量 DEEPSEEK_API_KEY 或 PLC_LLM_BASE_URL / PLC_LLM_API_KEY / PLC_LLM_MODEL。"}
+            </p>
+          </div>
+        )}
+
+        {intakeSession && (
+          <div className="bp-domain-strip" aria-label="工艺完备度">
+            <span className="bp-pill bp-pill--accent">
+              完备度 {intakeSession.completeness_pct}%
+            </span>
+            {Object.entries(intakeSession.domain_status || {}).map(([dom, st]) => (
+              <span
+                key={dom}
+                className={`bp-domain-pill ${st === "complete" ? "is-complete" : st === "assumed" ? "is-assumed" : ""}`}
+              >
+                {DOMAIN_LABEL[dom] || dom}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {(intakeSession?.messages || []).length > 0 && (
+          <div className="bp-intake-chat" aria-label="多轮工艺引导对话">
+            {(intakeSession?.messages || []).map((msg, idx) => (
+              <div
+                key={idx}
+                className={`bp-intake-msg ${msg.role === "user" ? "is-user" : "is-assistant"}`}
+              >
+                <strong>{msg.role === "user" ? "工程师" : "AI 工艺顾问"}：</strong>
+                <span>{msg.content}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {blockingGaps.length > 0 && (
+          <div className="bp-clarify-list" aria-label="待细化的关键工艺逻辑">
+            {blockingGaps.map((gap) => (
+              <div key={gap.id} className="bp-gap-card">
+                <p>[{DOMAIN_LABEL[gap.domain] || gap.domain}] {gap.question}</p>
+                {gap.reason && <div className="bp-muted" style={{ marginBottom: 6 }}>{gap.reason}</div>}
+                {gap.options.length > 0 && (
+                  <div className="bp-clarify-options">
+                    {gap.options.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="bp-opt-btn"
+                        disabled={busy || llmUnconfigured}
+                        onClick={() => void onIntakeTurn?.("", { [gap.id]: opt.value })}
+                      >
+                        <strong>{opt.label}</strong>
+                        <span>{opt.value}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {assumptions.length > 0 && (
+          <div className="bp-mini-card" style={{ marginTop: 8 }}>
+            <div className="bp-mini-card__head">
+              <strong>已记录的非阻塞显式假设（生成后仍可补充修改）</strong>
+            </div>
+            <div className="bp-chip-row">
+              {assumptions.map((asm) => (
+                <span key={asm.id} className="bp-badge">
+                  {asm.label}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <label className="bp-field" style={{ marginTop: 8 }}>
+          <span>{intakeSession?.turn_count ? "继续补充工艺细节或回答上述问题" : "工艺流程与执行元件描述"}</span>
           <textarea
-            rows={5}
+            rows={4}
             value={prompt}
             disabled={busy}
-            placeholder="例如：调度节点负责协调所有工位；工具位1、工具位2、工具位3 各有保护气缸和工具在位传感器。也可以写：ST01 上料工位包含上料气缸、光电传感器和视觉拍照；安全门断开触发受控停止..."
+            placeholder="例如：调度节点负责协调所有工位；工具位1、工具位2、工具位3 各有保护气缸和工具在位传感器。也可以先只写主要工序，由 LLM 引导补全..."
             onChange={(e) => onPromptChange(e.target.value)}
           />
         </label>
 
         <div className="bp-card__actions">
-          <button
-            type="button"
-            disabled={busy || !prompt.trim()}
-            onClick={() => void onAnalyze()}
-          >
-            {busy ? "分析中..." : "1. 分析工艺需求"}
-          </button>
+          {onIntakeTurn ? (
+            <>
+              <button
+                type="button"
+                disabled={busy || llmUnconfigured || !prompt.trim()}
+                onClick={() => void onIntakeTurn(prompt)}
+              >
+                {busy
+                  ? "引导理解中..."
+                  : intakeSession?.turn_count
+                    ? "发送补充并继续细化"
+                    : "1. 开始 LLM 引导细化"}
+              </button>
+              {onResetIntake && (intakeSession?.turn_count ?? 0) > 0 && (
+                <button type="button" disabled={busy} onClick={() => void onResetIntake()}>
+                  重置访谈
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy || !prompt.trim()}
+              onClick={() => void onAnalyze()}
+            >
+              {busy ? "分析中..." : "1. 分析工艺需求"}
+            </button>
+          )}
           <button
             type="button"
             className="bp-primary"
-            disabled={busy || !prompt.trim()}
+            disabled={busy || !canGenerate}
+            title={
+              llmUnconfigured
+                ? "请先配置 LLM"
+                : blockingGaps.length > 0
+                  ? "请先完成上述关键工艺逻辑确认"
+                  : !intakeSession?.ready_to_generate && interviewMode
+                    ? "请先通过 LLM 引导确认必要工艺细节"
+                    : undefined
+            }
             onClick={() => void onGenerate()}
           >
-            {busy ? "生成与校验中..." : "2. 一键生成 AF V3.0 蓝图"}
+            {busy ? "生成与校验中..." : onIntakeTurn ? "2. 确认逻辑并生成 AF V3.0 蓝图" : "2. 一键生成 AF V3.0 蓝图"}
           </button>
         </div>
 

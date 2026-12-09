@@ -395,6 +395,7 @@ def read_project(project_id: str) -> dict[str, Any]:
         "source_sha256": preview["source_sha256"] if preview else "",
         "view": _read(root / "view.json", {}),
         "llm_status": blueprint_nl.llm_status(),
+        "assumptions": meta.get("assumptions") or [],
     }
 
 
@@ -962,23 +963,103 @@ def propose(
             raise SpecError(f"草稿基准已过期：当前版本 {current}")
         files = _files(root)
         meta = _read(root / "meta.json", {})
-        ws_obj: Workspace | None = None
-        if files:
-            with tempfile.TemporaryDirectory(prefix="af-propose-ws-") as scratch:
-                ws_obj = Workspace(station_workspace._snapshot(files, Path(scratch)))
+        sidecar_path = root / "conversations" / f"{conversation_id}.json"
 
-        resolved = blueprint_nl.resolve_nl_intent(
-            ws_obj,
-            files,
-            meta.get("name", ""),
-            operation,
-            scope=conv.get("scope", "project"),
-        )
+        op_kind = str(operation.get("kind") or "")
+        if op_kind == "cancel_plan":
+            detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
+            detail.pop("pending_plan", None)
+            detail.pop("pending_intent", None)
+            _write(sidecar_path, detail)
+            _append_message(project_id, conversation_id, "assistant", "已取消待确认的修改计划，请补充或重新描述需求。")
+            return {"kind": "cancelled", "message": "已取消待确认的修改计划。"}
+
+        if op_kind == "confirm_plan":
+            pending_plan = conv.get("pending_plan")
+            if not isinstance(pending_plan, dict) or not pending_plan.get("operations"):
+                raise SpecError("当前对话没有待确认的变更计划或计划已失效")
+            plan_id = str(operation.get("plan_id") or "")
+            if plan_id and plan_id != str(pending_plan.get("plan_id") or ""):
+                raise SpecError("待确认计划编号不匹配，请重新发起修改")
+            detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
+            detail.pop("pending_plan", None)
+            detail.pop("pending_intent", None)
+            _write(sidecar_path, detail)
+            ops = list(pending_plan["operations"])
+            resolved = {
+                "status": "resolved",
+                "operation": (
+                    ops[0]
+                    if len(ops) == 1
+                    else {"kind": "batch", "operations": ops, "prompt": str(pending_plan.get("prompt") or "")}
+                ),
+                "llm_status": blueprint_nl.llm_status(),
+            }
+        else:
+            ws_obj: Workspace | None = None
+            if files:
+                with tempfile.TemporaryDirectory(prefix="af-propose-ws-") as scratch:
+                    ws_obj = Workspace(station_workspace._snapshot(files, Path(scratch)))
+
+            resolved = blueprint_nl.resolve_nl_intent(
+                ws_obj,
+                files,
+                meta.get("name", ""),
+                operation,
+                scope=conv.get("scope", "project"),
+                history=list(conv.get("messages") or [])[-8:],
+                pending_intent=conv.get("pending_intent"),
+            )
+
+        if resolved["status"] == "llm_required":
+            return {
+                "kind": "llm_required",
+                "message": resolved["message"],
+                "llm_status": resolved.get("llm_status"),
+            }
+
+        if resolved["status"] == "confirm_plan":
+            prompt_text = str(operation.get("prompt") or operation.get("kind") or "请求")
+            plan_id = uuid.uuid4().hex[:12]
+            plan_record = {
+                "plan_id": plan_id,
+                "base_hash": base_hash,
+                "prompt": prompt_text,
+                "understood_summary": resolved["understood_summary"],
+                "operations": resolved["operations"],
+                "impact_level": resolved.get("impact_level", "high"),
+                "impact_reasons": resolved.get("impact_reasons", []),
+                "affected_stations": resolved.get("affected_stations", []),
+                "message": resolved["message"],
+            }
+            detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
+            detail["pending_plan"] = plan_record
+            detail.pop("pending_intent", None)
+            _write(sidecar_path, detail)
+            _append_message(project_id, conversation_id, "user", prompt_text)
+            _append_message(
+                project_id,
+                conversation_id,
+                "assistant",
+                f"【待确认执行计划】{resolved['understood_summary']}（{resolved['message']}）",
+                extra={"kind": "confirm_plan", **plan_record, "llm_status": resolved.get("llm_status")},
+            )
+            return {"kind": "confirm_plan", **plan_record, "llm_status": resolved.get("llm_status")}
+
         if resolved["status"] == "clarify":
             prompt_text = str(operation.get("prompt") or operation.get("kind") or "请求")
+            if resolved.get("pending_intent") is not None:
+                detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
+                detail["pending_intent"] = resolved["pending_intent"]
+                _write(sidecar_path, detail)
             clarify_payload = {
                 "kind": "clarify",
                 "message": resolved["message"],
+                "understood_summary": resolved.get("understood_summary", ""),
+                "questions": resolved.get("questions", []),
+                "ambiguities": resolved.get("ambiguities", []),
+                "missing_slots": resolved.get("missing_slots", []),
+                "unmapped_clauses": resolved.get("unmapped_clauses", []),
                 "candidates": resolved.get("candidates", []),
                 "unresolved": resolved.get("unresolved", []),
                 "llm_status": resolved.get("llm_status"),
@@ -991,12 +1072,22 @@ def propose(
                 resolved["message"],
                 extra={
                     "kind": "clarify",
+                    "understood_summary": clarify_payload["understood_summary"],
+                    "questions": clarify_payload["questions"],
+                    "unmapped_clauses": clarify_payload["unmapped_clauses"],
                     "candidates": clarify_payload["candidates"],
                     "unresolved": clarify_payload["unresolved"],
                     "llm_status": clarify_payload["llm_status"],
                 },
             )
             return clarify_payload
+
+        # 已进入确定提案阶段：清空挂起的澄清/待确认状态
+        detail_clear = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
+        if "pending_plan" in detail_clear or "pending_intent" in detail_clear:
+            detail_clear.pop("pending_plan", None)
+            detail_clear.pop("pending_intent", None)
+            _write(sidecar_path, detail_clear)
 
         effective_op = resolved["operation"]
         candidate = _candidate(project_id, files, effective_op)
@@ -1813,15 +1904,81 @@ def apply_host_comm_to_project(
         }
 
 
+def get_intake(project_id: str) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_intake
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        return {
+            "session": blueprint_intake.get_intake_session(project_id, root),
+            "llm_status": blueprint_nl.llm_status(),
+        }
+
+
+def intake_turn(
+    project_id: str,
+    message: str,
+    *,
+    selected_options: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_docs, blueprint_intake
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        facts = blueprint_docs.get_facts(project_id)
+        return blueprint_intake.run_intake_turn(
+            project_id,
+            root,
+            message,
+            selected_options=selected_options,
+            facts=facts,
+            project_name=str(meta.get("name") or project_id),
+        )
+
+
+def reset_intake(project_id: str) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_intake
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        return {
+            "session": blueprint_intake.reset_intake_session(project_id, root),
+            "llm_status": blueprint_nl.llm_status(),
+        }
+
+
+def acknowledge_assumptions(project_id: str, ids: list[str] | None = None) -> dict[str, Any]:
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        assumptions = list(meta.get("assumptions") or [])
+        target_ids = {str(i) for i in (ids or []) if str(i).strip()}
+        for item in assumptions:
+            if isinstance(item, dict) and (not target_ids or str(item.get("id")) in target_ids):
+                item["confirmed"] = True
+        meta["assumptions"] = assumptions
+        _write(root / "meta.json", meta)
+        return {"assumptions": assumptions}
+
+
 def analyze_blueprint(
     project_id: str,
     prompt: str,
     *,
     answers: dict[str, Any] | None = None,
     use_llm: bool = True,
+    require_llm: bool = False,
 ) -> dict[str, Any]:
     """Stage 1: Analyze NL craft prompt + uploaded project documents into preview & clarifications."""
     from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
+
+    if require_llm and blueprint_nl.llm_settings() is None:
+        return {
+            "status": "llm_required",
+            "message": "分析工艺需求需要接入 LLM，请先配置 DEEPSEEK_API_KEY 或 PLC_LLM_* 环境变量。",
+            "llm_status": blueprint_nl.llm_status(),
+        }
 
     with _project_lock(project_id):
         root = _root(project_id)
@@ -1844,25 +2001,37 @@ def generate_blueprint(
     plan_override: dict[str, Any] | None = None,
     auto_bind_io: bool = True,
     use_llm: bool = True,
+    require_llm: bool = False,
+    assumptions: list[dict[str, Any]] | None = None,
     label: str = "自然语言生成蓝图",
 ) -> dict[str, Any]:
     """Stage 2: Synthesize, self-heal, optionally auto-bind IO, verify AF V3.0, and commit blueprint."""
-    from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
+    from gateway.app.services.plc import blueprint_docs, blueprint_intake, blueprint_synthesizer
+
+    if require_llm and blueprint_nl.llm_settings() is None and plan_override is None:
+        raise SpecError("生成工艺蓝图前请先配置 LLM（DEEPSEEK_API_KEY 或 PLC_LLM_*）。")
 
     with _project_lock(project_id):
         root = _root(project_id)
         meta = _read(root / "meta.json", {})
         facts = blueprint_docs.get_facts(project_id)
+        intake_session = blueprint_intake.get_intake_session(project_id, root)
+        effective_plan = plan_override or (intake_session.get("preview_analysis") or {}).get("plan")
+        effective_assumptions = assumptions if assumptions is not None else (intake_session.get("assumptions") or [])
         res = blueprint_synthesizer.synthesize_blueprint(
             str(meta.get("name") or project_id),
-            prompt,
+            prompt or str(intake_session.get("combined_prompt") or ""),
             facts=facts,
             answers=answers,
-            plan_override=plan_override,
+            plan_override=effective_plan,
             auto_bind_io=auto_bind_io,
             use_llm=use_llm,
         )
         new_hash, preview = _commit_project_files(project_id, root, res["files"], label)
+        if effective_assumptions:
+            meta_curr = _read(root / "meta.json", {})
+            meta_curr["assumptions"] = effective_assumptions
+            _write(root / "meta.json", meta_curr)
         auto_bound: list[dict[str, Any]] = [dict(item) for item in res["auto_bound_io"]]
         if auto_bound:
             # 生成时按符号名绑过的那一轮同样记下依据，绑定页才标得出「符号名匹配」
@@ -1897,6 +2066,7 @@ def generate_blueprint(
             "io_binding": preview["manifest"].get("io_binding") or {},
             "binding_view": auto_binding["binding_view"] if auto_binding else None,
             "analysis": res["analysis"],
+            "assumptions": meta_after.get("assumptions") or [],
             "repair_rounds": res["repair_rounds"],
             "repair_log": res["repair_log"],
             "fallback_used": res["fallback_used"],
