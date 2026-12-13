@@ -181,16 +181,21 @@ async def download(project_id: str, job_id: str, *, target: str = "plcsim", conf
 
 # ---------------------------------------------------------------- 映射与状态
 
-def monitor_map(project_id: str) -> dict[str, Any]:
+def monitor_map(project_id: str, job_id: str = "") -> dict[str, Any]:
     """项目当前版本的蓝图元素 ↔ 运行时变量表（生成器产出，确定性）。
 
     同时带上 sourceMap（每个 SCL 行 ↔ 蓝图步骤/字段）：诊断时从卡住的步骤直接翻到生成的块代码。
     """
+    if job_id:
+        return bp.saved_monitor_map(project_id, job_id)
+    return map_for_files(bp.read_project(project_id)["files"])
+
+
+def map_for_files(files: dict[str, str]) -> dict[str, Any]:
     from plc_engine.af.station.emit import compile_workspace
     from plc_engine.af.station.source_map import build_source_map
     from plc_engine.af.station.spec import Workspace
 
-    files = bp.read_project(project_id)["files"]
     ws = Workspace.from_files(files)
     compiled = compile_workspace(ws)
     table = dict(compiled.monitor_map)

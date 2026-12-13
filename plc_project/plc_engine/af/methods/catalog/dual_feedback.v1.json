@@ -1,0 +1,19 @@
+{
+  "id": "dual_feedback",
+  "version": 1,
+  "title": "双路在位与取走确认",
+  "author": "PLC_chat 工程组",
+  "source": "双路传感器取走确认与不一致报警的离线评审",
+  "scope": "两路独立、有效高电平传感器，均指向同一物体",
+  "question": "一路信号消失是否足以证明取走？两路不一致时，何时报警？",
+  "check": "dual_feedback/1",
+  "diagnosis": "从等待步骤定位两个信号，核对安装位置、信号极性和变化时间。缺测时不能推断物体位置。",
+  "approval": "approved",
+  "cases": [
+    {"label":"两路同时断开","a":false,"b":false,"duration_ms":500},
+    {"label":"仅 A 断开","a":false,"b":true,"duration_ms":500},
+    {"label":"仅 B 断开","a":true,"b":false,"duration_ms":500},
+    {"label":"两路仍在位","a":true,"b":true,"duration_ms":500},
+    {"label":"A 缺测","a":null,"b":false,"duration_ms":500}
+  ]
+}

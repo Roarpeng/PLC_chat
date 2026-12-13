@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { BlueprintMethods } from "./BlueprintMethods";
 import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
 import {
   BlueprintReplayPanel,
@@ -52,7 +53,7 @@ export function BlueprintStepDelivery({
   onGoStep,
   onError,
 }: BlueprintStepDeliveryProps) {
-  const [subTab, setSubTab] = useState<"native" | "replay">("native");
+  const [subTab, setSubTab] = useState<"native" | "replay" | "methods">("native");
   const [showScl, setShowScl] = useState(false);
 
   if (!project.spec_hash) {
@@ -155,9 +156,14 @@ export function BlueprintStepDelivery({
           >
             循环扫描仿真回放
           </button>
+          <button type="button" aria-current={subTab === "methods"} onClick={() => setSubTab("methods")}>
+            工程方法核对
+          </button>
         </div>
 
-        {subTab === "native" ? (
+        {subTab === "methods" ? (
+          <BlueprintMethods key={project.project_id+project.spec_hash} project={project} onLocate={onLocateStep}/>
+        ) : subTab === "native" ? (
           <BlueprintDeliveryPanel
             bindingView={bindingView}
             project={project}

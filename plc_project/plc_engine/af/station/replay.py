@@ -220,7 +220,7 @@ class StationReplay:
         for name, index_node, member in expr.iter_refs(node):
             if name == "IO" and member:
                 key = f"IO.{member}"
-                if key not in self.status:
+                if self.status.get(key) is None:
                     add(key)
             elif name == "Port" and member:
                 port = self.station.ports.get(member)
@@ -241,7 +241,7 @@ class StationReplay:
                         key = f"{name}[?].{member}"
                 else:
                     key = f"{name}.{member}"
-                if key not in self.status:
+                if self.status.get(key) is None:
                     add(key)
         return missing
 
@@ -409,7 +409,11 @@ class StationReplay:
             if self.step == current.step and current.when:
                 alarm = self._handlers(current.when, actions, current.next) or alarm
             if self.step == current.step and current.call is None and (current.next is not None or current.return_):
-                ready = self._value(current.wait) if current.wait is not None else True
+                # Missing feedback is unknown. Negating a default False would otherwise
+                # advance the step even though its diagnostic still says "unknown".
+                ready = not after_missing
+                if current.wait is not None:
+                    ready = not self._missing_refs(current.wait, provided_host, provided_ports) and bool(self._value(current.wait))
                 self.wait_elapsed_ms = self.wait_elapsed_ms + dt_ms if ready and not entered else 0
                 if ready and not entered and self.wait_elapsed_ms >= stable_target:
                     self._statements(current.then, actions)

@@ -1025,6 +1025,8 @@ def patch_step_extended(
         raise SpecError(f"{station_id}: 步骤 {step_no} 不存在")
     if not isinstance(changes, dict) or not changes or (set(changes) - ALL_STEP_FIELDS):
         raise SpecError("步骤修改字段不合法")
+    if step.placeholder and (changes.get("wait") or changes.get("after")):
+        changes = {**changes, "placeholder": None}
 
     scalar_only = all(
         k in EDITABLE and v is not None and not isinstance(v, (dict, list))

@@ -1,0 +1,13 @@
+.bp-methods, .bp-feedback {display:grid;gap:14px;min-width:0}
+.bp-methods h2 {font-size:19px}
+.bp-methods code {overflow-wrap:anywhere}
+.bp-method-filters, .bp-interval, .bp-feedback-result {display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap}
+.bp-method-input {padding:15px;background:var(--bp-ground);border-radius:9px}
+.bp-interval {margin-bottom:10px}
+.bp-interval label, .bp-method-filters label {display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.bp-method-filters select {max-width:100%;flex:1}
+.bp-interval input {width:100px}
+.bp-methods .bp-difference td {background:#fff6e4;color:#73400a}
+.bp-feedback-result {padding:14px;background:var(--bp-accent-soft);border-left:3px solid var(--bp-accent);font-variant-numeric:tabular-nums}
+.bp-feedback table {min-width:650px}
+@media(max-width:650px){.bp-method-filters label {display:grid;width:100%}.bp-interval b {width:100%}}

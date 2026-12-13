@@ -329,6 +329,8 @@ class ToolSpec(Strict):
 class Step(Strict):
     step: int
     name: str = ""
+    requirement: str = ""
+    placeholder: bool = False
     do: tuple[Statement, ...] = ()
     then: tuple[Statement, ...] = ()
     wait: str | None = None

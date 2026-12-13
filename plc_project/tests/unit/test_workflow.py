@@ -132,6 +132,18 @@ def test_changed_order_changes_executable_steps_and_fingerprint():
     assert base.stations["Bay5"].steps[1].do[0].call == "Latch.A"
 
 
+def test_requirement_is_attached_to_each_expanded_step_and_must_exist_in_input():
+    spec, facts = fixture()
+    first = spec["workflow"]["operations"][0]
+    first["source_quote"] = "按作业号"
+    ws = Workspace.from_files(generate(spec, facts)["files"])
+    for station in ("Bay5", "Bay6", "Bay7"):
+        assert ws.stations[station].steps[1].requirement == "按作业号"
+    first["source_quote"] = "不存在的原句"
+    with pytest.raises(SpecError, match="原句"):
+        generate(spec, facts)
+
+
 @pytest.mark.parametrize(
     "problem",
     [

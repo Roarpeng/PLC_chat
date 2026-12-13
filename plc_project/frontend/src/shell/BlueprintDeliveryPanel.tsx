@@ -97,6 +97,7 @@ export function BlueprintDeliveryPanel({
   const targetHash = selectedVersion || project.spec_hash;
   const buildingCurrent = targetHash === project.spec_hash;
   const buildBlockedByDraft = buildingCurrent && Boolean(proposal);
+  const blockers = buildingCurrent ? project.release_blockers ?? [] : [];
   const ioBindingSummary = summarizeIoBinding(project, jobs, bindingView);
 
   return (
@@ -157,7 +158,7 @@ export function BlueprintDeliveryPanel({
         <button
           type="button"
           className="bp-primary"
-          disabled={busy || buildBlockedByDraft || Boolean(activeJob) || !targetHash}
+          disabled={busy || buildBlockedByDraft || Boolean(activeJob) || !targetHash || blockers.length > 0}
           onClick={() => void onBuild(targetHash)}
         >
           {activeJob
@@ -166,6 +167,7 @@ export function BlueprintDeliveryPanel({
               ? "构建当前保存版本的 V19 工程"
               : `构建历史快照 (${short(targetHash)}) 的 V19 工程`}
         </button>
+        {blockers.map(message => <p role="alert" key={message}>{message}</p>)}
         {buildBlockedByDraft && (
           <span style={{ fontSize: "11px", color: "#8d3c2e" }}>
             当前对话存在未应用草案，请先应用或关闭草案再构建当前版本（或选择历史快照构建）。

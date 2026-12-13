@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "author": "PLC_chat 工程组",
+  "source": "工程交接验收用例",
+  "approval": "approved",
+  "id": "instance_identity",
+  "check": "instance_identity/1",
+  "title": "元件实例与现场定位",
+  "scope": "从当前工程展开元件实例，核对各自信号、编号和安装位置",
+  "question": "同类型元件在不同工位上能否独立定位？",
+  "diagnosis": "在实例内核对编号与位置。共享输入可以复用，物理输出只能由所属实例控制。",
+  "cases": [
+    {
+      "field": "device_id",
+      "label": "元件编号"
+    },
+    {
+      "field": "location",
+      "label": "安装位置"
+    },
+    {
+      "field": "signals",
+      "label": "逻辑信号"
+    }
+  ]
+}

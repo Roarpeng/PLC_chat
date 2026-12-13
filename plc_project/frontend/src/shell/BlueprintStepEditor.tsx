@@ -552,6 +552,14 @@ export function BlueprintStepEditor({
         </p>
       ) : null}
 
+      {step.requirement && <p className="bp-step-editor__note">需求原句　{step.requirement}</p>}
+      {step.placeholder && <div className="bp-step-editor__note" role="alert">
+        此处是临时节拍。请设置实际完成条件，或确认工艺确实需要当前延时。
+        {step.after && <button type="button" disabled={busy || draftPending}
+          onClick={() => onSubmit({after:step.after}, `确认步骤 ${step.step} 使用工艺延时 ${step.after}`)}>
+          确认工艺延时 {step.after}
+        </button>}
+      </div>}
       {draftPending && (
         <p className="bp-muted bp-step-editor__note">
           画面上显示的是还没应用的草案。这里生成的草案以已应用的版本为基础，不会叠在那个草案上。

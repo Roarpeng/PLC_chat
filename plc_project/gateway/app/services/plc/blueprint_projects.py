@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from gateway.app.services.plc import blueprint_nl, project_store, station_review, station_workspace
+from plc_engine.af.methods import feedback, library, service
 from plc_engine.af.station import replay as replay_mod
 from plc_engine.af.station.replay import replay_cell, replay_scenario
 from plc_engine.af.station.spec import SpecError, Workspace
@@ -75,17 +76,20 @@ def _preview(files: dict[str, str]) -> dict[str, Any] | None:
     return station_workspace.preview(files) if files else None
 
 
-def _hash(files: dict[str, str]) -> str:
-    result = _preview(files)
-    return result["spec_hash"] if result else ""
-
-
 def _version(root: Path, files: dict[str, str], label: str, parent: str = "") -> str:
-    spec_hash = _hash(files)
+    preview = _preview(files)
+    spec_hash = preview["spec_hash"] if preview else ""
     if spec_hash:
         path = root / "versions" / f"{spec_hash}.json"
         if not path.is_file():
+            previous = _read(root / "versions" / f"{parent}.json", {}) if parent else {}
+            pins = previous.get("method_lock")
+            if pins is None:
+                pins = library.lock(root)
+            library.resolve(root, pins)
             _write(path, {
+                "method_lock": pins,
+                "source_sha256": preview["source_sha256"],
                 "spec_hash": spec_hash,
                 "parent": parent,
                 "label": label[:160],
@@ -363,6 +367,16 @@ def restore_project(project_id: str) -> dict[str, Any]:
     return {"restored": restored, "project": read_project(project_id) if restored else None}
 
 
+def _release_blockers(preview: dict | None) -> list[str]:
+    if not preview:
+        return []
+    return [
+        f"{station['name']}（{station['station']}）第 {step['step']} 步仍为占位节拍，请确认实际完成条件或工艺延时。"
+        for station in preview["project"]["stations"] for step in station["steps"]
+        if step.get("placeholder")
+    ]
+
+
 def read_project(project_id: str) -> dict[str, Any]:
     root = _root(project_id)
     meta = _read(root / "meta.json", {})
@@ -395,6 +409,7 @@ def read_project(project_id: str) -> dict[str, Any]:
         "source_sha256": preview["source_sha256"] if preview else "",
         "scl": preview["scl"] if preview else {},
         "af_manifest": preview["manifest"]["af"] if preview else None,
+        "release_blockers": _release_blockers(preview),
         "view": _read(root / "view.json", {}),
         "llm_status": blueprint_nl.llm_status(),
         "assumptions": meta.get("assumptions") or [],
@@ -427,6 +442,36 @@ def version(project_id: str, spec_hash: str) -> dict[str, Any]:
     if record is None:
         raise SpecError("版本不属于该项目")
     return record
+
+
+def method_review(project_id: str, spec_hash: str, samples: list[library.Case] | None = None) -> dict:
+    """Inspect a specific immutable version. Older unpinned versions are never modified."""
+    root = _root(project_id)
+    snapshot = version(project_id, spec_hash)
+    refs = snapshot.get("method_lock")
+    methods = library.resolve(root, refs if refs is not None else library.lock(root))
+    ws = Workspace.from_files(snapshot["files"])
+    checks = feedback.targets(ws)
+    for item in methods:
+        kind = item["definition"]["check"]
+        if kind == "instance_identity/1":
+            item["instances"] = service.instance_rows(ws)
+            continue
+        if kind == "task_resume/1":
+            item["traces"] = [
+                {**case, **service.evaluate(service.Trace.model_validate(case).events)}
+                for case in item["definition"]["cases"]
+            ]
+            continue
+        cases = [library.Case.model_validate(case) for case in item["definition"]["cases"]]
+        item["targets"] = [
+            {**target, "cases": [
+                {**case.model_dump(), **feedback.compare([case], target["stable_ms"], target["mismatch_ms"])}
+                for case in cases],
+             "experiment": feedback.compare(samples, target["stable_ms"], target["mismatch_ms"]) if samples else None}
+            for target in checks
+        ]
+    return {"project_id": project_id, "spec_hash": spec_hash, "locked": refs is not None, "methods": methods}
 
 
 def create_conversation(
@@ -1421,7 +1466,13 @@ def replay(
     scenario_name: str = "",
 ) -> dict[str, Any]:
     root = _root(project_id)
-    files = proposal(project_id, conversation_id, proposal_id)["files"] if proposal_id else _files(root)
+    prop = proposal(project_id, conversation_id, proposal_id) if proposal_id else None
+    replay_version = prop.get("base_hash") if prop else _read(root / "head.json", {}).get("spec_hash", "")
+    saved = version(project_id, replay_version) if replay_version else {}
+    pins = saved.get("method_lock")
+    if pins is not None:
+        library.resolve(root, pins)
+    files = prop["files"] if prop else saved.get("files")
     if not files:
         raise SpecError("项目尚无可执行工站规格")
     with tempfile.TemporaryDirectory(prefix="af-cell-replay-") as scratch:
@@ -1430,6 +1481,7 @@ def replay(
     payload = {
         **result,
         "kind": "single",
+        "method_lock": pins,
         "project_id": project_id,
         "proposal_id": proposal_id,
         "scenario_name": scenario_name or ("单站回放" if station else "整机协同回放"),
@@ -1536,6 +1588,16 @@ def replay_compare(
     if not base_files or not cand_files:
         raise SpecError("项目尚无可执行工站规格")
 
+    pins_by_side = {}
+    for side, snapshot in (("base", base_files), ("candidate", cand_files)):
+        digest = Workspace.from_files(snapshot).spec_hash()
+        if side == "candidate" and prop:
+            digest = prop["base_hash"]
+        pins = version(project_id, digest).get("method_lock") if digest else None
+        if pins is not None:
+            library.resolve(root, pins)
+        pins_by_side[side] = pins
+
     with tempfile.TemporaryDirectory(prefix="af-cmp-base-") as bdir, tempfile.TemporaryDirectory(prefix="af-cmp-cand-") as cdir:
         base_ws = Workspace(station_workspace._snapshot(base_files, Path(bdir)))
         cand_ws = Workspace(station_workspace._snapshot(cand_files, Path(cdir)))
@@ -1588,6 +1650,7 @@ def replay_compare(
         root,
         {
             "kind": "compare",
+            "method_locks": pins_by_side,
             "project_id": project_id,
             "station": station,
             "proposal_id": proposal_id,
@@ -1635,6 +1698,11 @@ def _native(root: Path, files: dict[str, str], record: dict[str, Any]) -> None:
         output = _native_output(record["project_id"], record["job_id"])
         workspace = station_workspace._snapshot(files, output)
         receipt = native_build(workspace, output, f"AF_{record['job_id'][:12]}")
+        if receipt.get("ok") and (
+            receipt.get("spec_hash") != record["spec_hash"] or
+            receipt.get("source_sha256") != record["source_sha256"]
+        ):
+            raise SpecError("原生回执与送审规格或源码不一致，不能交付该归档。", code="receipt_mismatch")
         record.update(
             receipt=receipt,
             state="done" if receipt.get("ok") else "failed",
@@ -1651,7 +1719,20 @@ def _native(root: Path, files: dict[str, str], record: dict[str, Any]) -> None:
             time.sleep(0.02)
 
 
-def start_native(project_id: str, spec_hash: str) -> dict[str, Any]:
+def _map_digest(table: dict) -> str:
+    return hashlib.sha256(json.dumps(table, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def saved_monitor_map(project_id: str, job_id: str) -> dict:
+    record = job(project_id, job_id)
+    table = _read(_root(project_id) / "jobs" / job_id / "monitor_map.json")
+    if not table or record.get("state") != "done" or _map_digest(table) != record.get("monitor_map_sha256"):
+        raise SpecError("此构建没有可核验的监控映射。", code="monitor_map_unavailable")
+    return table
+
+
+def start_native(project_id: str, spec_hash: str, expected_source: str = "") -> dict[str, Any]:
+    from .runtime_debug import map_for_files
     with _project_lock(project_id):
         root = _root(project_id)
         ver = version(project_id, spec_hash)
@@ -1661,16 +1742,36 @@ def start_native(project_id: str, spec_hash: str) -> dict[str, Any]:
         if any(item["state"] == "running" for item in jobs(project_id)):
             raise SpecError("该项目已有原生构建正在运行")
         preview_info = _preview(files)
+        blockers = _release_blockers(preview_info)
+        if blockers:
+            raise SpecError("、".join(blockers), code="placeholder_step")
+        if not preview_info or preview_info["spec_hash"] != spec_hash:
+            raise SpecError("工程快照与指定版本不一致", code="snapshot_mismatch")
+        for source in (expected_source, ver.get("source_sha256")):
+            if source and source != preview_info["source_sha256"]:
+                raise SpecError("驱动或生成源码在审查后发生变化，请重新核对版本。", code="source_mismatch")
         ws_obj = Workspace.from_files(files)
+        if ver.get("method_lock") is not None:
+            library.resolve(root, ver["method_lock"])
         unbound_signals = sorted(name for name, sg in ws_obj.cell.signals.items() if not sg.address.strip())
         io_status = "pending" if unbound_signals else "bound"
         current_head = _read(root / "head.json", {}).get("spec_hash", "")
         job_id = uuid.uuid4().hex
+        table = map_for_files(files)
+        table["build"] = {"project_id": project_id, "job_id": job_id, "spec_hash": spec_hash,
+                          "source_sha256": preview_info["source_sha256"]}
         record = {
             "job_id": job_id,
             "project_id": project_id,
             "spec_hash": spec_hash,
             "version_label": ver.get("label", ""),
+            "method_lock": ver.get("method_lock"),
+            "target_profile": ws_obj.cell.profile,
+            "driver_hashes": {
+                path: digest for path, digest in preview_info["manifest"]["files"].items()
+                if "/02_lib_" in path
+            },
+            "monitor_map_sha256": _map_digest(table),
             "source_sha256": (preview_info or {}).get("source_sha256", ""),
             "io_binding": {
                 "status": io_status,
@@ -1682,6 +1783,7 @@ def start_native(project_id: str, spec_hash: str) -> dict[str, Any]:
             "created_at": station_workspace._now(),
             "owner_pid": os.getpid(),
         }
+        _write(root / "jobs" / job_id / "monitor_map.json", table)
         _write(root / "jobs" / job_id / "job.json", record)
         _native_futures[job_id] = _pool.submit(_native, root, files, dict(record))
         return record

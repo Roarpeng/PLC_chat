@@ -11,6 +11,7 @@ from gateway.app.services.plc import blueprint_docs
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
+from plc_engine.af.methods.library import Case
 from plc_engine.af.station.spec import SpecError
 
 router = APIRouter(prefix="/api/v1/plc/af-workspace", tags=["af-workspace"])
@@ -27,6 +28,7 @@ class SaveIn(FilesIn):
 
 class NativeIn(BaseModel):
     expected_hash: str
+    expected_source: str = ""
 
 
 class ProposalIn(FilesIn):
@@ -419,6 +421,19 @@ def discard_blueprint_proposal(project_id: str, conversation_id: str, proposal_i
         raise _blueprint_error(exc, 422) from exc
 
 
+class MethodReviewIn(BaseModel):
+    spec_hash: str
+    samples: list[Case] = Field(default_factory=list, max_length=128)
+
+
+@router.post("/projects/{project_id}/methods/review")
+def review_methods(project_id: str, body: MethodReviewIn) -> dict[str, Any]:
+    try:
+        return _response(bp.method_review(project_id, body.spec_hash, body.samples))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
 @router.post("/projects/{project_id}/replay")
 def replay_blueprint(project_id: str, body: BlueprintReplayIn) -> dict[str, Any]:
     try:
@@ -473,7 +488,7 @@ def blueprint_jobs(project_id: str) -> dict[str, Any]:
 @router.post("/projects/{project_id}/native")
 def start_blueprint_native(project_id: str, body: NativeIn) -> dict[str, Any]:
     try:
-        return _response(bp.start_native(project_id, body.expected_hash))
+        return _response(bp.start_native(project_id, body.expected_hash, body.expected_source))
     except SpecError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

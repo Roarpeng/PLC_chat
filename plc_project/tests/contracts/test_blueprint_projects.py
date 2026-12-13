@@ -631,7 +631,7 @@ def test_ac08_versioned_builds_and_historical_archive_download(monkeypatch) -> N
         return {
             "ok": True,
             "spec_hash": v1_hash,
-            "source_sha256": "deadbeef",
+            "source_sha256": proj["source_sha256"],
             "io_binding": "pending",
             "archive": str(archive_file),
             "archive_sha256": hashlib.sha256(archive_file.read_bytes()).hexdigest(),
@@ -656,6 +656,9 @@ def test_ac08_versioned_builds_and_historical_archive_download(monkeypatch) -> N
     done_job = bp.job(pid, job_rec["job_id"])
     assert done_job["state"] == "done"
     assert done_job["is_historical"] is True
+    assert done_job["driver_hashes"] and done_job["method_lock"]
+    assert bp.saved_monitor_map(pid, job_rec["job_id"])["build"]["spec_hash"] == v1_hash
+    assert bp.read_project(pid)["spec_hash"] == v2_hash
     archive_file = bp.archive(pid, job_rec["job_id"])
     assert archive_file.read_bytes() == b"zap19-v1-snapshot"
     assert any(j["job_id"] == job_rec["job_id"] and j["is_historical"] for j in bp.jobs(pid))

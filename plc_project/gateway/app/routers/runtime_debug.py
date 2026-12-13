@@ -107,9 +107,9 @@ def _job_project(project_id: str, job_id: str) -> tuple[str, str]:
 
 
 @router.get("/projects/{project_id}/map")
-async def project_map(project_id: str) -> dict[str, Any]:
+async def project_map(project_id: str, job_id: str = "") -> dict[str, Any]:
     try:
-        return _response(await asyncio.to_thread(runtime.monitor_map, project_id))
+        return _response(await asyncio.to_thread(runtime.monitor_map, project_id, job_id))
     except (SpecError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

@@ -54,6 +54,7 @@ class Operation(Strict):
     ]
     devices: list[str] = Field(min_length=1)
     label: str = Field(min_length=1, max_length=80)
+    source_quote: str = Field(default="", max_length=240)
     timeout_ms: int | None = Field(default=None, gt=0, le=2147480000)
 
 
@@ -75,7 +76,7 @@ instances 每个实例仅有 id (ST加数字)，name，number (全局唯一正�
 io 为 {设备id: [点表原符号名或null,...]}，每个实例单独填写。无明确来源、留空和预留为null，不能按相似用途猜测，不能填备用点。按用户明确的分组和输出覆盖规则，按工位名称和注释区分同类器件。
 顺序严格如下：digital_sensor [检测输入]；actuator_2pos [伸出或夹紧到位,缩回或松开到位,伸出或夹紧输出,缩回或松开输出]；
 tool_id_pins [编码1,编码2,夹紧确认]；analog_in [原始输入]；robot_job 只用通讯接口，不写IO。地址指定时查表换成对应符号名。
-operations 是顺序动作数组，每项严格只有 group (引用类型id)、action、devices (本组设备id字符串数组)、label (中文动作名)。同组共用步序，禁止逐实例重复展开。
+operations 是顺序动作数组，每项使用 group (引用类型id)、action、devices (本组设备id字符串数组)、label (中文动作名)、source_quote (用户原句中逐字一致的连续片段，不能拼接或改写，不能确定就留空)。同组共用步序，禁止逐实例重复展开。
 动作可任意编排、重复。每个动作代表一次完整服务，按工艺拆分：
 all_on / all_off 等待所列数字传感器全1/全0，不一致则等。identify [识别器] 等待编号与所选任务相符。
 extend / retract [双控执行件] 伸出/缩回并等双到位。pick / place [机器人] 发取/放请求并等待机器人到达交接位。
@@ -247,6 +248,7 @@ def plan_for(raw, base, prompt, facts, answers, registry):
     used = set()
     pending = {}
     for i, op in enumerate(wf.operations, 1):
+        require(not op.source_quote or op.source_quote in prompt, f"{op.label} 的原句未在需求中找到，请核实来源")
         require(op.group in groups, f"{op.label} 所在工位类型未定义")
         g = groups[op.group]
         by_id = {d["id"]: d["driver"] for d in g["devices"]}
@@ -436,6 +438,8 @@ def station_logic(group, devices, instances, reaction, selector, status):
         ):
             number = len(steps) * 2 + 8
             row = {"step": number, "name": label, "wait": condition, "next": number + 2}
+            if op.source_quote:
+                row["requirement"] = op.source_quote
             if timed:
                 row.update(
                     timeout_ms=timeout

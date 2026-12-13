@@ -12,6 +12,8 @@ export type StepAlarm = {
 };
 export interface StepHandler { if: string; do?: StepStatement[]; goto?: number; call?: string; return?: number; alarm?: StepAlarm | null }
 export interface StationStep {
+  requirement?: string;
+  placeholder?: boolean;
   step: number; name: string; do: StepStatement[]; then: StepStatement[];
   wait?: string; stable?: string; stable_ms: number; timeout_ms?: number; after?: string;
   on_timeout?: { alarm?: StepAlarm; goto?: number } | null;
@@ -257,6 +259,7 @@ export interface ClarifyPayload {
   llm_status?: LlmStatus;
 }
 export interface BlueprintRecord {
+  release_blockers?: string[];
   project_id: string; name: string; source: string; imported_objects: string[]; pending_relations: string[];
   object_states?: ImportedObjectState[];
   files: WorkspaceFiles; spec_hash: string; source_sha256: string; project: BlueprintProject; view: BlueprintView;

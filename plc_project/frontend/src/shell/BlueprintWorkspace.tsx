@@ -1523,6 +1523,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     if (!project || !targetSpecHash) return;
     const job = await blueprintApi<ExtendedNativeJob>(project.project_id, "/native", "POST", {
       expected_hash: targetSpecHash,
+      expected_source: targetSpecHash === project.spec_hash ? project.source_sha256 : undefined,
       spec_hash: targetSpecHash,
     });
     setJobs((previous) => [job, ...previous]);

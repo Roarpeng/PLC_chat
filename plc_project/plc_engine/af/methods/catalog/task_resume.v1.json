@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "author": "PLC_chat 工程组",
+  "source": "工程交接验收用例",
+  "approval": "approved",
+  "id": "task_resume",
+  "check": "task_resume/1",
+  "title": "中断续作与迟到回执",
+  "scope": "一次只允许一条挂起请求，按任务号、请求号、实例和恢复点核对",
+  "question": "旧回执或取消后的反馈能否触发本次续作？",
+  "diagnosis": "编号不匹配、回执重复、恢复点变更时拦截对应事件。示例核对不修改 PLC 程序。",
+  "cases": [
+    {
+      "label": "正常续作",
+      "events": [
+        {
+          "kind": "pause",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        },
+        {
+          "kind": "ack",
+          "task": "101",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "resume",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        }
+      ]
+    },
+    {
+      "label": "旧任务回执",
+      "events": [
+        {
+          "kind": "pause",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        },
+        {
+          "kind": "ack",
+          "task": "100",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "resume",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        }
+      ]
+    },
+    {
+      "label": "重复回执与续作",
+      "events": [
+        {
+          "kind": "pause",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        },
+        {
+          "kind": "ack",
+          "task": "101",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "ack",
+          "task": "101",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "resume",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        },
+        {
+          "kind": "resume",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        }
+      ]
+    },
+    {
+      "label": "取消后收到回执",
+      "events": [
+        {
+          "kind": "pause",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        },
+        {
+          "kind": "cancel",
+          "task": "101",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "ack",
+          "task": "101",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "resume",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        }
+      ]
+    },
+    {
+      "label": "恢复点不同",
+      "events": [
+        {
+          "kind": "pause",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P3"
+        },
+        {
+          "kind": "ack",
+          "task": "101",
+          "instance": "X",
+          "request": "7"
+        },
+        {
+          "kind": "resume",
+          "task": "101",
+          "instance": "X",
+          "request": "7",
+          "point": "P8"
+        }
+      ]
+    }
+  ]
+}

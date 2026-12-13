@@ -716,6 +716,7 @@ def _build_station_steps_from_devices(
         steps.append({
             "step": step_no,
             "name": "工站节拍执行",
+            "placeholder": True,
             "after": "T#500ms",
             "next": step_no + 10,
         })
@@ -1114,6 +1115,8 @@ def _build_service_station_steps(
             action["do"] = [{"call": f"{service['device']}.{service['action']}", **({"args": service["args"]} if service["args"] else {})}]
         if service.get("after"):
             action["after"] = service["after"]
+            if not service.get("device") and service["key"] == "Cycle":
+                action["placeholder"] = True
         elif service["done"]:
             action["wait"] = service["done"]
         if service["timeout_ms"]:
@@ -1178,7 +1181,7 @@ def _build_process_steps(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "next": 0 if last else number + 2,
         })
     if not calls:
-        steps.append({"step": 10, "name": "节拍执行", "after": "T#500ms", "next": 0})
+        steps.append({"step": 10, "name": "节拍执行", "after": "T#500ms", "placeholder": True, "next": 0})
     drop_requests = [{"set": f"Port.{call['station']}_{call['service']}_Req", "value": False} for call in calls]
     steps.append({
         "step": 999,
