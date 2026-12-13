@@ -649,7 +649,7 @@ describe("调度节点与工位类型的实例在总图上的身份", () => {
   it("says the sequence is shared with the other instances, and what the process node may do", () => {
     expect(stationEnterHint({ station: "ST00", role: "process" })).toContain("只发请求、等回执，不直接操作设备");
     expect(stationEnterHint({ station: "ST02", station_type: "T01", instances: group })).toContain(
-      "和同类型的 ST01、ST03 共用",
+      "和同类型的 工具位 1（ST01）、工具位 3（ST03） 共用",
     );
     expect(stationEnterHint({ station: "ST60" })).toBe("点击进入工站步序");
   });

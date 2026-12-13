@@ -371,7 +371,10 @@ def hmi_interface_db(em: Em) -> str:
 
 
 def _wstring(text: str) -> str:
-    return "WSTRING#'" + text.replace("$", "$$").replace("'", "$'") + "'"
+    # Some V19 project cultures reject U+FF0C in external-source step captions.
+    # Normalize this punctuation only in the HMI literal, never in the specification.
+    caption = text.replace("，", ",")
+    return "WSTRING#'" + caption.replace("$", "$$").replace("'", "$'") + "'"
 
 
 def step_to_string_fc(em: Em) -> str:

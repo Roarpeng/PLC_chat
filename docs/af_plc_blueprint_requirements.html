@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>项目蓝图工作台 · AF-PLC 开发需求与验收规范</title>
+  <title>设备蓝图、AF 工程与 PLC 在线调试 · 产品需求与验收</title>
   <style>
     :root {
       color-scheme: light;
@@ -64,6 +64,7 @@
     .lane { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; padding: 8px 0; }
     .lane + .lane { border-top: 1px dashed var(--rule); }
     .node { border: 1px solid var(--rule); padding: 3px 8px; }
+    .node, .test, .rule > div { min-width: 0; overflow-wrap: anywhere; }
     .node.changed { border-color: var(--accent); background: var(--pale); }
     .lane small { color: var(--muted); }
     .case-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -109,34 +110,49 @@
 </head>
 <body>
   <a href="#main" class="skip">跳至正文</a>
-  <header><div class="frame"><div class="mast"><strong>AF-PLC / 工程规范</strong><time datetime="2026-11-28">2026-11-28</time></div></div></header>
+  <header><div class="frame"><div class="mast"><strong>AF-PLC / 产品需求与验收</strong><time datetime="2026-12-13">2026-12-13</time></div></div></header>
   <div class="frame layout">
     <nav aria-label="文档目录">
       <strong>文档目录</strong>
-      <a href="#scope">适用范围</a>
+      <a href="#scope">从工艺到现场</a>
+      <a href="#example">实例与反例</a>
       <a href="#projects">项目与对话</a>
       <a href="#blueprints">两层蓝图</a>
       <a href="#dense">复杂画布</a>
       <a href="#language">自然语言编排</a>
-      <a href="#backend">后端契约</a>
-      <a href="#delivery">实施顺序</a>
+      <a href="#backend">工程版本与生成</a>
+      <a href="#delivery">下载与在线调试</a>
       <a href="#acceptance">验收场景</a>
     </nav>
     <main id="main">
       <div class="intro">
-        <h1>项目蓝图工作台</h1>
-        <p class="lead">开发需求与验收规范。工程师从项目出发，在总图查看工站协作，双击工站编辑执行逻辑，用自然语言或端口连线修改同一份可编译规格。</p>
-        <p class="precedence">本次确认的交互约定取代旧开发计划 D2 中“只读图、仅对话编辑”的设定。本文的需求编号供实现、评审与测试引用。现有能力和待开发部分列在<a href="#backend">后端契约</a>。</p>
+        <h1>一张蓝图，从设计到调试</h1>
+        <p class="lead">工程师用自然语言描述工艺，AI 生成设备协作图和设备内部步序。双方逐项核对，工程师确认后，由编译器按蓝图生成 Automation Framework（AF）项目。程序在 PLC 上运行时，回到这张图就能查到哪台设备、哪一步、哪个元器件正在等待什么。</p>
+        <p class="precedence">设备蓝图、人工与 AI 联合审查、AF 生成和同图调试的产品方向已确认。本文以西门子为首个交付目标，具体工艺判断仍由项目负责人确认。已有实现见<a href="#evidence">工程记录</a>。工程方法复用与跨平台计划见<a href="industrial_platform_roadmap.html">产品路线图</a>。</p>
       </div>
 
       <section id="scope">
-        <h2>适用范围</h2>
-        <p>本轮约束项目入口、多对话、可编辑蓝图、自然语言提案和版本交付。开发与验收以两条路径为准。</p>
-        <ul>
-          <li><strong>导入已有工程。</strong>打开 KUKA 工具单元，定位 ST60，修改换电后的续作条件，检查回放差异，保存并构建该版本的 V19 离线工程。</li>
-          <li><strong>新建工程。</strong>用一段工艺描述建出相互配合的上料站与加工站，查看握手端口，手工调整后继续用对话编排，并回放两个工站。</li>
-        </ul>
-        <p class="notice">本轮交付目标为可构建、可归档的离线工程。逻辑信号可保留待绑定状态，由用户后续绑定现场 IO。PLCSIM 与现场运行验收按后续条件安排。</p>
+        <h2>从工艺到现场</h2>
+        <ol>
+          <li><strong>看全局。</strong>从描述中识别物理设备，画出它们怎样协作完成一项任务。</li>
+          <li><strong>看设备。</strong>进入设备，看到内部元器件按什么步骤动作，如何组合成设备对外提供的功能。</li>
+          <li><strong>确认并生成。</strong>工程师和 AI 共同检查设备内外的逻辑，确认蓝图后生成符合 AF 架构的工程。</li>
+          <li><strong>在线排查。</strong>编译和下载后连接 PLC，观察设备动态，沿等待、互锁或干涉关系追到步骤和元器件。</li>
+          <li><strong>找到实物。</strong>同型元器件共用底层驱动，每个实物有自己的实例和位置编号，报警能直接指引现场排查。</li>
+        </ol>
+      </section>
+
+      <section id="example">
+        <h2>“从 2 号工具位取工具”，怎样才算取走？</h2>
+        <p>新建项目时，若工具位能自己执行取放配合动作，建议把三个同型工具位建成三台独立设备。调度只看到“准备取出、允许取出、取出确认、故障”等公开信息。打开 2 号位，才能看到保护气缸、在位传感器 A 和 B 以及它们的动作和判断条件。</p>
+        <figure class="trace">
+          <figcaption><strong>导入现有 KUKA 样例时的追踪路径</strong>　原工程由 ST60 统一控制三个位置。以下沿用原有步号，展示一次假设观测。</figcaption>
+          <div class="lane"><strong>项目</strong><span class="node">取工具任务</span>→<span class="node">ST60 · 取工具</span>→<span class="node">2 号工具位</span></div>
+          <div class="lane"><strong>步骤</strong><span class="node changed">205 · 确认工具已取走</span>→<span class="node">206 · 关闭工具位</span></div>
+          <div class="lane"><strong>观测</strong><span class="node">Dock2_ToolPosA = 0</span><span class="node">Dock2_ToolPosB = 1</span><small>两路读数不同，物理原因待查</small></div>
+        </figure>
+        <p>查阅<a href="../plc_project/plc_engine/af/station/drivers/FB_AF_Dock.scl">共用驱动</a>和<a href="../af-workspace/stations/ST60.yaml">第 205 步</a>，在位信号取 A 与 B 的逻辑与。步骤等待“在位为假”持续 300 ms。只要一路断开，这个条件就可能满足。两路不一致报警的默认延时为 2 s，晚于这次判断。</p>
+        <p class="notice"><strong>应交给工程师的决定</strong>　取走确认需要两路都断开，还是任一路断开即可？两路不一致时应该怎样处理？AI 要给出两种判定在相同输入下的行为差异，保留问题，不能替工程师决定。保护气缸在此样例中按 1.5 s 行程计时，画面应注明“按时间推定”，避免误读为位置反馈。</p>
       </section>
 
       <section id="projects">
@@ -158,8 +174,9 @@
       <section id="blueprints">
         <h2>两层蓝图</h2>
         <article class="rule" id="B-01"><span class="key">B-01</span><div>
-          <h3>项目总图表达站间协作</h3>
-          <p>每个独立执行工站是一个可进入的节点，通过公开端口展示命令、反馈与数据。设备、物理位置和上位机接口有各自的节点类型。导入 KUKA 时，ST60 可进入步序；换电位首先作为提供完成反馈的接口呈现。只有具备独立执行规格的工位才展示为可执行工站。</p>
+          <h3>按设备的功能划分项目总图</h3>
+          <p>能独立接收任务、组织动作并报告结果的物理设备是可进入的节点，现有工作台称为工站。每个功能写清请求方、启动许可、参数、忙、完成、故障和复位条件。连线分别表达任务交接、数据传递、互锁和共享资源占用。顺序、并行、分支与汇合要有明确条件。仅提供信号的位置和外部系统可追到使用它的步骤。</p>
+          <p>简单交接由设备直接握手。多台设备需要统一安排时才引入调度节点，调度通过公开功能协作，现场输出由所属设备控制。共享机构只有一个控制方，需明确申请、占用、释放和异常中止规则。</p>
         </div></article>
         <article class="rule" id="B-02"><span class="key">B-02</span><div>
           <h3>站内图忠实反映 PLC 扫描语义</h3>
@@ -168,6 +185,15 @@
         <article class="rule" id="B-03"><span class="key">B-03</span><div>
           <h3>手工编辑和自然语言可接力</h3>
           <p>选中对象查看属性，拖动兼容端口提出连接，双击节点深入，面包屑返回。连接前预示方向、数据类型与合法目标，服务端复核引用及写入归属；非法连接在原位置说明原因。手工形成的修改经过与 AI 相同的预览、校验、应用流程。键盘或菜单也能进入节点、查看对端和返回。</p>
+        </div></article>
+        <article class="rule" id="B-04"><span class="key">B-04</span><div>
+          <h3>从对外功能进入内部步骤</h3>
+          <p>同一设备可以提供多个功能。点选一个功能，展示它的入口、动作、并行监视、完成与失败出口。每步写清谁发命令、哪个实例执行、等待什么反馈、持续多久、超时如何处理、中断后从哪里恢复。传感器可持续参与条件判断，无需人为插入独立步骤。缺少反馈依据时标为待确认，只有工艺明确规定计时时才按时长判定。</p>
+        </div></article>
+        <article class="rule" id="B-05"><span class="key">B-05</span><div>
+          <h3>共用驱动，每个实物独立定位</h3>
+          <p>同型元器件复用带版本的驱动。每个实例保有独立参数、状态、故障、计时器和信号绑定。用稳定的实例 ID 追踪版本，用位置编号对应现场标牌，另外记录端子和 IO 地址。位置或地址变化后仍可追溯同一实例。组合驱动的各传感器也要能单独定位。缺失的位置标为待核实。</p>
+          <p>驱动复用与设备步序复用分别管理。修改共用步序时列出所有受影响设备。仅修改 2 号位的地址或位置编号时，其他实例保持原样。</p>
         </div></article>
       </section>
 
@@ -209,7 +235,7 @@
       </section>
 
       <section id="backend">
-        <h2>后端契约与当前差距</h2>
+        <h2>工程版本与生成</h2>
         <p>下列条目约束数据的归属和行为。具体路径、持久化格式和组件库由实现选择。</p>
         <article class="rule" id="D-01"><span class="key">D-01</span><div>
           <h3>项目身份贯穿所有工程操作</h3>
@@ -227,31 +253,43 @@
           <h3>回放证据和交付物可对应到版本</h3>
           <p>回放记录项目、输入场景、扫描点和所用版本或候选规格指纹。构建面向指定的已保存快照；归档展示规格与源码指纹、原生编译、重开编译和文件校验结果。显示构建中、失败及历史版本状态。下载校验匹配的归档，未完成的阶段保留真实状态。</p>
         </div></article>
+        <article class="rule" id="D-05"><span class="key">D-05</span><div>
+          <h3>人和 AI 怎样判断逻辑可交付</h3>
+          <p>AI 把原始要求逐条关联到设备、关系、步骤和验收场景，标出缺失和推断。校验器查引用、输出归属、不可达步骤、互相等待和资源冲突，回放正常、超时、取消与恢复路径。每个问题都要给出触发场景和受影响对象。未决的行为问题会阻止发布该版本，仍允许保存草案。</p>
+          <p>工程师核对工艺含义和反例，确认具体项目、版本与改动范围。AI 只提议结构化蓝图修改。正式 AF 工程由确定性编译器从已确认版本生成，同时生成报警表、源码位置和监控映射。变更执行逻辑时需重审受影响的行为。</p>
+        </div></article>
         <table class="matrix">
-          <caption>2026 年 11 月 28 日仓库对照</caption>
-          <thead><tr><th scope="col">模块</th><th scope="col">可复用</th><th scope="col">本轮需补齐</th></tr></thead>
+          <caption>两层蓝图如何生成 AF 工程 · 采用本项目的 V3.0 自举实现</caption>
+          <thead><tr><th scope="col">工程对象</th><th scope="col">职责</th><th scope="col">检查重点</th></tr></thead>
           <tbody>
-            <tr><th scope="row">项目与导入</th><td>项目与对话已分开存储；已有 TIA 归档与 XML 导入入口。<a href="../plc_project/gateway/app/services/plc/project_store.py">项目存储</a> · <a href="../plc_project/frontend/src/shell/ImportDialog.tsx">导入入口</a></td><td>让导入对象、空白项目和工站规格共享项目身份，明确已恢复执行语义的对象。</td></tr>
-            <tr><th scope="row">工站工作区</th><td>可预览、校验、保存、回放及交付；服务当前指向固定工作区。<a href="../plc_project/gateway/app/services/plc/station_workspace.py">工作区服务</a></td><td>工作区按项目隔离，提案归属对话，持久化蓝图视图与稳定引用。</td></tr>
-            <tr><th scope="row">编译器</th><td>可读取多个工站规格；现有主程序逐站写入同组上位机状态字段。<a href="../plc_project/plc_engine/af/station/spec.py">规格模型</a> · <a href="../plc_project/plc_engine/af/station/emit.py">主程序生成</a></td><td>显式跨站契约、状态汇总、端口级溯源和多站回放；验收多站各自的状态可独立观察。</td></tr>
-            <tr><th scope="row">语言与图</th><td>当前工站入口支持单项时间和名称修改。Greenfield 可解析工艺草案，使用另一套模型。<a href="../plc_project/gateway/app/services/plc/station_review.py">步骤提案</a> · <a href="../plc_project/gateway/app/services/plc/greenfield_draft_llm.py">草案解析</a></td><td>将结构化意图变成同一执行规格的修改，并建立双向定位、可编辑端口、复杂图投影与差异审查。</td></tr>
+            <tr><th scope="row">Unit</th><td>生产单元，统一管理模式、状态及所辖设备。</td><td>可包含多台设备。若设专门调度，可在单元内用协调 EM 实现。</td></tr>
+            <tr><th scope="row">EM</th><td>设备功能和步序。一个独立执行的设备实例通常对应一个 EM。</td><td>同一台设备的多个功能可复用内部元器件，其他设备经公开端口调用。</td></tr>
+            <tr><th scope="row">CM</th><td>元器件控制接口、共用驱动与独立实例。</td><td>追溯到元器件、安装位置、信号与报警。共享资源只有一个实际控制实例。</td></tr>
           </tbody>
         </table>
+        <p>附带驱动版本、接口与检查结果。按本仓库的 <a href="../plc_project/docs/31-blueprint-af-mapping.md">AF 映射契约</a>验收结构。若项目要求使用指定的原厂库，还需另验库版本和接口兼容性。</p>
       </section>
 
       <section id="delivery">
-        <h2>建议实施顺序</h2>
-        <ol>
-          <li><strong>建立项目隔离。</strong>让空草稿和导入工程均有明确归属，将现有 KUKA 编辑与构建链迁入对应项目。先通过 <a href="#AC-01">AC-01</a>、<a href="#AC-02">AC-02</a>。</li>
-          <li><strong>从已有模型绘制蓝图。</strong>完成两层导航、分组和端点追踪。用当前 KUKA 规格校对站内图，再用大型测试工程检验折叠与布局。参照 <a href="#AC-04">AC-04</a>、<a href="#AC-05">AC-05</a>。</li>
-          <li><strong>贯通站间协议与编辑。</strong>实现端口、握手、主程序生成及双站回放，让手工和自然语言通过同一个提案接口。通过 <a href="#AC-03">AC-03</a>、<a href="#AC-06">AC-06</a>、<a href="#AC-07">AC-07</a>。</li>
-          <li><strong>验证交付身份。</strong>从项目入口跑通真实 KUKA 工程的导入、两轮对话、回放、保存、构建与下载。原生交付证据按 <a href="#AC-08">AC-08</a> 记录。</li>
-        </ol>
+        <h2>下载与在线调试</h2>
+        <article class="rule" id="R-01"><span class="key">R-01</span><div>
+          <h3>分开记录编译、下载与现场运行</h3>
+          <p>未绑定的 IO 可以保留到离线构建并明确标记。真实下载前核对必要的 IO 与通信绑定、编译结果、项目版本、构建和目标 PLC，由工程师单独确认。编译回执、下载结果和现场验收各自留证。模拟器与实机记录分开。</p>
+        </div></article>
+        <article class="rule" id="R-02"><span class="key">R-02</span><div>
+          <h3>用 PLC 实际运行的版本解释数据</h3>
+          <p>在线时核对目标 PLC、运行程序标识、构建、蓝图和监控映射。工程师已改出新版而 PLC 仍跑旧版时，打开匹配的旧版快照。版本无法核实时明确提示，暂停步骤定位。在线状态默认只读，清楚标明来源、时间和数据质量。缺测、断线或过期显示未知。</p>
+        </div></article>
+        <article class="rule" id="R-03"><span class="key">R-03</span><div>
+          <h3>先查哪一步在等，再查谁能满足它</h3>
+          <p>总图显示设备当前功能、运行状态、耗时和资源占用。展开后显示活动步骤、进入时间、已发命令、条件期望值与实测值、连续确认时间和剩余超时。区分正常等待、条件不满足、超时和首出故障。跨设备时可点到对方步骤、占用方、元器件位置编号和相关 IO。</p>
+          <p>对于偶发停顿，保留有时间戳的步骤切换、条件变化和首次报警。若采样遗漏了关键过程，标明缺失区间。互锁或占用记录能解释程序为何等待；机械干涉及元器件损坏仍需现场证据。调试中提出的修正回到蓝图草案，重新确认、生成、编译与下载。</p>
+        </div></article>
       </section>
 
       <section id="acceptance">
         <h2>验收场景</h2>
-        <p>以下均为待执行的产品验收。每项保留输入、操作、预期结果和实际证据；已有单站归档只能证明其对应版本的离线工程。场景中的工程规模为推荐测试样本。</p>
+        <p>AC-01 至 AC-08 沿用工作台验收场景，AC-09 至 AC-12 补充本次评审建议。每项分别记录输入、操作、预期、实际结果和证据。离线回放、监控环回和现场调试分开记载。</p>
         <div class="case-list">
           <article class="test" id="AC-01"><h3><span class="key">AC-01</span>项目入口与数据隔离</h3>
             <p>从首页新建 A，再用导入入口建立 B。两边各有一个同名对象，在 B 建两个对话。修改 B，刷新并重开 A、B。应各自恢复规格、对话及构建记录；导入中缺失语义的对象标明待确认。使用 A 的身份查询 B 的归档应失败。</p>
@@ -277,9 +315,21 @@
           <article class="test" id="AC-08"><h3><span class="key">AC-08</span>同一 KUKA 版本的离线交付</h3>
             <p>导入可执行 KUKA 工作区，在一个对话提出续作时长修改，在另一对话查看同站。回放、应用并构建修改后的保存版本。核对构建回执、原生及重开编译结果、归档哈希；再保存另一版本，原归档应标为历史，下载仍对应原快照。记录现场 IO 待绑定状态。</p>
             <div class="refs"><a href="#P-01">P-01</a><a href="#P-02">P-02</a><a href="#N-03">N-03</a><a href="#D-04">D-04</a></div></article>
+          <article class="test" id="AC-09"><h3><span class="key">AC-09</span>共用驱动，独立报警</h3>
+            <p>建三个同型工具位。只让 2 号位反馈超时，检查只有它的计时器和报警变化，能查到具体位置编号。再修改其地址，核对另两台的绑定。修改共用步序时，审查应同时列出三台。</p>
+            <div class="refs"><a href="#B-04">B-04</a><a href="#B-05">B-05</a><a href="#D-05">D-05</a></div></article>
+          <article class="test" id="AC-10"><h3><span class="key">AC-10</span>模糊的完成条件</h3>
+            <p>回放第 205 步。两路信号先同时为 1，再让一路变 0 并保持 500 ms。分别展示两种“已取走”定义的结果。工程师尚未选定规则时，保留草案并标出分歧，禁止把任一猜测写入正式工程。</p>
+            <div class="refs"><a href="#example">取工具判例</a><a href="#N-02">N-02</a><a href="#D-05">D-05</a></div></article>
+          <article class="test" id="AC-11"><h3><span class="key">AC-11</span>PLC 和编辑器版本不同</h3>
+            <p>PLC 运行版本 A，编辑器已把步骤重排并保存为 B。核对在线视图使用 A 的步骤和映射。无法验证时应提示原因。断线后不再沿用最后一次读数给出故障结论。</p>
+            <div class="refs"><a href="#D-04">D-04</a><a href="#R-01">R-01</a><a href="#R-02">R-02</a></div></article>
+          <article class="test" id="AC-12"><h3><span class="key">AC-12</span>沿共享资源追查停顿</h3>
+            <p>两台设备申请同一区域，第二台等待第一台释放。用匹配版本的 PLC 记录，从第二台追到第一台的占用步骤、未满足的反馈和现场位置。核对时间线与释放后的状态，区分互锁等待和已证实的机械干涉。</p>
+            <div class="refs"><a href="#B-01">B-01</a><a href="#R-02">R-02</a><a href="#R-03">R-03</a></div></article>
         </div>
       </section>
-      <footer>工程依据　<a href="../af-workspace/stations/ST60.yaml">KUKA 工站规格</a> · <a href="af_plc_v3_0_next_steps.md">编译与离线交付进展</a> · <a href="af_plc_v3_0_dev_plan.md">v3.0 开发计划</a></footer>
+      <footer id="evidence">工程记录　<a href="../plc_project/docs/30-blueprint-workbench.md">工作台实现</a> · <a href="../plc_project/docs/31-blueprint-af-mapping.md">AF 映射</a> · <a href="../plc_project/docs/32-target-architecture-audit.md">验证范围</a> · <a href="tool-cell/01-rules-and-interfaces.md">KUKA 工艺与待确认项</a></footer>
     </main>
   </div>
 </body>

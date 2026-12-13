@@ -63,10 +63,10 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     // 只采用物理 IO：中间变量（%M…）只报数，解析提醒要显示出来但不挡流程。
     const docs: ProjectDocument[] = [
       {
-        id: "doc-1",
+        doc_id: "doc-1",
         filename: "io_list.xlsx",
         doc_kind: "io_excel",
-        size: 1200,
+        size_bytes: 1200,
         sha256: "abc123",
         uploaded_at: "2026-12-02T00:00:00Z",
         stats: { io_count: 12, non_io_count: 5, db_count: 0, host_comm_count: 0 },
@@ -113,8 +113,8 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     );
 
     expect(html).toContain("1. 分析工艺需求");
-    expect(html).toContain("2. 一键生成 AF V3.0 蓝图");
-    expect(html).toContain("ST01 · 上料工位");
+    expect(html).toContain("生成蓝图");
+    expect(html).toContain("上料工位（ST01）");
     expect(html).toContain("Unit1 / EM0");
     expect(html).toContain("安全停机 (stop_step=900)");
     expect(html).toContain("io_list.xlsx");
@@ -181,12 +181,12 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
       />,
     );
 
-    expect(htmlUnconfigured).toContain("需要配置 LLM 才能进行工艺引导与蓝图理解");
-    expect(htmlUnconfigured).toContain("重新检测 LLM");
-    expect(htmlUnconfigured).toContain("完备度 75%");
+    expect(htmlUnconfigured).toContain("连接模型后即可分析工艺");
+    expect(htmlUnconfigured).toContain("重新检测");
+    expect(htmlUnconfigured).toContain("已梳理 75%");
     expect(htmlUnconfigured).toContain("安全门打开后如何停机？");
     expect(htmlUnconfigured).toContain("气缸超时默认 5000ms");
-    expect(htmlUnconfigured).toContain("2. 确认逻辑并生成 AF V3.0 蓝图");
+    expect(htmlUnconfigured).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*生成蓝图/);
   });
 
   it("renders BlueprintStepBinding with auto-bound labels and unbound-first address options", () => {
@@ -356,9 +356,9 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
       view: { level: "project" },
     };
 
-    const html = renderToStaticMarkup(
+    const renderDelivery = (record: BlueprintRecord) => renderToStaticMarkup(
       <BlueprintStepDelivery
-        project={project}
+        project={record}
         proposal={null}
         conversation={null}
         versions={[]}
@@ -385,9 +385,17 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
       />,
     );
 
+    const empty = renderDelivery({ ...project, spec_hash: "", af_manifest: undefined });
+    expect(empty).toContain("还没有可验证的蓝图");
+    expect(empty).not.toContain("0 违规");
+    const missing = renderDelivery({ ...project, af_manifest: undefined });
+    expect(missing).toContain("暂无检查结果");
+    expect(missing).not.toContain("0 违规");
+    const html = renderDelivery(project);
     expect(html).toContain("AF V3.0 ([uu][ee][t])");
     expect(html).toContain("0 违规 · 通过");
-    expect(html).toContain("4/4 已绑定");
+    expect(html.match(/4\/4 已绑定/g)).toHaveLength(2);
+    expect(html).not.toContain("逻辑 IO 待绑定");
     expect(html).toContain("生成博途 V19 工程 (.zap19)");
   });
 });

@@ -7,6 +7,8 @@ import {
 } from "../state/stationWorkspace";
 
 export interface BlueprintStepBindingProps {
+  hasBlueprint?: boolean;
+  stationText?: (id: string) => string;
   bindingView: IoBindingView | null;
   busy: boolean;
   onRefresh: (useLlm?: boolean) => Promise<void>;
@@ -40,6 +42,8 @@ export function bindingStatus(row: IoBindingRow): { text: string; tone: "ok" | "
 }
 
 export function BlueprintStepBinding({
+  hasBlueprint = true,
+  stationText,
   bindingView,
   busy,
   onRefresh,
@@ -169,10 +173,11 @@ export function BlueprintStepBinding({
           <>
             <div className="bp-toolbar-inline">
               <p className="bp-binding-rule">
-                IO 表解析完就已自动绑定拿得准的点位（符号名一致或 AI 语义匹配，一对一、方向与类型兼容，不会覆盖已有绑定）；
-                拿不准的标为「推荐待确认」，由你决定。改绑时下拉里未绑定的点位排在前面，已绑定的排在最后。
+                已绑定的点位不会被覆盖。点表有同类设备或相似名称时，建议先按符号名匹配，再逐项核对地址和工位。
               </p>
               <div className="bp-card__actions">
+                <button type="button" disabled={busy || summary.pending === 0}
+                  onClick={() => void onAutoBind(false)}>按符号名自动绑定</button>
                 <button
                   type="button"
                   className="bp-primary"
@@ -265,7 +270,7 @@ export function BlueprintStepBinding({
                             </code>
                           </td>
                           <td>
-                            {row.station} · {row.component}
+                            {stationText?.(row.station) ?? row.station} · {row.component}
                           </td>
                           <td>
                             {allowManual ? (
@@ -407,7 +412,8 @@ export function BlueprintStepBinding({
                   <button
                     type="button"
                     className="bp-primary"
-                    disabled={busy}
+                    disabled={busy || !hasBlueprint || !hostComm.some((_, i) => selectedHostIdx[i] ?? true)}
+                    title={hasBlueprint ? undefined : "请先生成蓝图，再同步通信字段"}
                     onClick={() => void handleSyncHostComm()}
                   >
                     同步选中字段至 DB_Host
@@ -446,7 +452,7 @@ export function BlueprintStepBinding({
                             <td>
                               <code>{item.data_type}</code>
                             </td>
-                            <td className="bp-mono">{item.offset || "-"}</td>
+                            <td className="bp-mono">{item.offset === "" ? "-" : item.offset ?? "-"}</td>
                             <td>{item.comment || item.label || "-"}</td>
                           </tr>
                         );

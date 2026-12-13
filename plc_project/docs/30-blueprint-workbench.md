@@ -1,12 +1,12 @@
 # 30 · 项目蓝图工作台（Project Blueprint Workbench）
 
-依据仓库根目录 [`docs/af_plc_blueprint_requirements.html`](../../docs/af_plc_blueprint_requirements.html)，在工站确定性编译器（`docs/29`）基础上实现以**项目身份**为主线的多对话、可编辑两层蓝图、自然语言/手工协同编排与版本化交付闭环。
+本文记录具体实现和历次测试。当前产品目标见[设备蓝图、AF 工程与在线调试](../../docs/af_plc_blueprint_requirements.html)。文中的“工站”通常是具有独立执行逻辑的物理设备，“设备驱动”控制其内部元器件。历史样例的工位划分只适用于对应版本。
 
 ## 1. 模块落位
 
 | 层 | 核心文件 | 职责 |
 |---|---|---|
-| 编译与回放内核 | `plc_engine/af/station/{spec,scope,numbering,frame,emit,graph,replay,source_map,build,lint}.py` | AF V3.0 `[uu][ee][t]` 编号、PackML 17 态与 3 模式、6 类通用 CM 驱动、`IoMapping` + `PLC_IO.xml` + `block-groups.json`、`AF-01 ~ AF-16` 合规门禁、多站回放与诊断定位 |
+| 编译与回放内核 | `plc_engine/af/station/{spec,scope,numbering,frame,emit,graph,replay,source_map,build,lint}.py` | AF V3.0 `[uu][ee][t]` 编号、PackML 17 态与 3 模式、6 类通用 CM 驱动、`IoMapping` + `PLC_IO.xml` + `block-groups.json`、`AF-01 ~ AF-18` 合规门禁、多站回放与诊断定位 |
 | 项目与蓝图服务 | `gateway/app/services/plc/blueprint_projects.py`, `station_review.py`, `blueprint_nl.py`, `blueprint_docs.py`, `blueprint_io_binder.py`, `blueprint_synthesizer.py` | 多格式工程资料（Excel IO / 博途 PDF / 上位机通信表 / DB 源）解析与溯源；两阶段 NL-to-Blueprint 合成（`/blueprint/analyze`、`/blueprint/generate`、3 轮自愈 + 确定性回退）；1 对 1 物理 IO 绑定与防捏造校验；多对话 3-way `rebase` |
 | 网关 API | `gateway/app/routers/station_workspace.py` | `/api/v1/plc/af-workspace/projects*` 全套端点（含 `/documents*`、`/io-bindings*`、`/host-comm/apply`、`/blueprint/analyze`、`/blueprint/generate`、回放对比与 V19 原生交付） |
 | 设计规范与前端入口 | `DESIGN.md`, `frontend/src/App.tsx`, `frontend/src/state/stationWorkspace.ts` | 工业制图设计系统 Token、响应式断点与 P2/P3 全套类型安全 API 客户端 |
@@ -17,10 +17,10 @@
 1. **① 需求与资料 (`BlueprintStepIntake`)**：输入工艺自然语言或选用工程模板，左侧进行 Stage 1 结构解析（工位、`Unit/EM`、标准 CM、可点击工程策略澄清与匹配预览）；右侧拖拽上传 `.xlsx/.xlsm/.csv/.pdf/.scl/.db` 并展示提取统计。传 IO 表时解析完就自动绑定一轮，提示里写明绑了几个、还剩几个。
 2. **② 逻辑蓝图 (`BlueprintWorkspace` + `BlueprintCanvas` + `BlueprintStepEditor`)**：全宽两层 React Flow 蓝图（总图协作 + 站内扫描步序）、快捷 `+ 添加元件`；在工站里点一步，画布右侧出现步骤编辑器（等待 / 超时 / 周期检查 / 进入离开动作 / 跳转，以及上移下移、插入、删除，见下文）；按需展开的关系表 / YAML 源码，以及右侧滑出式变更审查与对话/版本抽屉。
 3. **③ 实体 IO 与通信绑定 (`BlueprintStepBinding`)**：拿得准的点位已经自动绑好，每条标出依据（符号名匹配还是 AI 语义）；拿不准的留作「推荐待确认」，由人定；手工改绑时下拉里没绑过的点位在前、已绑给别的信号的在底部。另有来源行号溯源、防捏造地址约束（含显式 `allow_manual` 开关），以及上位机 `DB_Host` 通信字段勾选同步。
-4. **④ 验证与生成博途 (`BlueprintStepDelivery`)**：展示 `AF V3.0 [uu][ee][t]` 与 `AF-01 ~ AF-16` 合规状态，集成循环扫描仿真回放与 TIA Portal V19 一键离线构建与校验归档。
+4. **④ 验证与生成博途 (`BlueprintStepDelivery`)**：展示 `AF V3.0 [uu][ee][t]` 与结构检查结果，集成循环扫描仿真回放与 TIA Portal V19 一键离线构建与校验归档。
 5. **⑤ 调试运行 (`BlueprintRuntimePanel` + 画布实时态)**：把第 ④ 步的构建下载到 PLCSIM 仿真实例或真机，经 OPC UA 只读监控变量，左侧同一张蓝图实时点亮当前步、标出故障与阻塞（见 §1.6）。
 
-**单一入口（2026-12-07）**：产品只保留这一条线——自然语言对话 → 生成工业控制器工程。页头的「← 返回」「旧版工具」已去掉，`?workspace=legacy` / `?workspace=station` 切换随之删除；旧版数字孪生画布工作台、旧版 Greenfield 通道和旧版工站编译页的前端代码整体移除，`frontend/src` 的文件数从 132 降到 28（源码 22 个），`index.css` 只留设计令牌与基础样式，`mermaid` / `elkjs` / `react-markdown` / `@fontsource/albert-sans` 四个依赖一并卸载。冻结基线 `tests/fixtures/greenfield/legacy_baseline.json` 去掉了已删的三个前端文件（`smartRoute.ts`、`WorkspacePanel.tsx`、`ChatDock.tsx`），其余条目不动。**后端里只有旧界面在用的接口还在**：`routers/plc.py` 的 76 个路由（工作台只用其中的 `POST /canvas/projects`）、`routers/greenfield.py` 的 24 个路由、`routers/station_workspace.py` 里单目录工作区的 11 个路由，以及它们背后的服务，需要单独一轮清理。
+**单一入口（2026-12-07）**　新建和导入均进入项目蓝图工作台。旧版画布、Greenfield 和单站编译页已退出前端。旧后端接口的保留范围见[验证记录](32-target-architecture-audit.md)。
 
 **进入工站与步序图的打开方式（2026-12-07）**：用户反馈「进不了站内节点」。复现出三个原因，都已修：① 保存下来的视口按原样恢复，窗口变矮或节点变高之后工站节点被顶出画布顶边，标题和「进入步序」一起被裁掉（点到的其实是画布上方的「+ 添加元件」输入框）；② 进入工站后整张步序图「整体适配」，ST60 的 41 个步节点被缩到 20%，看不清也点不中；③ 画布上的滚轮默认是缩放，滚动页面会把图缩成一团。现在的行为：恢复保存的视口时只要工站节点露不全就整体适配；工站步序图最低按 80% 打开并对齐到入口步（定位到某一步时居中到那一步），已保存的低于 60% 的缩放不再沿用；滚轮在工站里上下浏览、在总图上交给页面滚动，缩放走 Ctrl/⌘ + 滚轮和左下角的按钮；工具栏新增「适配视图」，选中工站后出现「进入工站 →」，工站节点的标题栏整条可单击进入。视口修正一律即时生效，并按节点范围自己计算（`getViewportForBounds`），不走库的 `fitView()`：它要等内部的测量队列，队列在节点量完之前被消费时会按残缺范围适配（直接顶到最大缩放）；动画过渡在动画帧被节流时也不会推进。单测见 `BlueprintWorkspace.test.tsx`（`enterableStation`、`stationBoxesInside`、`readableViewport`）。
 
@@ -46,7 +46,7 @@
 
 ## 1.6 调试运行：仿真 → 下载 → OPC UA 只读监控 → 蓝图亮灯
 
-产品定位是「AI 时代的 PLC IDE，后端是 Openness」：蓝图确认无误后一键生成工程，再在同一个工具里跑起来看逻辑状态。这一步对应开发计划里的 M4（OPC UA 诊断 + 阻断码反查 + 亮灯，`docs/af_plc_v3_0_dev_plan.md`）与 N2（仿真运行，`docs/af_plc_v3_0_next_steps.md`）。
+工作台提供下载和只读监控入口。[在线验收要求](../../docs/af_plc_blueprint_requirements.html#delivery)同时要求确认运行版本。当前 `runtime_debug.download` 通过 `job_id` 选择构建，`monitor_map(project_id)` 则读取项目当前文件。若工作区已更新，需另行核实 PLC、监控映射与蓝图版本的一致性。下述环回测试没有证明这一点。
 
 | 层 | 核心文件 | 职责 |
 |---|---|---|

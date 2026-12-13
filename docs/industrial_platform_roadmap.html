@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工业工程平台路线图 · 让工程经验可以交接</title>
+<style>
+:root{--paper:#f8f7f2;--white:#fffefa;--ink:#1b302c;--muted:#4d625b;--green:#12634f;--soft:#e5f1ea;--line:#c8d4cc;--amber:#804515;--mono:Consolas,"Courier New",monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:1rem}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.78 "Microsoft YaHei","PingFang SC",sans-serif;border-top:6px solid var(--green)}
+main,header,footer{width:min(1060px,92%);margin:auto}
+header,footer,nav,.labels{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,footer{padding:17px 0;color:var(--muted);font-size:.87rem}
+header{border-bottom:1px solid var(--line)}
+a{color:var(--green);text-underline-offset:4px}
+a:hover{color:#803d10}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3{line-height:1.35;letter-spacing:-.025em}
+h1{font-size:clamp(2rem,4.6vw,3.9rem);margin:10px 0 17px;max-width:19em}
+h2{font-size:clamp(1.42rem,3vw,2rem);margin:7px 0 17px}
+h3{font-size:1.12rem}
+p+p,h3+p{margin-top:.5em}
+section{padding:clamp(27px,4.2vw,52px) 0;border-bottom:1px solid var(--line)}
+section>p{max-width:54em}
+.k,code,time{font-family:var(--mono)}
+.k{font-weight:bold;letter-spacing:.08em;font-size:.9rem;color:var(--green)}
+.lead{font-size:1.14rem;max-width:43em}
+nav{margin-top:1.6rem;font-size:.92rem;justify-content:flex-start;gap:8px 24px}
+.rows{margin-top:1.5rem}
+.row{display:grid;grid-template-columns:1fr 2.35fr;gap:10px 26px;padding:1.1rem 0;border-top:1px solid var(--line)}
+.row:last-child{padding-bottom:0}
+.row p,.note{font-size:.96rem}
+.row h3 small{display:block;color:var(--green);font-size:.82rem;margin-bottom:7px;font-weight:500;letter-spacing:.03em}
+.criterion{color:var(--green)}
+.example{padding:clamp(16px,3vw,32px);background:var(--white);border:1px solid var(--line);margin:1.4rem 0}
+.example h3{font-size:1.22rem}
+fieldset{border:0;padding:0;margin:20px 0 16px;min-width:0}
+legend{padding:0;color:var(--muted);font-size:.94rem;margin-bottom:7px}
+.options{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+label{border:1px solid var(--line);cursor:pointer;display:flex;gap:8px;align-items:center;justify-content:center;padding:12px 4px;background:var(--paper);font:600 1rem var(--mono)}
+label:has(:checked){background:var(--green);color:white;border-color:var(--green)}
+input{accent-color:var(--green);width:16px;height:16px;margin:0}
+a:focus-visible,label:focus-within{outline:3px solid var(--amber);outline-offset:3px}
+.readout{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line)}
+.readout div{background:var(--soft);padding:14px}
+.readout strong{display:block;font-size:1.24rem}
+.readout span{font-size:.9rem}
+#finding{margin-top:1rem;color:var(--amber);font-weight:bold}
+.note{color:var(--muted);margin-top:1rem}
+.map{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:1.5rem}
+.map div{background:var(--white);border:1px solid var(--line);padding:16px}
+.map .core{grid-column:1/-1;background:var(--green);color:white}
+.map div p{font-size:.92rem}
+.map strong{display:block;margin-bottom:6px}
+.metric{border-left:4px solid var(--green);background:var(--soft);padding:1em 1.2em;margin-top:1.5rem}
+@media(max-width:690px){.row,.map{grid-template-columns:1fr}.row h3 small{display:inline;margin-right:10px}.options{grid-template-columns:1fr 1fr}.readout{grid-template-columns:1fr}.readout strong{font-size:1.02rem}header{gap:3px}body{font-size:15px}}
+@media print{body{background:white;border:0;font-size:10pt}main,header,footer{width:100%}nav,.options,legend{display:none}.map .core,.readout div,.metric{color:black;background:white}.row,.example,.map,.metric{break-inside:avoid}h2,h3{break-after:avoid}section{padding:15pt 0}a{color:inherit}h1{font-size:26pt}}
+</style>
+</head>
+<body>
+<header><strong>PLC_chat　/　产品路线图</strong><span>方向已确认 · 实施建议待评审　 <time datetime="2026-12-13">2026.12.13</time></span></header>
+<main>
+<section>
+<div class="k">产品目标</div>
+<h1>你不在现场，另一位工程师<br>也能按你的方法交付。</h1>
+<p class="lead">把你设计设备时会问的问题、审查时会举的反例、交付时要求的证据和排障时的判断顺序，变成工程师在工作中直接用得到的工具。</p>
+<p>先服务做非标自动化的工程团队。第一件产品交付一套可复用的设备蓝图、工程审查和故障追踪方法。西门子是第一个工程交付目标，开源软 PLC 用于检验方法能否迁移。</p>
+<nav aria-label="章节"><a href="industrial_platform_development_plan.html"><strong>12 周开发计划</strong></a><a href="#method">一次判断怎样复用</a><a href="#plan">四阶段路线</a><a href="#ownership">自研边界</a><a href="#opensource">开源选型</a><a href="#pilot">首轮交接试验</a></nav>
+</section>
+<section id="method">
+<div class="k">01　/　把经验做进工作流</div>
+<h2>从一个现场反例开始</h2>
+<p>工程师输入“取走工具后关闭工具位”。有经验的人会先问，什么信号足以证明工具已取走？把这句追问和验证办法保存下来，下次出现类似设备时，AI 可以主动提示，并给出可复查的依据。</p>
+<figure class="example">
+<figcaption class="labels"><h3>工具位 2 · 取走确认</h3><span class="k">ST60　/　STEP 205</span></figcaption>
+<p>假设两路在位信号最初均为 1，随后持续 500 ms 保持所选组合。1 表示传感器检测到工具。两种规则都要求连续满足 300 ms。</p>
+<fieldset>
+<legend>选择传感器读数，比较两种规则</legend>
+<div class="options">
+<label><input type="radio" name="ab" value="11">A=1　B=1</label>
+<label><input type="radio" name="ab" value="01" checked>A=0　B=1</label>
+<label><input type="radio" name="ab" value="10">A=1　B=0</label>
+<label><input type="radio" name="ab" value="00">A=0　B=0</label>
+</div>
+</fieldset>
+<div aria-live="polite" aria-atomic="true">
+<div class="readout">
+<div><span>样例规则 · 至少一路为 0</span><strong id="current">取走条件满足</strong></div>
+<div><span>待评审规则 · 两路均为 0</span><strong id="candidate">继续等待</strong></div>
+</div>
+<p id="finding">A=0、B=1。两种规则判断不同。应向工程师确认信号不一致时的处理方式。</p>
+</div>
+<p class="note">这是条件演示，未连接 PLC。样例的两路不一致报警默认延时 2 s，500 ms 时还没到报警时间。读数不足以证明工具实际位置或传感器损坏。参阅 <a href="../af-workspace/stations/ST60.yaml">ST60 步序</a>和<a href="../plc_project/plc_engine/af/station/drivers/FB_AF_Dock.scl">工具位驱动</a>。</p>
+</figure>
+<div class="rows">
+<div class="row"><h3>设计时提出问题</h3><p>记录传感器的作用、信号极性和设备适用条件。AI 识别相似结构时展示候选规则。两路可能用于冗余，也可能检测不同位置，结论由工程师确认。</p></div>
+<div class="row"><h3>交付时带上证据</h3><p>把选定规则和四组输入做成验收用例。随项目交付规则版本、预期行为、实测结果和未测项。改变驱动或确认时间时重新运行受影响的用例。</p></div>
+<div class="row"><h3>排障时还原判断</h3><p>从卡住的步骤追到条件、两个传感器实例、位置编号和时间记录，显示采用该规则的理由。区分现场实测、定时推断和未知。</p></div>
+<div class="row"><h3>复盘后进入下一单</h3><p>工程师确认原因和适用范围后，保存去除客户标识的规则与失败样例，记录作者、来源和版本。新项目可以采用新版，已交付项目继续锁定原版。客户私有资料独立保存，跨项目复用前核对使用权限。</p></div>
+</div>
+</section>
+<section id="plan">
+<div class="k">02　/　按交付结果推进</div>
+<h2>每一步都要能交给另一个人使用</h2>
+<p>前 90 天是建议的验证周期。每一阶段都按证据决定是否继续，未通过时先解决影响交付的问题。</p>
+<div class="rows">
+<div class="row"><h3><small>第 1–30 天</small>第一套工程方法</h3><div><p>从 KUKA 工具单元提炼三条经验，分别处理双传感器判定、多个工位共用驱动、换电中断后按任务续作。每条都写明适用范围、应追问的问题、反例、验收输入与诊断路径。记录当前从接需求到交付的工时和求助次数。</p><p class="criterion">通过条件　另一名工程师能看懂规则，独立解释一次错误放行和一次等待。系统把尚未确认的行为保留为问题。</p></div></div>
+<div class="row"><h3><small>第 31–60 天</small>第一份可独立交付的项目</h3><div><p>将三条经验嵌入现有蓝图工作台。让同事根据新需求增加一台同型工具位，完成版本审查、故障回放和西门子工程构建。交付物带蓝图、程序版本、驱动清单、未绑定点位、验收记录和故障定位说明。</p><p class="criterion">通过条件　原作者只观察。交接人能解释改动范围，找到指定元器件并区分离线证据与实机证据。任何需要原作者补充的关键判断都进入下次改进清单。</p></div></div>
+<div class="row"><h3><small>第 61–90 天</small>第二个项目和第二个运行目标</h3><div><p>选不同设备，例如上料与加工站，检验哪些判断可以复用。同时将双站握手和双传感器条件分别输出到西门子与开源离线试验环境。先验证最小子集，记录每种目标支持和缺失的功能。</p><p class="criterion">通过条件　第二个项目实际复用至少一条规则。两条生成路径共用工艺定义与验收输入。运行证据缺一方时，明确标记“跨平台运行一致性待验证”。</p></div></div>
+<div class="row"><h3><small>90 天后 · 有需求再投入</small>决定是否交付自有软 PLC</h3><div><p>访谈实际客户，确认他们愿意为工程效率、诊断服务还是自有控制器付费。先考虑按团队提供工作台与方法库，按项目提供试点与交付服务。只在客户愿意采用新控制目标且维护成本可承担时，再投入自有运行时产品。</p><p class="criterion">决策依据　原有控制器是否真的妨碍交付？需要支持哪些现场总线、实时性、硬件和长期维护？谁承担升级回退、故障响应和现场验证？未回答前继续提供原厂工程。</p></div></div>
+</div>
+</section>
+<section id="ownership">
+<div class="k">03　/　产品的技术边界</div>
+<h2>即使换掉控制器，什么必须留下？</h2>
+<figure class="map" aria-label="自有工程模型和三种目标">
+<div class="core"><strong>自有平台　·　工程师使用的工作台与方法库</strong><p>自然语言访谈 → 可编辑设备蓝图 → 规则和反例审查 → 版本确认 → 生成与验证 → 同图排障。项目保留设备身份、执行顺序、互锁、超时、恢复、信号含义及验收记录。</p></div>
+<div><strong>当前交付　/　Siemens</strong><p>用本项目 AF 映射、SCL、OB、DB、TIA Openness 和 S7 变量路径交付原生工程。</p></div>
+<div><strong>当前验证　/　步序回放</strong><p>用指定的输入快照和扫描间隔验证决策，比较前后版本首次分歧。只覆盖已建模的行为。</p></div>
+<div><strong>建议试验　/　开源软 PLC</strong><p>从同一份设备逻辑生成受支持的 ST 子集与测试程序。将变量对回蓝图对象，缺少的能力明确报出。</p></div>
+</figure>
+<p class="note">AF 的分层经验可以保留。Unit、EM、CM 的具体落位和库文件由目标决定。大模型只提出可审查的变更，编译与运行逻辑可以在没有模型服务时重现。</p>
+<div class="rows">
+<div class="row"><h3>先从现有代码分离</h3><p><a href="../plc_project/plc_engine/af/station/spec.py">规格解析</a>目前包含 SCL 保留字、类型和驱动源文件检查。保留设备接口、类型含义和行为约束，把命名、库文件和厂商类型限制移到目标侧。现有工程读取方式和已确认的西门子输出需要回归保护。</p></div>
+<div class="row"><h3>把行为写清楚</h3><p><a href="../plc_project/plc_engine/af/station/replay.py">步序回放</a>按工站名排序执行，<a href="../plc_project/plc_engine/af/station/scope.py">AF 编号</a>允许显式指定 EM。用一个名称顺序和 EM 顺序相反的例子，核对同一扫描中谁先写、谁能读到。明确计时、初始化和复位语义，再做跨平台比较。</p></div>
+<div class="row"><h3>让诊断跟着项目走</h3><p>保留<a href="../plc_project/plc_engine/af/station/emit.py">西门子代码生成器</a>。将<a href="../plc_project/plc_engine/af/station/monitor_map.py">运行时映射</a>中的 S7 地址与设备身份分开。每个目标都提供对应构建版本的变量表、信号来源和可观测范围。无法核对版本时停止高亮步骤。</p></div>
+</div>
+</section>
+<section id="opensource">
+<div class="k">04　/　开源技术选型</div>
+<h2>先用一个小实验判断依赖是否值得</h2>
+<p>开源评估针对编译、运行和诊断。先评一个候选，通过后再扩展。选型依据是公开资料，下列项目均未在本次任务中接入。</p>
+<div class="rows">
+<div class="row"><h3><small>首先试验</small>IronPLC</h3><p><a href="https://www.ironplc.com/">项目介绍</a>列出 MIT 许可、Windows 支持及当前 IO 映射和调试限制。<a href="https://www.ironplc.com/reference/runtime/ironplcvm.html">虚拟机手册</a>提供限制调度轮数和结束时导出变量的方式。适合试验纯逻辑。逐扫描轨迹需另行记录，固定轮数也不能直接替代确定的虚拟时间。</p></div>
+<div class="row"><h3><small>需要另一条编译路径时</small>Beremiz / MatIEC</h3><p><a href="https://beremiz.org/">Beremiz</a>提供 PLCopen XML 与原生编译路径。<a href="https://beremiz.org/download">组件许可</a>分别列出 IDE 和 CLI 的 GPLv2+、Python 参考运行时的 LGPLv2.1+ 及 C++ 运行时的 GPLv3+。另查 <a href="https://beremiz.org/derivatives">MatIEC 说明</a>。适合作为备选，评估时分清实际随交付物分发的组件。</p></div>
+<div class="row"><h3><small>客户提出 Linux 控制器需求时</small>OpenPLC v4</h3><p><a href="https://github.com/Autonomy-Logic/openplc-runtime">运行时仓库</a>可用于研究 Linux 软 PLC。按<a href="https://autonomylogic.com/licensing">维护方的许可说明</a>，Runtime 提供 GPLv3 和商业授权两种选择，随设备分发时还涉及 PLC 程序与驱动。商业交付前需按具体版本、集成方式、交付范围及保密要求核实许可。</p></div>
+</div>
+<p class="note">首个实验用两个工站，一条请求与应答关系。重放请求持续、重复任务、回执延迟、超时、复位后再启动。记录每次扫描的步骤、命令、回执和报警。预期来自工程师审过的场景。两个实现即便相同，也可能共同误解工艺。若目标不支持所需的时序或观测，缩小可验证范围或换候选，不能悄悄改变规则。</p>
+</section>
+<section id="pilot">
+<div class="k">05　/　首次交接</div>
+<h2>怎样知道你的能力真的被放大了？</h2>
+<p>把“工具位从三台扩到四台”的任务交给未参与原设计的人。给他一份有歧义的取走条件和一段脱敏的故障记录。要求他识别应由工艺负责人确认的问题，生成工程，并解释等待发生在哪个实例、哪个步骤、哪一路反馈。正常的工艺确认单独记录。</p>
+<p class="metric"><strong>主要指标　独立交付率</strong><br>按约定验收通过且无须原作者临时补充方法的任务数 ÷ 同类试验任务总数。同步记录每单求助次数、首次定位耗时、返工次数和漏掉的关键问题。遗漏关键问题的任务不能计为通过。</p>
+<p class="note">第一轮用现有流程建立基线。第二轮换一份等难度工艺，比较同事独立完成的结果。每次求助先判断缺的是模板、问题、证据还是工具，再决定下一次开发内容。</p>
+</section>
+</main>
+<footer><a href="af_plc_blueprint_requirements.html">设备蓝图与 12 项验收场景</a><a href="../plc_project/README.md">当前工程能力</a><a href="tool-cell/01-rules-and-interfaces.md">KUKA 样例</a></footer>
+<script>
+function explain(pair){
+  const matches = pair === '00' || pair === '11'
+  const summary = matches
+    ? (pair === '00' ? '两种规则都满足。仍需核对其他互锁条件。' : '两种规则都在等待。')
+    : '两种规则判断不同。应向工程师确认信号不一致时的处理方式。'
+  return [pair === '11' ? '继续等待' : '取走条件满足', pair === '00' ? '取走条件满足' : '继续等待',
+          'A=' + pair[0] + '、B=' + pair[1] + '。' + summary]
+}
+function render(){
+  const pair=document.querySelector('input[name="ab"]:checked').value
+  const values=explain(pair)
+  const keys=['current','candidate','finding']
+  keys.forEach((key,index)=>{document.getElementById(key).textContent=values[index]})
+}
+document.querySelectorAll('input[name="ab"]').forEach(input=>input.addEventListener('change',render))
+render()
+</script>
+</body>
+</html>

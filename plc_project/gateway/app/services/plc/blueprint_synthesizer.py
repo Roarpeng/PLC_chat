@@ -1,9 +1,9 @@
 """Two-stage AI + algorithm NL-to-Blueprint synthesizer for AF V3.0 workspaces."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +189,19 @@ _DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
         ],
     },
     {
+        "driver": "tool_id_pins",
+        "keywords": ("工具识别针", "工具ID识别", "tool_id_pins"),
+        "default_id": "ToolId",
+        "default_label": "工具识别",
+        "component": "工具识别",
+        "signals": [
+            {"pin": "i_bPin1", "suffix": "Pin1", "dir": "I", "type": "Bool", "desc": "编码位1"},
+            {"pin": "i_bPin2", "suffix": "Pin2", "dir": "I", "type": "Bool", "desc": "编码位2"},
+            {"pin": "i_bClamped", "suffix": "Clamped", "dir": "I", "type": "Bool", "desc": "夹紧确认"},
+        ],
+        "services": [],
+    },
+    {
         "driver": "robot_job",
         "keywords": ("机器人", "机械手", "机械臂", "kuka", "abb", "fanuc", "robot"),
         "default_id": "Robot",
@@ -285,6 +298,13 @@ def load_driver_catalog(registry_text: str = "") -> dict[str, Any]:
             "status": list((spec.get("status") or {}).keys()),
         }
     return {"drivers": drivers_out, "raw": raw}
+
+
+def _cell_identifier(project_name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", project_name).strip("_")
+    if cleaned and cleaned[0].isalpha() and len(cleaned) <= 48:
+        return cleaned
+    return "AF_" + hashlib.sha256(project_name.encode("utf-8")).hexdigest()[:12]
 
 
 def _safe_ident(candidate: str, fallback: str, used: set[str]) -> str:
@@ -1249,7 +1269,7 @@ def _process_craft_plan(
             inst["number"] = position
 
     return {
-        "project_name": re.sub(r"[^A-Za-z0-9_]", "_", project_name).strip("_") or f"AF_{uuid.uuid4().hex[:6]}",
+        "project_name": _cell_identifier(project_name),
         "title": project_name,
         "af_version": "3.0",
         "structure": "process",
@@ -1442,7 +1462,7 @@ def _line_craft_plan(
         })
 
     return {
-        "project_name": re.sub(r"[^A-Za-z0-9_]", "_", project_name).strip("_") or f"AF_{uuid.uuid4().hex[:6]}",
+        "project_name": _cell_identifier(project_name),
         "title": project_name,
         "af_version": "3.0",
         "stations": stations_plan,
@@ -1834,6 +1854,14 @@ def _build_process_plan_from_raw(
 
 
 def _normalize_llm_plan(raw_plan: dict[str, Any], prompt: str, facts: dict[str, Any] | None, answers: dict[str, Any] | None, project_name: str, registry_text: str) -> dict[str, Any]:
+    if isinstance(raw_plan, dict) and raw_plan.get("workflow"):
+        from .workflow import plan_for
+
+        base = dict(unit="Unit1", project_name=project_name, process={
+            "id": _PROCESS_DEFAULT_ID, "name": (raw_plan.get("process") or {}).get("name") or _PROCESS_DEFAULT_NAME,
+            "number": 0, "em_index": 0,
+        })
+        return plan_for(raw_plan["workflow"], base, prompt, facts, answers, registry_text)
     """Validate and normalize an LLM-proposed craft plan onto the deterministic schema."""
     base = _deterministic_craft_plan(prompt, facts, answers, project_name=project_name, registry_text=registry_text)
     if not isinstance(raw_plan, dict):
@@ -2026,6 +2054,10 @@ def _compile_process_plan_to_files(
     project_name: str,
 ) -> dict[str, str]:
     """Compile a process-structure plan: one process station, one file per workstation type shared by its instances."""
+    from . import workflow
+
+    routed = bool(plan.get("routes"))
+    sample_status: dict[str, Any] = {}
     process = plan.get("process") or {}
     types = plan.get("stations") or []
     if not process.get("id") or not types:
@@ -2098,6 +2130,12 @@ def _compile_process_plan_to_files(
                     }
                     if sig.get("type", "Bool") != "Bool":
                         entry["type"] = sig["type"]
+                    if routed:
+                        symbol = inst["pins"][dev["id"]].get(sig["pin"])
+                        if symbol:
+                            entry["tag_name"] = symbol
+                        else:
+                            entry["manual_only"] = True
                     if sig["dir"] == "Q":
                         entry["owner_station"] = inst_id
                     signals[name] = entry
@@ -2151,7 +2189,8 @@ def _compile_process_plan_to_files(
             "instances": instance_docs,
             **({"devices": devices_yaml} if devices_yaml else {}),
             **({"ports": ports} if ports else {}),
-            "steps": _build_service_station_steps(services, devices, use_stop_step=stop_step is not None, alarm_reaction=alarm_reaction),
+            **(workflow.station_logic(station_type, devices, instance_docs, alarm_reaction, plan["selector"], sample_status)
+               if routed else {"steps": _build_service_station_steps(services, devices, use_stop_step=stop_step is not None, alarm_reaction=alarm_reaction)}),
         }
         station_files[f"stations/{type_id}.yaml"] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
 
@@ -2172,6 +2211,10 @@ def _compile_process_plan_to_files(
         **({"ports": process_ports} if process_ports else {}),
         "steps": process_steps,
     }
+    if routed:
+        process_doc.update(workflow.schedule(plan, _PROCESS_COMPONENT))
+        for name, ty in (("Finished", "Bool"), ("ActiveTaskNo", "DInt")):
+            sample_status[name] = dict(type=ty, value=name, owner_station=process_id)
     station_files[f"stations/{process_id}.yaml"] = yaml.safe_dump(process_doc, allow_unicode=True, sort_keys=False)
 
     host_status: dict[str, Any] = {}
@@ -2184,9 +2227,7 @@ def _compile_process_plan_to_files(
                 "type": "Int", "value": "Step", "label": _name_then(inst.get("name") or inst["id"], "当前步"), "owner_station": inst["id"],
             }
 
-    cell_name_raw = re.sub(r"[^A-Za-z0-9_]", "_", str(plan.get("project_name") or project_name)).strip("_")
-    if not cell_name_raw or not re.match(r"^[A-Za-z_]", cell_name_raw):
-        cell_name_raw = f"AF_{uuid.uuid4().hex[:6]}"
+    cell_name_raw = _cell_identifier(str(plan.get("project_name") or project_name))
     cell_doc: dict[str, Any] = {
         "schema": "cell/1",
         "af_version": "3.0",
@@ -2202,7 +2243,7 @@ def _compile_process_plan_to_files(
         **({"safety_outputs": safety_cfg["outputs"]} if safety_cfg.get("outputs") else {}),
         "links": links,
         "handshakes": handshakes,
-        "host": {"status": host_status, "step_station": process_id, "fault_rule": "any", "owner_station": process_id},
+        "host": {"status": {**host_status, **sample_status}, "step_station": process_id, "fault_rule": "any", "owner_station": process_id},
     }
     return {
         "af-driver-registry.yaml": registry_text.strip() or default_registry_text(),
@@ -2369,9 +2410,7 @@ def _compile_plan_to_files(
             entry["owner_station"] = first_sid
         host_status_out[k] = entry
 
-    cell_name_raw = re.sub(r"[^A-Za-z0-9_]", "_", str(plan.get("project_name") or project_name)).strip("_")
-    if not cell_name_raw or not re.match(r"^[A-Za-z_]", cell_name_raw):
-        cell_name_raw = f"AF_{uuid.uuid4().hex[:6]}"
+    cell_name_raw = _cell_identifier(str(plan.get("project_name") or project_name))
 
     cell_doc: dict[str, Any] = {
         "schema": "cell/1",
@@ -2534,6 +2573,8 @@ def synthesize_blueprint(
             ws, compiled = _verify_blueprint_files(files)
             break
         except Exception as exc:
+            if plan.get("routes"):
+                raise SpecError(f"已确认工序校验失败，未替换为默认流程：{exc}", code="workflow_invalid") from exc
             repair_log.append(str(exc))
             if repair_rounds >= max_repair_rounds:
                 det_plan = _deterministic_craft_plan(

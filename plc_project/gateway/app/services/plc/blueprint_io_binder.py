@@ -97,7 +97,7 @@ def _llm_suggest_unmatched(
         return {}
     by_id = {e["id"]: e for e in available}
     system = (
-        "你是 PLC IO 点位绑定助手。将未匹配的逻辑信号映射到最合理的物理 IO 候选条目 ID。"
+        "仅匹配工位、设备用途、动作方向均明确一致的 IO。编号、注释冲突或多解时省略该项。"
         "仅输出 JSON 对象：{逻辑信号名: 物理条目id}，只能从给定候选 id 中选择，禁止捏造。"
     )
     payload = {
@@ -111,7 +111,7 @@ def _llm_suggest_unmatched(
                 "address": e["logical_address"],
                 "comment": e["comment"],
             }
-            for e in available[:80]
+            for e in available
         ],
     }
     try:
@@ -145,34 +145,54 @@ def build_io_binding_view(
             addr_counts[addr] = addr_counts.get(addr, 0) + 1
 
     bound_addrs = set(addr_counts)
+    duplicates = {item["address"] for item in facts.get("collisions", [])}
+    name_counts: dict[str, int] = {}
+    for entry in io_entries:
+        key = entry["name"].casefold()
+        name_counts[key] = name_counts.get(key, 0) + 1
     scored_pairs: list[tuple[float, str, dict[str, Any], str]] = []
     for sig_name, sig in ws.cell.signals.items():
-        if sig.address.strip():
+        if sig.address.strip() or sig.manual_only:
             continue
         station_name = str(ws.cell.stations.get(sig.station, sig.station))
         for entry in io_entries:
-            if entry["logical_address"] in bound_addrs:
+            if entry["logical_address"] in bound_addrs or entry["logical_address"] in duplicates:
                 continue
             if entry["dir"] != sig.dir or not _type_compatible(sig.type, entry.get("data_type", "")):
                 continue
-            score, reason = _score_candidate(sig_name, sig.label, sig.component, station_name, entry)
+            # A named but unbound PLC tag is a reviewed constraint, never a fuzzy hint.
+            required = sig.tag_name.strip()
+            if required and entry["name"].casefold() != required.casefold():
+                continue
+            score, reason = _score_candidate(required or sig_name, sig.label, sig.component, station_name, entry)
+            if required and name_counts[required.casefold()] != 1:
+                continue
             if score >= 0.30:
                 scored_pairs.append((score, sig_name, entry, reason))
 
     scored_pairs.sort(key=lambda item: (-item[0], item[1], item[2]["logical_address"]))
+    # The same device on several stations needs a confirmed tag or an operator
+    # decision. A semantic match alone cannot distinguish its physical instance.
+    repeated: dict[str, set[int]] = {}
+    for name, sig in ws.cell.signals.items():
+        stem = re.sub(r"^ST\d+_", "", name, flags=re.I)
+        repeated.setdefault(stem, set()).add(sig.station)
     suggestions: dict[str, dict[str, Any]] = {}
     taken_addrs: set[str] = set(bound_addrs)
     for score, sig_name, entry, reason in scored_pairs:
         addr = entry["logical_address"]
         if sig_name in suggestions or addr in taken_addrs:
             continue
+        stem = re.sub(r"^ST\d+_", "", sig_name, flags=re.I)
+        exact = (ws.cell.signals[sig_name].tag_name or sig_name).casefold() == entry["name"].casefold()
+        ambiguous = not exact and len(repeated[stem]) > 1
         taken_addrs.add(addr)
         suggestions[sig_name] = {
             "entry_id": entry["id"],
             "address": addr,
             "tag_name": entry["name"],
             "score": score,
-            "confidence": _confidence_bucket(score),
+            "confidence": _confidence_bucket(min(score, 0.84) if ambiguous else score),
             "reason": reason,
             "source": "rule",
             "source_file": entry.get("source_file", ""),
@@ -183,19 +203,23 @@ def build_io_binding_view(
         still_unmatched = [
             {"signal": name, "dir": sig.dir, "type": sig.type, "label": sig.label, "component": sig.component}
             for name, sig in ws.cell.signals.items()
-            if not sig.address.strip() and name not in suggestions
+            if not sig.manual_only and not sig.address.strip() and not sig.tag_name.strip() and name not in suggestions
         ]
-        unused_entries = [e for e in io_entries if e["logical_address"] not in taken_addrs]
+        unused_entries = [e for e in io_entries if e["logical_address"] not in taken_addrs
+                          and e["logical_address"] not in duplicates]
         if still_unmatched and unused_entries:
             by_id = {e["id"]: e for e in unused_entries}
             llm_picks = _llm_suggest_unmatched(still_unmatched, unused_entries)
             for sig_name, entry_id in llm_picks.items():
                 sig = ws.cell.signals.get(sig_name)
                 entry = by_id.get(entry_id)
-                if sig is None or entry is None or entry["logical_address"] in taken_addrs:
+                if (sig is None or sig.manual_only or sig.address.strip() or sig.tag_name.strip() or sig_name in suggestions
+                        or entry is None or entry["logical_address"] in taken_addrs):
                     continue
                 if entry["dir"] != sig.dir or not _type_compatible(sig.type, entry.get("data_type", "")):
                     continue
+                stem = re.sub(r"^ST\d+_", "", sig_name, flags=re.I)
+                needs_review = len(repeated[stem]) > 1
                 taken_addrs.add(entry["logical_address"])
                 suggestions[sig_name] = {
                     "entry_id": entry["id"],
@@ -203,7 +227,8 @@ def build_io_binding_view(
                     "tag_name": entry["name"],
                     "score": 0.75,
                     "confidence": "medium",
-                    "reason": "AI 语义推荐匹配",
+                    "reason": "多工位同类信号，请核对工位与点表注释" if needs_review else "AI 语义推荐匹配",
+                    "requires_review": needs_review,
                     "source": "llm",
                     "source_file": entry.get("source_file", ""),
                     "source_row": entry.get("source_row"),

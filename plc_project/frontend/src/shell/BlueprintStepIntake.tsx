@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { intakeNames, intakeText } from "./stationLabels";
 import type {
   BlueprintAnalysis,
   DocKind,
@@ -19,18 +20,18 @@ const DOMAIN_LABEL: Record<string, string> = {
 export const CRAFT_PRESETS: { id: string; title: string; prompt: string }[] = [
   {
     id: "process_workstations",
-    title: "调度节点 + 物理工位（同型工位多实例）",
+    title: "多工具位调度",
     prompt:
       "调度节点负责协调所有工位。工具休息工位1、工具休息工位2、工具休息工位3 各有保护气缸（双电控）和工具在位传感器；换电位有换电完成反馈传感器。",
   },
   {
     id: "single_4dev",
-    title: "单站多设备（气缸+视觉+传送带+光电）",
+    title: "单站视觉检测",
     prompt: "ST01 主工位包括上料气缸、视觉拍照、传送带和光电传感器，检测到物料到位后夹紧并拍照检测，传送带出料。",
   },
   {
     id: "multi_em_stop",
-    title: "双站多EM安全停机（上料站+加工站）",
+    title: "双站受控停机",
     prompt: "上料站配有上料气缸和光电传感器；加工站配有拧紧机和伺服定位轴，安全门断开触发受控停止。",
   },
   {
@@ -39,6 +40,12 @@ export const CRAFT_PRESETS: { id: string; title: string; prompt: string }[] = [
     prompt: "上料站发出就绪请求后，加工站拧紧并回执，下料站输送带接料出站。",
   },
 ];
+
+export function appendExample(value: string, example: string) {
+  const current = value.trim();
+  if (!current || CRAFT_PRESETS.some(preset => preset.prompt === current)) return example;
+  return current.includes(example) ? value : value.trimEnd() + "\n" + example;
+}
 
 const DOC_KIND_LABEL: Record<string, string> = {
   auto: "自动识别",
@@ -90,7 +97,7 @@ export interface BlueprintStepIntakeProps {
   onRefreshLlm?: () => Promise<void>;
   onAnalyze: () => Promise<void>;
   onGenerate: () => Promise<void>;
-  onUploadDocument: (file: File, docKind: DocKind) => Promise<void>;
+  onUploadDocument: (files: File[], docKind: DocKind) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
   onGoStep: (step: "blueprint" | "binding") => void;
 }
@@ -118,13 +125,21 @@ export function BlueprintStepIntake({
 }: BlueprintStepIntakeProps) {
   const [docKind, setDocKind] = useState<DocKind>("auto");
   const [dragOver, setDragOver] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const transcript = useRef<HTMLDivElement>(null);
+  const names = intakeNames(analysis, intakeSession);
+  const explain = (value: string) => showOriginal ? value : intakeText(value, names);
+  useEffect(() => {
+    const list = transcript.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [intakeSession?.messages?.length, intakeSession?.project_id]);
 
   const llmUnconfigured = Boolean(llmStatus && !llmStatus.configured);
   const interviewMode = Boolean(onIntakeTurn || intakeSession);
   const blockingGaps = intakeSession?.blocking_gaps ?? [];
   const assumptions = intakeSession?.assumptions ?? [];
   const canGenerate = interviewMode
-    ? !llmUnconfigured && Boolean(intakeSession?.ready_to_generate) && blockingGaps.length === 0
+    ? !llmUnconfigured && !prompt.trim() && Boolean(intakeSession?.ready_to_generate) && blockingGaps.length === 0
     : !llmUnconfigured && Boolean(prompt.trim());
 
   const ioCount = facts?.io_entries?.length ?? 0;
@@ -135,10 +150,8 @@ export function BlueprintStepIntake({
   const collisions = facts?.collisions ?? [];
 
   const handleFileList = async (files: FileList | null) => {
-    if (!files || !files.length) return;
-    for (const file of Array.from(files)) {
-      await onUploadDocument(file, docKind);
-    }
+    if (busy || !files || !files.length) return;
+    await onUploadDocument(Array.from(files), docKind);
   };
 
   return (
@@ -147,8 +160,8 @@ export function BlueprintStepIntake({
       <div className="bp-card">
         <div className="bp-card__header">
           <div>
-            <span className="bp-eyebrow">STEP 1 · 工艺需求与结构预演</span>
-            <h2>用自然语言描述产线工艺，AI 自动转译为 AF V3.0 逻辑约束</h2>
+            <span className="bp-eyebrow">01　工艺</span>
+            <h2>{intakeSession?.turn_count ? "核对设备与动作" : "设备怎样协作？"}</h2>
           </div>
           {hasBlueprint && (
             <button type="button" onClick={() => onGoStep("blueprint")}>
@@ -158,14 +171,15 @@ export function BlueprintStepIntake({
         </div>
 
         <div className="bp-presets" aria-label="常用工艺模板">
-          <span className="bp-presets__label">快速示例：</span>
+          <span className="bp-presets__label">参考工艺</span>
           {CRAFT_PRESETS.map((preset) => (
             <button
               key={preset.id}
               type="button"
               className="bp-chip-btn"
               disabled={busy}
-              onClick={() => onPromptChange(preset.prompt)}
+              aria-pressed={prompt === preset.prompt}
+              onClick={() => onPromptChange(appendExample(prompt, preset.prompt))}
             >
               {preset.title}
             </button>
@@ -175,23 +189,23 @@ export function BlueprintStepIntake({
         {llmUnconfigured && (
           <div className="bp-llm-guide" role="alert" style={{ margin: "0 0 10px" }}>
             <div className="bp-llm-guide__head">
-              <strong>需要配置 LLM 才能进行工艺引导与蓝图理解</strong>
+              <strong>连接模型后即可分析工艺</strong>
               {onRefreshLlm && (
                 <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => void onRefreshLlm()}>
-                  重新检测 LLM
+                  重新检测
                 </button>
               )}
             </div>
-            <p className="bp-muted" style={{ margin: 0 }}>
+            <details className="bp-muted"><summary>查看模型配置</summary>
               {llmStatus?.reason || "请设置环境变量 DEEPSEEK_API_KEY 或 PLC_LLM_BASE_URL / PLC_LLM_API_KEY / PLC_LLM_MODEL。"}
-            </p>
+            </details>
           </div>
         )}
 
         {intakeSession && (
           <div className="bp-domain-strip" aria-label="工艺完备度">
             <span className="bp-pill bp-pill--accent">
-              完备度 {intakeSession.completeness_pct}%
+              已梳理 {intakeSession.completeness_pct}%
             </span>
             {Object.entries(intakeSession.domain_status || {}).map(([dom, st]) => (
               <span
@@ -204,15 +218,30 @@ export function BlueprintStepIntake({
           </div>
         )}
 
+        {(names.size > 0 || intakeSession?.messages?.length || blockingGaps.length > 0) && (
+          <section className="bp-station-guide" aria-label="工位名称与编号">
+            <div className="bp-split-line">
+              <strong>{names.size ? "工位对照" : "工艺对话"}</strong>
+              <button type="button" aria-pressed={showOriginal} onClick={() => setShowOriginal(value => !value)}>
+                {showOriginal ? "按名称阅读" : "查看原文"}
+              </button>
+            </div>
+            {names.size > 0 && <div className="bp-guide-items">
+              {Array.from(names, ([id, name]) => (
+                <span key={id}>{name} <code>{id}</code></span>
+              ))}
+            </div>}
+          </section>
+        )}
         {(intakeSession?.messages || []).length > 0 && (
-          <div className="bp-intake-chat" aria-label="多轮工艺引导对话">
+          <div className="bp-intake-chat" aria-label="多轮工艺引导对话" ref={transcript}>
             {(intakeSession?.messages || []).map((msg, idx) => (
               <div
                 key={idx}
                 className={`bp-intake-msg ${msg.role === "user" ? "is-user" : "is-assistant"}`}
               >
-                <strong>{msg.role === "user" ? "工程师" : "AI 工艺顾问"}：</strong>
-                <span>{msg.content}</span>
+                <strong>{msg.role === "user" ? "你" : "工艺助手"}</strong>
+                <span>{explain(msg.content)}</span>
               </div>
             ))}
           </div>
@@ -222,8 +251,9 @@ export function BlueprintStepIntake({
           <div className="bp-clarify-list" aria-label="待细化的关键工艺逻辑">
             {blockingGaps.map((gap) => (
               <div key={gap.id} className="bp-gap-card">
-                <p>[{DOMAIN_LABEL[gap.domain] || gap.domain}] {gap.question}</p>
-                {gap.reason && <div className="bp-muted" style={{ marginBottom: 6 }}>{gap.reason}</div>}
+                <span className="bp-eyebrow">{DOMAIN_LABEL[gap.domain] || gap.domain}</span>
+                <p>{explain(gap.question)}</p>
+                {gap.reason && <div className="bp-muted" style={{ marginBottom: 6 }}>{explain(gap.reason)}</div>}
                 {gap.options.length > 0 && (
                   <div className="bp-clarify-options">
                     {gap.options.map((opt) => (
@@ -234,8 +264,8 @@ export function BlueprintStepIntake({
                         disabled={busy || llmUnconfigured}
                         onClick={() => void onIntakeTurn?.("", { [gap.id]: opt.value })}
                       >
-                        <strong>{opt.label}</strong>
-                        <span>{opt.value}</span>
+                        <strong>{explain(opt.label)}</strong>
+                        {explain(opt.value) !== explain(opt.label) && <span>{explain(opt.value)}</span>}
                       </button>
                     ))}
                   </div>
@@ -248,12 +278,12 @@ export function BlueprintStepIntake({
         {assumptions.length > 0 && (
           <div className="bp-mini-card" style={{ marginTop: 8 }}>
             <div className="bp-mini-card__head">
-              <strong>已记录的非阻塞显式假设（生成后仍可补充修改）</strong>
+              <strong>暂定条件 · 可在蓝图中调整</strong>
             </div>
             <div className="bp-chip-row">
               {assumptions.map((asm) => (
                 <span key={asm.id} className="bp-badge">
-                  {asm.label}
+                  {explain(asm.label)}
                 </span>
               ))}
             </div>
@@ -261,16 +291,29 @@ export function BlueprintStepIntake({
         )}
 
         <label className="bp-field" style={{ marginTop: 8 }}>
-          <span>{intakeSession?.turn_count ? "继续补充工艺细节或回答上述问题" : "工艺流程与执行元件描述"}</span>
+          <span>{intakeSession?.turn_count ? "补充说明" : "工艺描述"}</span>
           <textarea
             rows={4}
             value={prompt}
             disabled={busy}
-            placeholder="例如：调度节点负责协调所有工位；工具位1、工具位2、工具位3 各有保护气缸和工具在位传感器。也可以先只写主要工序，由 LLM 引导补全..."
+            placeholder="例如，上料站检测到工件后夹紧，收到加工站的就绪信号后再移交。"
+            onKeyDown={e => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing &&
+                  onIntakeTurn && prompt.trim() && !llmUnconfigured && !busy) {
+                e.preventDefault();
+                void onIntakeTurn(prompt);
+              }
+            }}
             onChange={(e) => onPromptChange(e.target.value)}
           />
         </label>
 
+        {interviewMode && !llmUnconfigured && <div className="bp-progress-note" role="status">
+          {prompt.trim() ? "Ctrl + Enter 发送描述，分析后再生成蓝图。" :
+            canGenerate ? "关键条件已明确，可以生成蓝图。" :
+            blockingGaps.length ? `还有 ${blockingGaps.length} 项需要确认。请选择上方选项或补充说明。` :
+            "先说明有哪些设备、动作顺序和完成条件。"}
+        </div>}
         <div className="bp-card__actions">
           {onIntakeTurn ? (
             <>
@@ -280,14 +323,14 @@ export function BlueprintStepIntake({
                 onClick={() => void onIntakeTurn(prompt)}
               >
                 {busy
-                  ? "引导理解中..."
+                  ? "处理中…"
                   : intakeSession?.turn_count
-                    ? "发送补充并继续细化"
-                    : "1. 开始 LLM 引导细化"}
+                    ? "发送补充"
+                    : "分析工艺"}
               </button>
               {onResetIntake && (intakeSession?.turn_count ?? 0) > 0 && (
                 <button type="button" disabled={busy} onClick={() => void onResetIntake()}>
-                  重置访谈
+                  重新梳理
                 </button>
               )}
             </>
@@ -315,7 +358,7 @@ export function BlueprintStepIntake({
             }
             onClick={() => void onGenerate()}
           >
-            {busy ? "生成与校验中..." : onIntakeTurn ? "2. 确认逻辑并生成 AF V3.0 蓝图" : "2. 一键生成 AF V3.0 蓝图"}
+            {hasBlueprint ? "重新生成蓝图" : "生成蓝图"}
           </button>
         </div>
 
@@ -327,10 +370,12 @@ export function BlueprintStepIntake({
                 AF V{analysis.af_version} · {analysis.source === "llm" ? "AI+规则" : "确定性引擎"}
               </span>
             </div>
-            <p className="bp-muted">{analysis.project_summary}</p>
+            <p className="bp-muted">{explain(analysis.project_summary)}</p>
             {analysis.structure === "process" && (
               <p className="bp-sub-notice" data-structure="process">
-                {structureSummary(analysis)}
+                {analysis.routes?.length ? analysis.routes.length === 1 ? "按工艺顺序执行一条路径" :
+                  `根据上位机${analysis.selector === "ToolNo" ? "工具号" : "作业号"}选择一条路径。未选中的工位保持空闲。`
+                  : structureSummary(analysis)}
               </p>
             )}
 
@@ -338,20 +383,24 @@ export function BlueprintStepIntake({
               {analysis.structure === "process" && (
                 <article className="bp-mini-card" data-node-role="process">
                   <div className="bp-mini-card__head">
-                    <strong>调度节点 · {analysis.process?.name || "单元调度"}</strong>
-                    <span className="bp-mono-tag">工位 0 · 只经端口协调</span>
+                    <strong>{analysis.process?.name || "单元调度"}（{analysis.process?.id || "ST00"}）</strong>
+                    <span className="bp-mono-tag">协调各工位</span>
                   </div>
-                  <p className="bp-muted">
-                    依次请求：
-                    {(analysis.calls || []).map((call) => call.title).join(" → ") || "（没有可请求的服务）"}
-                  </p>
+                  {analysis.routes?.length ? analysis.routes.map((route, idx) => (
+                    <details key={route.key ?? idx} open={!idx}>
+                      <summary>{route.key == null ? "执行顺序" : `任务选择值 ${route.key}`} · {route.calls.length} 项操作</summary>
+                      <ol>{route.calls.map((call, i) => <li key={i}>{call.title}</li>)}</ol>
+                    </details>
+                  )) : <p className="bp-muted">
+                    依次请求：{(analysis.calls || []).map((call) => explain(call.title || call.station + " " + call.service)).join(" → ") || "（没有可请求的服务）"}
+                  </p>}
                 </article>
               )}
               {(analysis.stations || []).map((st) => (
                 <article key={st.id} className="bp-mini-card">
                   <div className="bp-mini-card__head">
                     <strong>
-                      {st.id} · {st.name}
+                      {st.name}（{st.id}）
                     </strong>
                     <span className="bp-mono-tag">
                       {st.unit} / EM{st.em_index ?? "自动"}
@@ -362,7 +411,7 @@ export function BlueprintStepIntake({
                     <div className="bp-chip-row">
                       {(st.instances || []).map((inst) => (
                         <span key={inst.id} className="bp-badge">
-                          {inst.id} · 工位 {inst.number} · {inst.name}
+                          {inst.name}（{inst.id}）
                         </span>
                       ))}
                     </div>
@@ -379,7 +428,7 @@ export function BlueprintStepIntake({
                       <span className="bp-muted">服务：</span>
                       {(st.services || []).map((svc) => (
                         <span key={svc.key} className="bp-badge">
-                          {svc.title}
+                          {explain(svc.title)}
                         </span>
                       ))}
                     </div>
@@ -408,6 +457,11 @@ export function BlueprintStepIntake({
               <div className="bp-sub-notice">
                 已从上传资料预匹配 <strong>{(analysis.matched_io_preview || []).length}</strong> 条物理 IO 点位，生成蓝图时将自动绑定至{" "}
                 <code>IoMapping</code> 与 <code>PLC_IO.xml</code>。
+                {!!analysis.routes?.length && <details><summary>逐点核对来源与地址</summary>
+                  {analysis.matched_io_preview.map(row => <p key={row.signal}>
+                    {row.label} · <code>{row.address} {row.tag_name}</code>
+                  </p>)}
+                </details>}
               </div>
             )}
 
@@ -416,7 +470,7 @@ export function BlueprintStepIntake({
                 <h3>请确认以下关键工程策略（点击即更新预览）</h3>
                 {(analysis.clarifications || []).map((item) => (
                   <div key={item.id} className="bp-clarify-item">
-                    <p>{item.question}</p>
+                    <p>{explain(item.question)}</p>
                     <div className="bp-clarify-options">
                       {item.options.map((opt) => {
                         const selected = (answers[item.id] ?? item.default) === opt.id;
@@ -428,8 +482,8 @@ export function BlueprintStepIntake({
                             disabled={busy}
                             onClick={() => onSelectAnswer(item.id, opt.id)}
                           >
-                            <strong>{opt.label}</strong>
-                            {opt.description && <span>{opt.description}</span>}
+                            <strong>{explain(opt.label)}</strong>
+                            {opt.description && <span>{explain(opt.description)}</span>}
                           </button>
                         );
                       })}
@@ -446,8 +500,8 @@ export function BlueprintStepIntake({
       <div className="bp-card">
         <div className="bp-card__header">
           <div>
-            <span className="bp-eyebrow">STEP 1 · 工程资料解析</span>
-            <h2>上传表格、博途 PDF 与上位机通信表</h2>
+            <span className="bp-eyebrow">资料　/　可选</span>
+            <h2>点表与通信接口</h2>
           </div>
           {ioCount > 0 && (
             <button type="button" onClick={() => onGoStep("binding")}>
@@ -487,13 +541,13 @@ export function BlueprintStepIntake({
           }}
         >
           <p>
-            <strong>拖拽文件到此处，或点击下方按钮选择资料</strong>
+            <strong>拖入 IO 点表、博途 PDF 或上位机通信表</strong>
           </p>
           <p className="bp-muted">
-            支持 <code>.xlsx / .xlsm / .csv / .pdf / .scl / .db</code> · 所有物理地址须源自已解析资料，禁止捏造
+            <code>XLSX · XLSM · CSV · PDF · SCL · DB · TXT</code>
           </p>
           <label className="bp-file-button bp-primary" style={{ marginTop: "8px" }}>
-            选择资料文件上传
+            选择文件
             <input
               type="file"
               accept=".xlsx,.xlsm,.csv,.pdf,.scl,.db,.txt"
@@ -507,7 +561,7 @@ export function BlueprintStepIntake({
           </label>
         </div>
 
-        <div className="bp-kpi-strip" aria-label="资料提取摘要">
+        {documents.length > 0 && <div className="bp-kpi-strip" aria-label="资料提取摘要">
           <div className="bp-kpi">
             <span>解析文档</span>
             <strong>{documents.length}</strong>
@@ -528,7 +582,7 @@ export function BlueprintStepIntake({
             <span>DB 契约</span>
             <strong>{dbCount}</strong>
           </div>
-        </div>
+        </div>}
 
         {collisions.length > 0 && (
           <div className="bp-alert-banner" role="alert">
@@ -539,11 +593,11 @@ export function BlueprintStepIntake({
         <div className="bp-doc-list">
           {documents.length === 0 ? (
             <div className="bp-empty-inline">
-              暂未上传资料。您也可以先生成逻辑蓝图，再于第 ③ 步上传 IO 表完成地址绑定。
+              没有点表也可以先设计蓝图。上传后会自动匹配可确认的点位，其余交给你核对。
             </div>
           ) : (
             documents.map((doc) => (
-              <div key={doc.id} className="bp-doc-item">
+              <div key={doc.doc_id} className="bp-doc-item">
                 <div>
                   <strong>{doc.filename}</strong>
                   <div className="bp-doc-item__meta">
@@ -565,7 +619,8 @@ export function BlueprintStepIntake({
                   type="button"
                   className="bp-danger-ghost"
                   disabled={busy}
-                  onClick={() => void onDeleteDocument(doc.id)}
+                  aria-label={`移除 ${doc.filename}`}
+                  onClick={() => void onDeleteDocument(doc.doc_id)}
                 >
                   移除
                 </button>

@@ -467,6 +467,9 @@ def _db_struct_to_host_comm(db_block: dict[str, Any], filename: str, sheet: str)
             continue
         section, _, field = name.partition(".") if "." in name else ("", "", name)
         dtype = _canon_type(str(m.get("data_type") or "Bool"))
+        initial = m.get("initial_value")
+        if initial in (None, ""):
+            initial = m.get("start_value")
         out.append({
             "id": f"hc_{uuid.uuid4().hex[:10]}",
             "db_name": db_name,
@@ -475,8 +478,8 @@ def _db_struct_to_host_comm(db_block: dict[str, Any], filename: str, sheet: str)
             "full_name": name,
             "direction": _infer_comm_direction(section, field),
             "data_type": dtype,
-            "offset": str(m.get("offset") or ""),
-            "default": str(m.get("initial_value") or m.get("start_value") or ""),
+            "offset": "" if m.get("offset") is None else str(m["offset"]),
+            "default": "" if initial is None else str(initial),
             "comment": str(m.get("comment") or ""),
             "source_file": filename,
             "source_sheet": sheet,
@@ -715,6 +718,21 @@ def _docs_dir(project_id: str) -> Path:
     return folder
 
 
+def _restore_zero_offsets(facts: dict[str, Any]) -> dict[str, Any]:
+    """Older imports kept 0 in DB members but lost it on the communication row."""
+    offsets: dict[tuple[str, str], list[Any]] = {}
+    for block in facts.get("db_blocks") or []:
+        for member in block.get("members") or []:
+            key = (block.get("name"), member.get("name"))
+            offsets.setdefault(key, []).append(member.get("offset"))
+    for item in facts.get("host_comm") or []:
+        key = (item.get("db_name"), item.get("full_name"))
+        if (str(item.get("source_file", "")).lower().endswith(".pdf")
+                and item.get("offset") == "" and key[1] and offsets.get(key) == [0]):
+            item["offset"] = "0"
+    return facts
+
+
 def _rebuild_facts(folder: Path, docs_index: list[dict[str, Any]]) -> dict[str, Any]:
     io_entries: list[dict[str, Any]] = []
     host_comm: list[dict[str, Any]] = []
@@ -734,7 +752,7 @@ def _rebuild_facts(folder: Path, docs_index: list[dict[str, Any]]) -> dict[str, 
                 "row": item.get("source_row"),
                 "name": item.get("name", ""),
             })
-        host_comm.extend(parsed.get("host_comm") or [])
+        host_comm.extend(_restore_zero_offsets(parsed).get("host_comm") or [])
         db_blocks.extend(parsed.get("db_blocks") or [])
 
     collisions = [
@@ -759,7 +777,7 @@ def get_facts(project_id: str) -> dict[str, Any]:
         if facts is None:
             docs_index = blueprint_projects._read(folder / "index.json", [])
             facts = _rebuild_facts(folder, docs_index)
-        return facts
+        return _restore_zero_offsets(facts)
 
 
 def list_documents(project_id: str) -> dict[str, Any]:
@@ -778,7 +796,7 @@ def list_documents(project_id: str) -> dict[str, Any]:
                 "db_count": len(facts.get("db_blocks") or []),
                 "collision_count": len(facts.get("collisions") or []),
             },
-            "facts": facts,
+            "facts": _restore_zero_offsets(facts),
         }
 
 

@@ -1,7 +1,8 @@
 # 29 · 工站确定性编译器：单元 YAML → AF 三层 SCL → 博途 V19 原生编译
 
-范围：2026-11-23 至 11-26 的工作。目标架构见仓库根目录 `docs/af_plc_v3_0.html`，开发计划见 `docs/af_plc_v3_0_dev_plan.md`，
-首个落地对象（KUKA 多工具作业单元）的工艺规则与接口见 `docs/tool-cell/01-rules-and-interfaces.md`。
+本文记录工站编译器及其早期验证。当前[产品需求与验收](../../docs/af_plc_blueprint_requirements.html)与[AF 映射](31-blueprint-af-mapping.md)分别说明目标和生成规则。
+
+首个样例采用独立的博途 V19 工程、测试 CPU `6ES7 511-1AK01-0AB0` 和本项目驱动注册表。现场 IO 后绑。这些是当时的试验设置。详见 [KUKA 工艺与待核实条件](../../docs/tool-cell/01-rules-and-interfaces.md)和[早期试验记录](../../docs/tool-cell/02-trial-2026-11.md)。
 
 ## 0. 结论
 

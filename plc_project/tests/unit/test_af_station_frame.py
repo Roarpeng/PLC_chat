@@ -11,6 +11,7 @@ import yaml
 
 from plc_engine.af.station import build, lint
 from plc_engine.af.station.emit import compile_workspace
+from plc_engine.af.station.frame import _wstring
 from plc_engine.af.station.replay import StationReplay
 from plc_engine.af.station.spec import SpecError, Workspace
 
@@ -21,6 +22,11 @@ SEQUENCE = SCL + "33_U1Em1_ST60_Sequence.scl"
 EQUIPMENT = SCL + "34_U1Em1_ST60_CallEquipment.scl"
 CALL_UNIT = SCL + "21_U1_ST60_CallUnit.scl"
 NODES = '"U1Em1_ST60_ControlNodes"'
+
+
+def test_step_caption_normalizes_fullwidth_comma_and_preserves_scl_escapes():
+    assert _wstring("核对ID，伸出让位") == "WSTRING#'核对ID,伸出让位'"
+    assert _wstring("A'$") == "WSTRING#'A$'$$'"
 
 
 @pytest.fixture(scope="module")

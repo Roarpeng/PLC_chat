@@ -68,7 +68,7 @@ describe("step editor panel", () => {
       station(steps, { station: "ST02", name: "工具位 2", station_type: "T01", station_type_name: "工具位", instances: group }),
       steps[0],
     );
-    expect(shared).toContain("这份步序属于工位类型「工具位」，由 ST01、ST02 共用");
+    expect(shared).toContain("这份步序属于工位类型「工具位」，由 工具位 1（ST01）、工具位 2（ST02） 共用");
     const coordinator = render(station(steps, { station: "ST00", name: "单元调度", role: "process" }), steps[0]);
     expect(coordinator).toContain("这是调度节点：只写对物理工位的请求");
     // 普通工站、只有一个实例的类型：不多说

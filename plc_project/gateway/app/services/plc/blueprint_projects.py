@@ -393,6 +393,8 @@ def read_project(project_id: str) -> dict[str, Any]:
             }
         ),
         "source_sha256": preview["source_sha256"] if preview else "",
+        "scl": preview["scl"] if preview else {},
+        "af_manifest": preview["manifest"]["af"] if preview else None,
         "view": _read(root / "view.json", {}),
         "llm_status": blueprint_nl.llm_status(),
         "assumptions": meta.get("assumptions") or [],
@@ -966,6 +968,39 @@ def propose(
         sidecar_path = root / "conversations" / f"{conversation_id}.json"
 
         op_kind = str(operation.get("kind") or "")
+        if op_kind == "review_scope" or (op_kind == "nl" and files and "工具" in str(operation.get("prompt"))):
+            from .tool_expansion import review_expansion
+
+            previous = conv.get("capacity_review") or {}
+            text = str(operation.get("prompt") or "").strip()
+            choice = ""
+            if op_kind == "review_scope":
+                if (previous.get("review") or {}).get("base_hash") != current:
+                    raise SpecError("项目版本已更新，请重新核对扩展需求。")
+                choice = str(operation.get("choice") or "")
+                if choice not in {"position", "tool"}:
+                    raise SpecError("请选择扩展范围。")
+                text = previous["understood_summary"]
+            review = review_expansion(Workspace.from_files(files), text, current, choice)
+            if review:
+                detail = _read(sidecar_path, {})
+                detail.pop("pending_plan", None)
+                detail.pop("pending_intent", None)
+                detail["capacity_review"] = review
+                _write(sidecar_path, detail)
+                answer = {"position": "只增加存放位置", "tool": "同时新增工具"}.get(choice, text)
+                _append_message(project_id, conversation_id, "user", answer)
+                _append_message(project_id, conversation_id, "assistant", review["questions"][0], extra=review)
+                return review
+            if op_kind == "review_scope":
+                raise SpecError("找不到原核对条件，请重新提交需求。")
+
+        if op_kind == "close_review":
+            detail = _read(sidecar_path, {})
+            detail.pop("capacity_review", None)
+            _write(sidecar_path, detail)
+            return {"kind": "cancelled", "message": "核对记录已保留在当前对话中，工程未改动。"}
+
         if op_kind == "cancel_plan":
             detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
             detail.pop("pending_plan", None)
@@ -1774,6 +1809,7 @@ def auto_bind_io_to_project(
             (row, row["suggestion"])
             for row in view["rows"]
             if row["status"] == "suggested"
+            and not row["suggestion"].get("requires_review")
             and (row["suggestion"]["confidence"] == "high" or row["suggestion"].get("source") == "llm")
         ]
         if not picks:
@@ -2016,7 +2052,19 @@ def generate_blueprint(
         meta = _read(root / "meta.json", {})
         facts = blueprint_docs.get_facts(project_id)
         intake_session = blueprint_intake.get_intake_session(project_id, root)
-        effective_plan = plan_override or (intake_session.get("preview_analysis") or {}).get("plan")
+        saved_plan = (intake_session.get("preview_analysis") or {}).get("plan")
+        if intake_session.get("turn_count") and not intake_session.get("ready_to_generate"):
+            raise SpecError("工艺仍有未决条件，请先完成访谈。")
+        if (intake_session.get("spec") or {}).get("workflow"):
+            if not saved_plan or not saved_plan.get("routes") or (plan_override and plan_override != saved_plan):
+                raise SpecError("工序预览已变化，请刷新后重新核对。")
+            refreshed = blueprint_intake._build_preview_analysis(
+                intake_session["spec"], intake_session["combined_prompt"], facts, meta["name"],
+                blueprint_synthesizer.default_registry_text(),
+            )
+            if refreshed != intake_session.get("preview_analysis"):
+                raise SpecError("点表或工序在预览后有变化，请重新分析。")
+        effective_plan = plan_override or saved_plan
         effective_assumptions = assumptions if assumptions is not None else (intake_session.get("assumptions") or [])
         res = blueprint_synthesizer.synthesize_blueprint(
             str(meta.get("name") or project_id),

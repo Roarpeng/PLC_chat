@@ -64,9 +64,12 @@ import { BlueprintStepBinding } from "./BlueprintStepBinding";
 import { BlueprintStepDelivery } from "./BlueprintStepDelivery";
 import { BlueprintStepEditor } from "./BlueprintStepEditor";
 import type { ExitEdit } from "./stepEditor";
-import { BlueprintStepIntake, CRAFT_PRESETS } from "./BlueprintStepIntake";
+import { appendExample, BlueprintStepIntake, CRAFT_PRESETS } from "./BlueprintStepIntake";
 import { useRuntimeDebug } from "../state/useRuntimeDebug";
 import "./blueprint-workspace.css";
+import { CapacityReview, ProjectIllustration } from "./BlueprintAssistant";
+import { explainStations, stationLookup } from "./stationLabels";
+import "./blueprint-polish.css";
 
 interface Props {
   /** 打开首页时预填进「工艺描述」的一句话。 */
@@ -430,6 +433,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   // Home creation state
   const [newName, setNewName] = useState("");
   const [firstPrompt, setFirstPrompt] = useState(initialPrompt);
+  const [projectFilter, setProjectFilter] = useState("");
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [renamingProjectName, setRenamingProjectName] = useState("");
   // 最近项目里正在等待“再点一次确认删除”的项目
@@ -510,10 +514,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       stations: [],
     };
   const currentStation = graphProject.stations.find((item) => item.station === view.station);
+  const stationText = stationLookup(graphProject.stations);
+  const stationNames = new Map(graphProject.stations.map(st => [st.station.toUpperCase(), stationText(st.station)]));
+  const explain = (text: string) => explainStations(text, stationNames);
   const currentStep = currentStation?.steps.find((item) => item.step === view.selected_step);
   const trace = replays?.after.trace[scanIndex] || null;
   // 调试运行：会话连着时画布显示实时状态；第 ④ 步拖回放进度条时回放证据优先。
-  const runtime = useRuntimeDebug(project?.project_id, graphProject.stations.length ? graphProject : null, activeStep === "runtime");
+  const runtime = useRuntimeDebug(project?.project_id, graphProject.stations.length ? graphProject : null,
+    activeStep === "runtime" && Boolean(project?.spec_hash));
   const showLive = runtime.connected && runtime.liveScan !== null && !(activeStep === "delivery" && trace);
   const liveScan = showLive ? runtime.liveScan : null;
   const activeJob = jobs.find((item) => item.state === "running");
@@ -550,10 +558,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
   async function refreshDocsAndBindings(projectId: string, useLlm = false) {
     const [docRes, bindRes] = await Promise.all([
-      listDocuments(projectId).catch(() => ({
-        documents: [],
-        facts: { io_entries: [], db_blocks: [], host_comm: [], collisions: [] },
-      })),
+      listDocuments(projectId).catch((cause) => {
+        setError(cause instanceof Error ? cause.message : "资料清单加载失败，请重新打开项目。");
+        return { documents: [], facts: null };
+      }),
       getIoBindings(projectId, useLlm).catch(() => null),
     ]);
     setDocuments(docRes.documents || []);
@@ -634,11 +642,19 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       allChats = [created];
     }
     if (loaded.llm_status) setLlmStatus(loaded.llm_status);
+    // Set the entry view once. Finishing background loads must not undo a user's tab change.
+    setActiveStep(preferredStep || (loaded.spec_hash ? "blueprint" : "intake"));
     setProject(loaded);
     setConversations(allChats);
     setVersions(history.versions);
     setJobs(builds.jobs);
-    setClarifyByChat({});
+    setClarifyByChat(Object.fromEntries(allChats.map(chat => [
+      chat.id, chat.capacity_review?.review?.base_hash === loaded.spec_hash ? chat.capacity_review : null,
+    ])));
+    setPrompt("");
+    setIntakePrompt(sessionStorage.getItem(`bp-intake-draft-${projectId}`) || "");
+    setIntakeAnswers({});
+    setProjectFilter("");
     setConfirmPlanByChat({});
     const intakeRes = await getIntakeSession(projectId).catch(() => null);
     if (intakeRes) {
@@ -675,7 +691,6 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setCandidatesByChat((prev) => ({ ...prev, [active.id]: active.candidates! }));
     }
     await refreshDocsAndBindings(projectId, false);
-    setActiveStep(preferredStep || (loaded.spec_hash ? "blueprint" : "intake"));
     return { loaded, active };
   }
 
@@ -787,7 +802,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     const where =
       location === undefined ? "这个物理工位" : `「${graphProject.locations?.[location] ?? `位置 ${location}`}」`;
     openStep(station, step);
-    setNotice(`已进入 ${station} 的步骤 ${step}：这里就是控制${where}的逻辑，可在右侧编辑器里改。`);
+    setNotice(`已定位到${stationText(station)}的第 ${step} 步，可在右侧编辑${where}的控制逻辑。`);
   }
 
   function backView() {
@@ -887,26 +902,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       source: "blank",
     });
     await list();
-    const craft = firstPrompt.trim();
-    if (craft) {
-      setIntakePrompt(craft);
-      setFirstPrompt("");
-      const res = await generateBlueprint(created.project_id, {
-        prompt: craft,
-        answers: intakeAnswers,
-        auto_bind_io: true,
-        use_llm: true,
-      });
-      await open(created.project_id, "blueprint");
-      if (res.analysis && Array.isArray(res.analysis.stations)) setIntakeAnalysis(res.analysis);
-      const binding = generationBindingSummary(res);
-      setNotice(
-        `已完成 AF V3.0 蓝图生成（${res.compiled_summary?.stations.length || 0} 工站，AF-01~AF-16 零违规）` +
-          (binding ? `；${binding}` : ""),
-      );
-    } else {
-      await open(created.project_id, "intake");
-    }
+    await open(created.project_id, "intake");
+    if (firstPrompt.trim()) sessionStorage.setItem(`bp-intake-draft-${created.project_id}`, firstPrompt.trim());
+    setIntakePrompt(firstPrompt.trim());
+    setFirstPrompt("");
     setNewName("");
   }
 
@@ -994,7 +993,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     const res = await postIntakeTurn(project.project_id, message, selectedOptions || {});
     setLlmStatus(res.llm_status);
     setIntakeSession(res.session);
-    if (res.preview_analysis) setIntakeAnalysis(res.preview_analysis);
+    setIntakeAnalysis(res.preview_analysis ?? null);
     if (res.status === "llm_required") {
       setLlmGuideOpen(true);
       setError(res.message || "请先配置 LLM。");
@@ -1004,12 +1003,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setError(res.message || "LLM 引导调用失败。");
       return;
     }
-    if (message.trim()) setIntakePrompt("");
-    setNotice(
-      res.status === "ready"
-        ? "关键工艺逻辑已梳理完毕，请核对下方骨架后点击生成 AF V3.0 蓝图。"
-        : res.assistant_reply || "已记录本轮补充，请继续确认剩余关键问题。",
-    );
+    if (message.trim()) {
+      sessionStorage.removeItem(`bp-intake-draft-${project.project_id}`);
+      setIntakePrompt("");
+    }
+    setNotice(res.status === "ready" ? "工艺已梳理，请核对设备与动作。" : "");
   }
 
   async function handleResetIntake() {
@@ -1039,7 +1037,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       return;
     }
     setIntakeAnalysis(res);
-    setNotice("已完成工艺需求分析，确认策略后即可一键生成蓝图。");
+    setNotice("工艺分析完成，请核对设备和动作。");
   }
 
   async function handleGenerateFromIntake() {
@@ -1068,26 +1066,39 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setNotice(`AF V3.0 蓝图生成完成${parts.length ? `（${parts.join("，")}）` : ""}`);
   }
 
-  async function handleUploadDoc(file: File, docKind: DocKind) {
+  async function handleUploadDoc(files: File[], docKind: DocKind) {
     if (!project) return;
-    const res = await uploadDocument(project.project_id, file, docKind);
-    const auto = res.auto_binding;
-    if (auto?.applied?.length) {
-      // 自动绑定改了规格版本：整份重新读一遍，后面生成草案才是基于新版本
-      await open(project.project_id, "intake");
-    } else {
-      setDocuments(res.documents);
-      setFacts(res.facts);
-      setBindingView(await getIoBindings(project.project_id, false).catch(() => null));
+    const successes: string[] = [];
+    const failures: string[] = [];
+    let changed = false;
+    for (const file of files) {
+      setNotice(`正在解析 ${file.name}（${successes.length + failures.length + 1}/${files.length}）`);
+      try {
+        const res = await uploadDocument(project.project_id, file, docKind);
+        const auto = res.auto_binding;
+        changed ||= Boolean(auto?.applied?.length);
+        setDocuments(previous => [...previous.filter(doc => doc.doc_id !== res.document.doc_id), res.document]);
+        setFacts(res.facts);
+        const warningCount = res.document.warnings?.length ?? 0;
+        const autoText = describeAutoBinding(auto);
+        successes.push(
+          `「${res.document.filename}」已解析，${documentParseSummary(res.document.stats)}` +
+          (autoText ? `。 ${autoText}${pendingBindingText(auto ?? {})}` : "") +
+          (warningCount ? `。另有 ${warningCount} 条提醒，见资料列表` : ""),
+        );
+      } catch (cause) {
+        failures.push(`${file.name} · ${parseGatewayDetailSafe(cause)[0]?.message || "解析失败，请检查文件格式"}`);
+      }
     }
-    // 只采用物理 IO：提示里把 IO 变量和没被采用的非 IO 变量分开报数，提醒的明细在资料列表里。
-    const warningCount = (res.document.warnings || []).length;
-    const autoText = describeAutoBinding(auto);
-    setNotice(
-      `资料「${res.document.filename}」解析成功：${documentParseSummary(res.document.stats)}` +
-        (autoText ? `；${autoText}${pendingBindingText(auto ?? {})}` : "") +
-        (warningCount ? `；${warningCount} 条提醒，见下方资料列表` : ""),
-    );
+    setNotice("");
+    if (changed) {
+      // 自动绑定更新了版本，一批文件只重读一次。
+      await open(project.project_id, "intake");
+    } else if (successes.length) {
+      await refreshDocsAndBindings(project.project_id);
+    }
+    setNotice(successes.length > 1 ? `已解析 ${successes.length} 份资料，详情见资料列表。` : successes[0] || "");
+    if (failures.length) setError(failures.join(" · "));
   }
 
   async function handleDeleteDoc(docId: string) {
@@ -1125,6 +1136,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       return;
     }
 
+    if (operation.kind === "nl" || operation.kind === "create_stations") setPrompt("");
     if ("kind" in result && result.kind === "cancelled") {
       setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: null }));
       setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: null }));
@@ -1153,7 +1165,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         setProposal(result.partial_proposal);
         setDrawerMode("review");
       }
-      setNotice(result.message);
+      if (!result.review) setNotice(result.message);
       const refreshed = await blueprintApi<{ conversations: ExtendedBlueprintConversation[] }>(
         targetProject.project_id,
         "/conversations",
@@ -1188,7 +1200,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setConversation(refreshed.find((item) => item.id === targetChat.id) || targetChat);
     setActiveStep("blueprint");
     setDrawerMode("review");
-    setNotice("候选变更已生成，请在右侧审查抽屉确认并应用");
+    setNotice("已生成草案，请核对右侧差异后再应用。");
   }
 
   async function makeProposal(operation: Record<string, unknown>) {
@@ -1198,11 +1210,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
   function submitPrompt() {
     if (!project || !prompt.trim()) return;
-    if (llmStatus && !llmStatus.configured) {
-      setLlmGuideOpen(true);
-      setError("当前未配置 LLM，无法理解自然语言修改指令。请按上方指引配置 LLM，或使用步骤编辑器/快捷添加元件。");
-      return;
-    }
+    if (activeClarify?.review) return;
     void run(async () => {
       const operation = !project.files["cell.yaml"]
         ? { kind: "create_stations", prompt, require_llm: true }
@@ -1215,7 +1223,6 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             step: view.level === "station" ? view.selected_step : undefined,
           };
       await makeProposal(operation);
-      setPrompt("");
     });
   }
 
@@ -1473,6 +1480,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     if (!selected) return;
     sessionStorage.setItem(`af-blueprint-chat-${project.project_id}`, id);
     setConversation(selected);
+    setPrompt("");
     setProposal(null);
     setConflict(null);
     setRebasedFrom(null);
@@ -1538,13 +1546,18 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   // Home Screen (Launchpad)
   // -------------------------------------------------------------------------
   if (!project) {
+    const filtered = projects.filter(item => item.name.toLowerCase().includes(projectFilter.trim().toLowerCase()));
     return (
       <div className="bp-root bp-home" data-ui="blueprint-home">
         <header className="bp-home__topbar">
           <div className="bp-home__brand">
-            <span className="bp-eyebrow">SIEMENS AUTOMATION FRAMEWORK V3.0</span>
+            <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+              <rect width="36" height="36" rx="9" fill="currentColor"/>
+              <path d="M8 25 18 7l10 18H17l-3-5h6l-2-4-5 9z" fill="white"/>
+            </svg>
             <strong>AF-PLC 工程蓝图工作台</strong>
           </div>
+          <span className="bp-home__target">Siemens · TIA Portal V19</span>
         </header>
 
         {error && (
@@ -1554,12 +1567,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         )}
 
         <div className="bp-home__content">
-          <small>PROJECT BLUEPRINT · 5-STEP WORKBENCH</small>
-          <h1>从需求与资料直接构建 AF V3.0 博途工程</h1>
-          <p>
-            五步引导式工程工作流：① 上传资料与描述工艺 → ② 逻辑蓝图可视化编排 → ③ 实体 %I/%Q 与 DB_Host 绑定 → ④ AF-01~AF-16 合规验证与 TIA V19 一键生成 → ⑤ PLCSIM 仿真运行与 OPC UA 只读监控。
-          </p>
-
+          <div className="bp-home__hero">
+            <div>
+              <span className="bp-eyebrow">工程空间　/　新建</span>
+              <h1>从工艺描述开始</h1>
+              <p>写下设备怎样协作。先核对动作和完成条件，再生成可编辑的蓝图。</p>
+            </div>
+            <ProjectIllustration />
+          </div>
           <div className="bp-card bp-home__create-card">
             <label className="bp-field">
               <span>项目名称</span>
@@ -1570,29 +1585,37 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
               />
             </label>
 
-            <div className="bp-presets">
-              <span className="bp-presets__label">工艺模板：</span>
-              {CRAFT_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="bp-chip-btn"
-                  onClick={() => setFirstPrompt(preset.prompt)}
-                >
-                  {preset.title}
-                </button>
-              ))}
-            </div>
-
             <label className="bp-field">
-              <span>首段工艺描述（可选，创建后立即生成首份可执行蓝图）</span>
+              <span>首段工艺描述 · 可选</span>
               <textarea
                 rows={3}
+                disabled={busy}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void run(createBlankProject);
+                  }
+                }}
                 value={firstPrompt}
                 onChange={(event) => setFirstPrompt(event.target.value)}
                 placeholder="例如：上料站发出就绪后，加工站接收任务并回执"
               />
             </label>
+            <div className="bp-presets">
+              <span className="bp-presets__label">参考工艺</span>
+              {CRAFT_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="bp-chip-btn"
+                  disabled={busy}
+                  aria-pressed={firstPrompt === preset.prompt}
+                  onClick={() => setFirstPrompt((prev) => appendExample(prev, preset.prompt))}
+                >
+                  {preset.title}
+                </button>
+              ))}
+            </div>
 
             <div className="bp-home__actions">
               <button
@@ -1601,7 +1624,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 disabled={busy}
                 onClick={() => void run(createBlankProject)}
               >
-                {busy ? "创建与合成中..." : "新建项目"}
+                {busy ? "正在处理…" : "新建项目"}
               </button>
               <button
                 type="button"
@@ -1610,12 +1633,16 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
               >
                 导入项目
               </button>
+              <span className="bp-home__hint">Ctrl + Enter 新建 · 可稍后绑定 IO</span>
             </div>
           </div>
 
-          <h2 style={{ marginTop: "32px" }}>最近项目</h2>
+          <div className="bp-split-line bp-recents">
+            <h2>最近项目 <small>{projects.length}</small></h2>
+            {projects.length > 0 && <input type="search" aria-label="搜索最近项目" placeholder="搜索项目名称" value={projectFilter} onChange={(e)=>setProjectFilter(e.target.value)} />}
+          </div>
           <div className="bp-home__projects">
-            {projects.map((item) => (
+            {filtered.map((item) => (
               <div key={item.id} className="bp-home__project-card">
                 {renamingProjectId === item.id ? (
                   <div className="bp-inline-row">
@@ -1681,7 +1708,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </div>
               </div>
             ))}
-            {!projects.length && <p className="bp-muted">还没有蓝图项目，填写上方表单即可开始。</p>}
+            {!projects.length ? <p className="bp-muted">新建或导入的工程会保存在这里。</p> :
+              !filtered.length &&
+              <button type="button" onClick={() => setProjectFilter("")}>没有匹配项目，清除搜索</button>}
           </div>
         </div>
 
@@ -1703,6 +1732,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   // Active 4-Step Workbench
   // -------------------------------------------------------------------------
   const objectStateSummary = deriveObjectStates(project);
+  const boundSignals = new Set(bindingView?.rows.filter(row => row.status === "bound").map(row => "IO." + row.signal));
   const allStationIds = graphProject.stations.map((s) => s.station);
   const visibleConversations = conversations.filter((c) =>
     showClosedConversations ? true : !(c.closed || c.status === "closed"),
@@ -1752,7 +1782,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
           firstDiffScan: replays.first_diff_scan ?? -1,
         }
       : undefined,
-    objectStates: [...objectStateSummary.restored, ...objectStateSummary.pending],
+    objectStates: [...objectStateSummary.restored, ...objectStateSummary.pending.filter(item =>
+      item.kind !== "interface" || !boundSignals.has(item.id))],
     diagnostics: reviewDiagnostics,
     onView: (nextView: BlueprintView) => setView(nextView as ExtendedBlueprintView),
     onEnter: enter,
@@ -1791,6 +1822,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       <header className="bp-header">
         <button
           type="button"
+          disabled={busy}
           onClick={() => {
             setProject(null);
             localStorage.removeItem(LAST_PROJECT);
@@ -1800,7 +1832,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         </button>
         <div className="bp-header__title">
           <div className="bp-header__badges">
-            <span className="bp-pill bp-pill--accent">AF V3.0 · [uu][ee][t]</span>
+            <span className="bp-pill bp-pill--accent">AF V3.0</span>
             <small>{sourceLabel(project.source)}</small>
           </div>
           <h1>{project.name}</h1>
@@ -1809,7 +1841,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
           {llmStatus && (
             llmStatus.configured ? (
               <span className="bp-pill bp-pill--ok" title={llmStatus.base_url}>
-                LLM · {llmStatus.model}
+                AI · {llmStatus.model}
               </span>
             ) : (
               <button
@@ -1818,7 +1850,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 onClick={() => setLlmGuideOpen((prev) => !prev)}
                 title={llmStatus.reason}
               >
-                LLM 未配置 · 查看指引
+                连接模型
               </button>
             )
           )}
@@ -1878,7 +1910,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     setActiveStep("blueprint");
                   }}
                 >
-                  定位：{diag.station || "总图"}
+                  定位：{diag.station ? stationText(diag.station) : "总图"}
                   {diag.step !== undefined ? ` / 步骤 ${diag.step}` : ""} — {diag.message}
                 </button>
               ))}
@@ -1890,16 +1922,16 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       {llmGuideOpen && (
         <div className="bp-llm-guide" role="region" aria-label="LLM 配置指引">
           <div className="bp-llm-guide__head">
-            <strong>配置 LLM 以启用多轮工艺引导与自然语言理解修改</strong>
+            <strong>连接模型，启用工艺分析和自然语言修改</strong>
             <div className="bp-card__actions">
               <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => void run(refreshLlmStatus)}>
-                重新检测 LLM
+                重新检测
               </button>
               <button type="button" onClick={() => setLlmGuideOpen(false)}>关闭</button>
             </div>
           </div>
           <p className="bp-muted" style={{ margin: 0 }}>
-            请设置环境变量 <code>DEEPSEEK_API_KEY</code>，或同时设置 <code>PLC_LLM_BASE_URL</code>、<code>PLC_LLM_API_KEY</code>、<code>PLC_LLM_MODEL</code> 后点击「重新检测 LLM」。未配置时仍可使用图形步骤表单与「+ 添加元件」。
+            设置 <code>DEEPSEEK_API_KEY</code>，或同时设置 <code>PLC_LLM_BASE_URL</code>、<code>PLC_LLM_API_KEY</code>、<code>PLC_LLM_MODEL</code> 后点击「重新检测」。离线时仍可编辑步骤和添加元件。
           </p>
         </div>
       )}
@@ -1917,7 +1949,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         {activeStep === "intake" && (
           <BlueprintStepIntake
             prompt={intakePrompt}
-            onPromptChange={setIntakePrompt}
+            onPromptChange={(value) => {
+              sessionStorage.setItem(`bp-intake-draft-${project.project_id}`, value);
+              setIntakePrompt(value);
+            }}
             answers={intakeAnswers}
             onSelectAnswer={(id, optId) => {
               const next = { ...intakeAnswers, [id]: optId };
@@ -1983,9 +2018,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           : "bp-chip-btn"
                       }
                     onClick={() => enter(st.station)}
-                    title={`进入 ${st.station}：${stationRoleLabel(st)}`}
+                    title={`进入${stationText(st.station)} · ${stationRoleLabel(st)}`}
                   >
-                    {st.station} · {st.name}
+                    {stationText(st.station)}
                     {st.role === "process"
                       ? "（调度）"
                       : st.station_type && (st.instances?.length ?? 0) > 1
@@ -1998,7 +2033,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 <div className="bp-card__actions">
                   {view.level === "project" && enterStation && (
                     <button type="button" className="bp-enter-btn" onClick={() => enter(enterStation)}>
-                      进入工站 {enterStation} →
+                      进入{stationText(enterStation)} →
                     </button>
                   )}
                   {view.level === "station" && (
@@ -2062,7 +2097,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       >
                         {physicalStations.map((st) => (
                           <option key={st.station} value={st.station}>
-                            {st.station} · {st.name}
+                            {stationText(st.station)}
                           </option>
                         ))}
                       </select>
@@ -2073,12 +2108,12 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       disabled={busy || inProcessStation || !resolvedTarget}
                       placeholder={
                         inProcessStation
-                          ? "当前为调度节点，不直接挂物理元件（请进入物理工位添加）"
-                          : `快速给 ${resolvedTarget} 添加标准 CM 设备，如：夹紧气缸 / 视觉相机 / 光电传感器`
+                          ? "请进入物理工位添加元件"
+                          : `为${stationText(resolvedTarget)}添加元件`
                       }
                       onChange={(e) => setAddDevPrompt(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           submitAddDevice();
                         }
@@ -2091,7 +2126,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           value={addDevId}
                           disabled={busy}
                           aria-label="设备编号（可选）"
-                          placeholder="设备编号（可选，如 ST01-YV02）"
+                          placeholder="编号 · ST01-YV02"
                           style={{ maxWidth: 190 }}
                           onChange={(e) => setAddDevId(e.target.value)}
                         />
@@ -2100,7 +2135,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           value={addDevLocation}
                           disabled={busy}
                           aria-label="物理位置（可选）"
-                          placeholder="物理位置（可选）"
+                          placeholder="安装位置（可选）"
                           style={{ maxWidth: 160 }}
                           onChange={(e) => setAddDevLocation(e.target.value)}
                         />
@@ -2187,7 +2222,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           className="bp-chip-btn"
                           onClick={() => openControllingStep(item.station, item.step, Number(selectedInterface))}
                         >
-                          {item.station} · 步骤 {item.step}
+                          {stationText(item.station)} · 步骤 {item.step}
                           {item.name ? ` ${item.name}` : ""}
                         </button>
                       ))}
@@ -2223,8 +2258,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           <tr key={lid}>
                             <td className="bp-mono">{lid}</td>
                             <td>{lk.relation}</td>
-                            <td className="bp-mono">{lk.source}</td>
-                            <td className="bp-mono">{lk.target}</td>
+                            <td>{stationText(lk.source.split(".")[0])}<br /><code>{lk.source}</code></td>
+                            <td>{stationText(lk.target.split(".")[0])}<br /><code>{lk.target}</code></td>
                             <td>{lk.role}</td>
                             <td>
                               <button
@@ -2251,6 +2286,31 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
               {showSource && (
                 <section className="bp-source">
                   <h3>工作区 YAML 规格源码</h3>
+                  <label className="bp-file-button">
+                    载入规格修订，预览差异
+                    <input type="file" accept=".json" hidden disabled={busy || !!proposal || !conversation}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (!file) return;
+                        void run(async () => {
+                          const patch = JSON.parse(await file.text());
+                          if (patch.project_id !== project.project_id || patch.base_hash !== project.spec_hash) {
+                            throw new Error("修订文件不属于本项目当前版本。");
+                          }
+                          const files = { ...project.files };
+                          if (!patch.files || !Object.keys(patch.files).length) throw new Error("缺少规格修订。");
+                          for (const [path, text] of Object.entries(patch.files)) {
+                            if (typeof text !== "string" || !(path in files) ||
+                              !/^(cell|stations\/[A-Za-z0-9_]+)\.yaml$/.test(path)) {
+                              throw new Error("仅允许修订当前项目已有的 cell.yaml 和工站 YAML。");
+                            }
+                            files[path] = text;
+                          }
+                          await makeProposal({kind:"import_files", files, prompt:"核对已有工站与信号的规格修订"});
+                        });
+                      }}/>
+                  </label>
                   <div className="bp-chip-row" style={{ marginBottom: "8px" }}>
                     {Object.keys(project.files || {}).map((fname) => (
                       <button
@@ -2269,15 +2329,25 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
               {/* Bottom NL Refinement Bar */}
               <section className="bp-composer">
+                {activeClarify?.review ? (
+                  <CapacityReview data={activeClarify} busy={busy}
+                    onLocate={(station, step) => {
+                      openStep(station, step);
+                      requestAnimationFrame(() => document.querySelector(".bp-step-editor")?.scrollIntoView({block:"start"}));
+                    }}
+                    onScope={(choice)=>void run(()=>makeProposal({kind:"review_scope", choice}))}
+                    onClose={()=>void run(()=>makeProposal({kind:"close_review"}))} />
+                ) : (
                 <div className="bp-composer__row">
-                  <input
+                  <span className="bp-scope">{view.level === "station" && view.station ? stationText(view.station) + (view.selected_step != null ? " / 第 " + view.selected_step + " 步" : "") : "项目总图"}</span>
+                  <input aria-label="描述蓝图修改"
                     type="text"
                     value={prompt}
                     disabled={busy}
-                    placeholder="一句话修改当前蓝图，如：将换电完成稳定保持改为 500 毫秒 / 给 ST01 增加伺服轴"
+                    placeholder={activeClarify ? "补充上一条需求…" : "描述修改，例如让换电完成信号连续保持 500 ms"}
                     onChange={(e) => setPrompt(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         submitPrompt();
                       }
@@ -2289,25 +2359,26 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     disabled={busy || !prompt.trim()}
                     onClick={submitPrompt}
                   >
-                    生成候选草案
+                    {busy ? "处理中…" : "预览修改"}
                   </button>
                 </div>
+                )}
 
                 {activeConfirmPlan && (
                   <div className="bp-confirm-plan" role="region" aria-label="待确认执行计划">
                     <div className="bp-confirm-plan__head">
-                      <strong>两步确认 · 待确认修改计划</strong>
+                      <strong>先核对影响范围</strong>
                       <div className="bp-chip-row">
                         {(activeConfirmPlan.affected_stations || []).map((sid) => (
-                          <span key={sid} className="bp-badge">影响：{sid}</span>
+                          <span key={sid} className="bp-badge">影响：{stationText(sid)}</span>
                         ))}
                       </div>
                     </div>
-                    <p style={{ margin: 0 }}><strong>理解摘要：</strong>{activeConfirmPlan.understood_summary}</p>
+                    <p style={{ margin: 0 }}>{explain(activeConfirmPlan.understood_summary || "")}</p>
                     {(activeConfirmPlan.impact_reasons || []).length > 0 && (
                       <ul>
                         {(activeConfirmPlan.impact_reasons || []).map((reason, idx) => (
-                          <li key={idx}>{reason}</li>
+                          <li key={idx}>{explain(reason)}</li>
                         ))}
                       </ul>
                     )}
@@ -2322,23 +2393,23 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           )
                         }
                       >
-                        确认生成提案（进入 Diff 审查）
+                        生成草案并查看差异
                       </button>
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => void run(() => makeProposal({ kind: "cancel_plan" }))}
                       >
-                        取消 / 重新说明
+                        重新说明
                       </button>
                     </div>
                   </div>
                 )}
 
-                {activeClarify && (
+                {activeClarify && !activeClarify.review && (
                   <div className="bp-clarify-card" role="status" aria-label="需要补充理解的细节">
                     {activeClarify.understood_summary && (
-                      <div><strong>已理解部分：</strong>{activeClarify.understood_summary}</div>
+                      <div>{explain(activeClarify.understood_summary)}</div>
                     )}
                     {(activeClarify.unmapped_clauses || []).length > 0 && (
                       <div className="bp-clarify-warn">
@@ -2348,11 +2419,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     {(activeClarify.questions || []).length > 0 && (
                       <ul style={{ margin: 0, paddingLeft: 18 }}>
                         {(activeClarify.questions || []).map((q, idx) => (
-                          <li key={idx}>{q}</li>
+                          <li key={idx}>{explain(q)}</li>
                         ))}
                       </ul>
                     )}
-                    <div className="bp-muted">请在上方输入框直接回复补充说明（系统会保留本轮理解上下文）。</div>
+                    <div className="bp-muted">在上方补充说明，继续核对这次修改。</div>
                   </div>
                 )}
 
@@ -2364,7 +2435,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         <div>
                           <strong>
                             {item.call_path ? `${item.call_path} · ` : ""}
-                            {item.station} · 步 {item.step} · {item.name}
+                            {stationText(item.station)} · 步 {item.step} · {item.name}
                           </strong>
                           {item.behavior_diff && <div className="bp-muted">{item.behavior_diff}</div>}
                         </div>
@@ -2401,6 +2472,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
         {activeStep === "binding" && (
           <BlueprintStepBinding
+            hasBlueprint={Boolean(project.spec_hash)}
+            stationText={stationText}
             bindingView={bindingView}
             busy={busy}
             onRefresh={(useLlm) => run(() => handleRefreshBindings(useLlm))}
@@ -2449,7 +2522,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
         {activeStep === "runtime" && (
           <section className="bp-stage-card" aria-label="步骤 5：调试运行">
-            <div className="bp-runtime-layout">
+            {!project.spec_hash ? (
+              <div className="bp-card">
+                <h2>调试前需要一份已保存的蓝图</h2>
+                <p>先核对工艺并生成蓝图，再到「验证与生成博途」构建工程。</p>
+                <div><button type="button" className="bp-primary" onClick={() => setActiveStep("intake")}>返回需求与资料</button></div>
+              </div>
+            ) : <div className="bp-runtime-layout">
               <div className="bp-card bp-runtime-canvas-card">
                 <div className="bp-blueprint-topbar">
                   <div className="bp-station-pills">
@@ -2471,7 +2550,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         }
                         onClick={() => enter(st.station)}
                       >
-                        {st.station} · {st.name}
+                        {stationText(st.station)}
                       </button>
                     ))}
                   </div>
@@ -2515,7 +2594,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                   }
                 }}
               />
-            </div>
+            </div>}
           </section>
         )}
       </main>
@@ -2560,14 +2639,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     </p>
                     <p>
                       触及工站：
-                      {touchedStationsList.length ? touchedStationsList.join("、") : "项目与站间关系"}
+                      {touchedStationsList.length ? touchedStationsList.map(stationText).join("、") : "项目与站间关系"}
                     </p>
 
                     {reviewDiagnostics.length > 0 && (
                       <div className="bp-alert-banner">
                         {reviewDiagnostics.map((d, idx) => (
                           <div key={idx}>
-                            [{d.severity || "error"}] {d.station || "总图"}: {d.message}
+                            [{d.severity || "error"}] {d.station ? stationText(d.station) : "总图"}: {d.message}
                           </div>
                         ))}
                       </div>

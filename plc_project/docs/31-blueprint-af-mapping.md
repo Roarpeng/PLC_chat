@@ -1,6 +1,6 @@
 # 31 · 蓝图 → Automation Framework V3.0 映射契约（自举）
 
-状态：**已升级至 AF V3.0**（2026-12-02）。在 2026-12-01 首版基础上完成 V3.0 完整升级：OB 编号切换为 `[uu][ee][t]`、支持一 Unit 多 EM（含 EM0）、PackML 17 态与 3 模式（Production/Maintenance/Manual）、Startup 初始化 FC、6 类通用工业 CM 驱动、实体 IO 绑定与 `PLC_IO.xml` 变量表、标准目录分组与 `AF-01 ~ AF-16` 结构门禁。
+本项目以 AF V3.0 的层级、编号和接口为生成目标，使用自有驱动及管理块。本文描述当前实现，原厂库依赖和未验证项见第 10 节。产品行为见[蓝图需求](../../docs/af_plc_blueprint_requirements.html)。
 
 ## 0. 基线
 
@@ -20,7 +20,7 @@
 | `sequence.py` | 步序引擎，生成 EM 的 Sequence |
 | `frame.py` | Unit、EM、CM、Global、Central Functions、OB |
 | `emit.py` | 把上面的结果排成文件 |
-| `lint.py` | 结构检查 AF-01 到 AF-16，不通过就不出产物 |
+| `lint.py` | 结构检查 AF-01 到 AF-18，不通过就不出产物 |
 | `drivers/AF_UnitModeStateManager.scl` | 手写的 PackML 模式与状态管理块 |
 
 ## 1. 对象映射
@@ -28,10 +28,10 @@
 | 蓝图对象 | AF 对象 | 说明 |
 |---|---|---|
 | `cell.yaml` | PLC 工程 + Global 部分 | 全局接口 DB、上位机接口 |
-| 工站 `stations/STxx.yaml` | Unit `U{n}_{STxx}` | `n` 是工站名排序后的序号，1 到 32（第 2 节） |
-| 工站的全部步骤 | EM1 `U{n}Em1_{STxx}` | 一个工站一个 EM。一个 CM 只能属于一个 EM，而主流程和子流程共用设备，所以不按流程拆 EM |
-| 工位类型 `stations/Txx.yaml`（带 `instances`，2026-12-07） | 每台实例一台 EM `U1Em{m}_{STxx}` | 类型本身不生成块。读入时按实例展开成普通工站（`docs/29` §4.1）：步序只有一份，每台实例各有自己的 EM 块（`30_`–`34_`）、报警块和 IO 映像。实例的 `em_index` 不写时取类型的 `em_index` 加上它是第几台 |
-| 调度节点（`role: process`） | EM0 `U1Em0_{STxx}`（`em_index: 0`） | 和别的工站一样生成，只是不能拥有带物理输出的 CM（`process_owns_device`）。它经 `Relations` 请求各实例、读它们的回执；进故障步时撤销全部请求 |
+| 生产单元分组 `station.unit` | Unit `U{n}_{Unit}` | 一个 Unit 可辖多个 EM。按 `scope.py` 分组。未指定分组且工站数不超过 22 时默认每站一个 Unit。更多工站的区域分组见第 2 节。 |
+| 独立执行设备（工站 `STxx`） | EM `U{n}Em{m}_{STxx}` | 主流程和子流程可共用本设备的 CM。显式分组时按指定或分配的 EM 号生成。未分组的单站默认 EM1。 |
+| 工位类型 `stations/Txx.yaml`（带 `instances`） | 每台实例一个独立 EM | 类型定义共用步序。展开后各自拥有控制数据、报警、参数和 IO 绑定。详见 [工站编译器](29-af-station-compiler.md) §4.1。 |
+| 可选调度节点（`role: process`） | 协调 EM，常用 `em_index: 0` | 经公开端口发请求、等待回执。不能拥有物理元器件或直接读写现场 IO。角色与编号分别声明。 |
 | 报警元件的 `station: self` | EM 的 `Alarms` 里按实例填的工位号 | 共用的步序只写一条报警，每台实例的 `CollectAlarms` 上报自己的工位号，首出故障码（工位 << 8）随之不同 |
 | `cell.host.status` 的 `{实例}_Step` | Global 的 `DB_Host` | 每台实例的当前步各报一个，`owner_station` 是那台实例；调度节点的当前步仍是 `Step` |
 | `steps` | EM 的 FB `Sequence` | 步序逻辑照旧生成，引用改到 ControlNodes（第 7 节） |
@@ -95,7 +95,7 @@ OB 在 `generated/ob/` 下，每个一份 SimaticML，导入时按 AF V3.0 `[uu]
 
 ## 4. 驱动 → CM
 
-驱动块不改。注册表里的引脚种类决定数据放在哪：
+同一驱动类型复用一份 FB，实例各自保有状态与绑定。`device_id` 区分元器件，`location` 记录现场位置。现有 AF-18 对非空编号查重，允许旧规格缺失编号，因此还需检查位置和编号的完整性。注册表按引脚种类分配数据。
 
 | 注册表 `kind` | 去向 |
 |---|---|

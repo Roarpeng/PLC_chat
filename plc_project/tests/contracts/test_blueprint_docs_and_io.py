@@ -197,10 +197,36 @@ def test_excel_io_table_adopts_only_physical_io_and_never_blocks_on_non_io_varia
     assert "io_empty" in res.text
 
 
+def test_blank_project_pdf_upload_reload_bad_file_and_remove() -> None:
+    client = TestClient(app)
+    base = "/api/v1/plc/af-workspace/projects"
+    project = client.post(base, json={"name": "新建时上传", "source": "blank"}).json()["data"]
+    assert not project["spec_hash"] and project["af_manifest"] is None and not project["scl"]
+    root = f"{base}/{project['project_id']}"
+    url = root + "/documents"
+    pdf = _make_tia_tag_pdf([("Sensor", "Bool", "%I2.0", "Presence")])
+    def upload(data):
+        return client.post(url + "/upload", files={"file": ("PLC_IO.pdf", data, "application/pdf")})
+
+    receipt = upload(pdf).json()["data"]
+    assert receipt["auto_binding"]["skipped"] == "no_spec"
+    meta = receipt["document"]
+    assert meta["doc_id"] and meta["size_bytes"] == len(pdf)
+    assert meta["stats"]["io_count"] == 1
+    assert upload(b"bad file").status_code == 422
+    assert client.get(url).json()["data"]["documents"] == [meta]
+    assert client.get(root).json()["data"]["spec_hash"] == ""
+    deleted = client.delete(f"{url}/{meta['doc_id']}").json()["data"]
+    assert deleted["documents"] == [] and deleted["facts"]["io_entries"] == []
+
+
 def test_tia_pdf_tag_table_and_std_db_layout_verification() -> None:
     client = TestClient(app)
     proj = client.post("/api/v1/plc/af-workspace/projects", json={"name": "PDF解析", "source": "kuka"}).json()["data"]
     pid = proj["project_id"]
+    saved = client.get(f"/api/v1/plc/af-workspace/projects/{pid}").json()["data"]
+    assert saved["af_manifest"]["violations"] == []
+    assert saved["scl"] == proj["scl"] and len(saved["scl"]) > 12
 
     tag_pdf = _make_tia_tag_pdf([
         ("DI_ToolPin1", "Bool", "%I2.0", "Tool pin 1"),
@@ -228,6 +254,7 @@ def test_tia_pdf_tag_table_and_std_db_layout_verification() -> None:
     assert res_db.status_code == 200, res_db.text
     facts = res_db.json()["data"]["facts"]
     assert len(facts["db_blocks"]) == 1
+    assert {row["field_name"]: row["offset"] for row in facts["host_comm"]} == {"SpeedLimit": "0", "ReadyFlag": "4"}
     assert any(item["field_name"] == "SpeedLimit" and item["direction"] == "param" for item in facts["host_comm"])
 
     # Tampered offset DB PDF must be rejected with GF_UPLOAD_PDF_LAYOUT_MISMATCH
@@ -586,6 +613,30 @@ def test_binding_rejects_type_and_form_mismatch_and_keeps_the_table_data_type() 
     assert "<DataTypeName>Int</DataTypeName>" in tag_xml
     assert "<LogicalAddress>%IW12</LogicalAddress>" in tag_xml
     assert '"IoImage".In.Batt_Voltage := "ThrustLength";' in compiled["files"]["generated/scl/10_Global_IoMapping.scl"]
+
+
+def test_reviewed_tags_only_bind_exactly_and_manual_interfaces_stay_open(monkeypatch):
+    from types import SimpleNamespace
+    from plc_engine.af.station.spec import SignalSpec
+
+    def output(n, **kwargs):
+        return SignalSpec(dir="Q", station=n, component="Rotary", label="压紧缸", **kwargs)
+
+    ws = SimpleNamespace(cell=SimpleNamespace(stations={1:"A", 2:"B"}, signals={
+        "ST01_Ext": output(1, tag_name="QZ04ExtEvt"),
+        "ST02_Ext": output(2), "ST01_ID": output(1, manual_only=True),
+    }))
+    facts = blueprint_docs.parse_tia_pdf_bytes(_make_tia_tag_pdf([
+        ("QZ01ExtEvt", "Bool", "%Q4.0", "Push"),
+        ("QZ04ExtEvt", "Bool", "%Q4.6", "A"),
+    ]), "PLC_IO.pdf")
+    def fake_llm(unmatched, available):
+        return {name: available[0]["id"] for name in ws.cell.signals}
+    monkeypatch.setattr(blueprint_io_binder, "_llm_suggest_unmatched", fake_llm)
+    a, b, manual = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=True)["rows"]
+    assert a["suggestion"]["address"] == "%Q4.6" and a["suggestion"]["source"] == "rule"
+    assert b["suggestion"]["requires_review"]
+    assert manual["suggestion"] is None
 
 
 def test_signal_io_data_type_needs_an_address_and_a_known_type() -> None:

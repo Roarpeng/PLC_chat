@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blueprintApi,
+  deleteDocument,
+  listDocuments,
+  uploadDocument,
   describeAutoBinding,
   documentParseSummary,
   kukaScans,
@@ -29,6 +32,36 @@ describe("station workspace review", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("handles a single upload receipt followed by list and remove on a blank project", async () => {
+    const file = new File(["test"], "PLC_IO.pdf", { type: "application/pdf" });
+    const doc = {
+      doc_id: "doc_123", filename: file.name, doc_kind: "tia_pdf", size_bytes: file.size,
+      stats: { io_count: 113, db_count: 0, host_comm_count: 0 }, warnings: [],
+    };
+    const facts = { io_entries: [], host_comm: [], db_blocks: [], collisions: [] };
+    const response = (data: unknown) => new Response(JSON.stringify({ ok: true, data }));
+    const mock = vi.fn()
+      .mockResolvedValueOnce(response({ document: doc, facts, auto_binding: { applied: [], skipped: "no_spec" } }))
+      .mockResolvedValueOnce(response({ documents: [doc], facts }))
+      .mockResolvedValueOnce(response({ deleted: doc.doc_id, documents: [], facts }));
+    vi.stubGlobal("fetch", mock);
+    const uploaded = await uploadDocument("test", file);
+    expect(uploaded.document.stats.io_count).toBe(113);
+    expect(mock.mock.calls[0][1].body.get("file").name).toBe(file.name);
+    const listed = await listDocuments("test");
+    expect(listed.documents).toEqual([uploaded.document]);
+    expect((await deleteDocument("test", listed.documents[0].doc_id)).documents).toEqual([]);
+    expect(mock.mock.calls[2][0]).toMatch(/documents\/doc_123$/);
+    expect(mock.mock.calls[2][1].method).toBe("DELETE");
+  });
+
+  it("rejects malformed document responses before updating the view", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"ok":true,"data":{"document":{},"facts":{}}}')));
+    await expect(uploadDocument("test", new File(["test"], "bad.pdf"))).rejects.toThrow("上传回执不完整");
+    await expect(listDocuments("test")).rejects.toThrow("资料清单不完整");
+    await expect(deleteDocument("test", "doc_1")).rejects.toThrow("资料清单不完整");
   });
 
   it("provides a four-scan battery completion pulse followed by a stable feedback", () => {

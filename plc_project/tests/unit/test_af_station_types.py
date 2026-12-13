@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from plc_engine.af.station.build import compile_workspace
+from plc_engine.af.station.replay import replay_cell
 from plc_engine.af.station.spec import SpecError, Workspace
 
 REGISTRY = Path(__file__).resolve().parents[3] / "af-workspace" / "af-driver-registry.yaml"
@@ -170,6 +171,15 @@ def test_station_type_expands_into_instances_that_share_one_file() -> None:
     assert second.ports["Extend_Req"].id == "ST02.Extend_Req"
     assert first.instances == () and second.instances == ()
     assert ws.stations["ST00"].role == "process"
+
+
+def test_only_first_instance_receives_the_initial_request() -> None:
+    ws = Workspace.from_files(_files())
+    result = replay_cell(ws, [{"host": {"Start": n == 0}, "dt_ms": 100} for n in range(4)])
+    assert [
+        tuple(scan["stations"][sid]["step"] for sid in ("ST00", "ST01", "ST02"))
+        for scan in result["trace"]
+    ] == [(10, 0, 0), (10, 10, 0), (10, 10, 0), (10, 10, 0)]
 
 
 def test_instances_get_their_own_em_and_the_process_node_is_em0() -> None:

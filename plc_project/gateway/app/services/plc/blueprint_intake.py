@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer
+from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, workflow
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
 from plc_engine.af.station.spec import SpecError
 
@@ -108,6 +108,10 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
         merged["stations"] = copy.deepcopy(patch["stations"])
     if isinstance(patch.get("calls"), list) and patch["calls"]:
         merged["calls"] = copy.deepcopy(patch["calls"])
+    if isinstance(patch.get("workflow"), dict) and patch["workflow"]:
+        merged["workflow"] = copy.deepcopy(patch["workflow"])
+        merged["structure"] = "process"
+        merged["stations"] = merged["workflow"].get("groups") or []
     if isinstance(patch.get("safety"), dict):
         safety = merged.setdefault("safety", {})
         p_safety = patch["safety"]
@@ -298,6 +302,7 @@ def _build_preview_analysis(
         "safety_reaction": safety.get("fault_reaction") or "abort",
     }
     raw_plan = {
+        "workflow": spec.get("workflow"),
         "project_summary": spec.get("project_summary") or prompt_text,
         "structure": structure,
         "process": spec.get("process") or {"name": "单元调度"},
@@ -316,8 +321,19 @@ def _build_preview_analysis(
         project_name or "AF_Cell",
         registry_text,
     )
+    if normalized.get("routes"):
+        files = blueprint_synthesizer._compile_plan_to_files(normalized, registry_text, project_name)
+        ws, _ = blueprint_synthesizer._verify_blueprint_files(files)
+        normalized["matched_io_preview"] = [
+            {"signal": name, "dir": sig.dir, "tag_name": sig.tag_name, "label": sig.label,
+             "address": item["logical_address"], "source_file": item["source_file"], "score": 1}
+            for name, sig in ws.cell.signals.items() if sig.tag_name
+            for item in (facts or {}).get("io_entries", []) if item["name"] == sig.tag_name
+        ]
     return {
         "status": "analyzed",
+        "routes": normalized.get("routes", []),
+        "selector": normalized.get("selector"),
         "source": "llm",
         "project_summary": normalized["project_summary"],
         "af_version": "3.0",
@@ -411,7 +427,7 @@ def run_intake_turn(
             "name": e.get("name"),
             "comment": e.get("comment"),
         }
-        for e in ((facts or {}).get("io_entries") or [])[:40]
+        for e in ((facts or {}).get("io_entries") or [])
     ]
     system_prompt = (
         "你是西门子 TIA Portal V19 AF V3.0 蓝图架构访谈助手。职责：通过槽位驱动追问，帮助工程师理清完整工艺逻辑。\n"
@@ -440,12 +456,13 @@ def run_intake_turn(
         '  "ready_to_generate": false\n'
         "}"
     )
+    system_prompt += workflow.INSTRUCTIONS
     user_payload = json.dumps(
         {
             "current_spec": session.get("spec") or _default_spec(),
             "previous_gaps": session.get("blocking_gaps") or [],
             "existing_assumptions": session.get("assumptions") or [],
-            "history": (session.get("messages") or [])[-8:],
+            "history": [m for m in session.get("messages", []) if m.get("role") == "user"],
             "new_user_message": clean_msg,
             "selected_options": opts,
             "parsed_io_sample": io_summary,
@@ -458,8 +475,8 @@ def run_intake_turn(
         raw, _usage = chat_completion_raw(
             [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_payload}],
             settings,
-            timeout_s=35.0,
-            max_tokens=2400,
+            timeout_s=100.0,
+            max_tokens=8000,
             json_mode=True,
         )
     except Exception as exc:  # noqa: BLE001
@@ -524,13 +541,21 @@ def run_intake_turn(
         str(m["content"]) for m in messages if m.get("role") == "user" and str(m.get("content") or "").strip()
     )
     session["combined_prompt"] = combined_prompt
-    preview_analysis = _build_preview_analysis(
-        merged_spec,
-        combined_prompt or clean_msg,
-        facts,
-        project_name,
-        reg_text,
-    )
+    try:
+        if session["turn_count"] > 1 and merged_spec.get("workflow") and not (parsed.get("spec_patch") or {}).get("workflow"):
+            raise SpecError("补充条件尚未合入现有工序，请重新核对完整流程。")
+        workflow.check_coverage(merged_spec, combined_prompt)
+        preview_analysis = _build_preview_analysis(
+            merged_spec, combined_prompt or clean_msg, facts, project_name, reg_text,
+        )
+    except (ValueError, KeyError, TypeError, SpecError) as exc:
+        preview_analysis = None
+        gaps.insert(0, {"id":"workflow", "domain":"stations", "question":str(exc),
+                        "reason":"工序预检未通过，请补充或更正上述信息。", "options":[]})
+        ready = session["ready_to_generate"] = False
+        session["domain_status"]["stations"] = "incomplete"
+        session["completeness_pct"] = min(pct, 90)
+        reply = messages[-1]["content"] = "已保留需求，生成前还需核对工序。"
     session["preview_analysis"] = preview_analysis
     session["updated_at"] = _now_iso()
     _write_json(_session_path(project_root), session)

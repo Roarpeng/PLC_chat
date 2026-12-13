@@ -1,16 +1,14 @@
-# 02 · Greenfield 增量系统架构设计与任务分解（Phase 1 · 门禁前工作台）
+# 02 · 旧 Greenfield 通道技术存档
 
-> **文档定位**：增量系统架构设计 + 任务分解。承接 `01-greenfield-prd.md`（229 行增量 PRD），只做设计与分解，**不含实现代码**。
-> **阶段口径**：本轮（Phase 1）交付到「用户人工连线并确认图中架构与功能」这道**硬门禁**为止；「确认后生成标准 AF 工程 + 回写 TIA Portal V19 编译零错误」是 Phase 2 目标，**只设计、不实现**。
-> **依据**：`docs/17 / 18 / 19 / 22 / 23 / 24 / 26 / 08` 与 `plc_engine/af/`、`gateway/app/services/plc/`、`gateway/app/routers/plc.py`、`frontend/src/` 现有模块（只读扫描，未改动）。
-> **唯一规格源**：西门子 AF（SIOS 109817223）· ISA-88 Unit/EM/CM + PackML · 物理落 **AF Basic 文件夹版 + 命名空间前缀**（TIA V19 外部源可生成）。`plc_chat_v3_0.html`「博世 OpCon 六槽位」为教学示意，**不作规格源**。
+> 仅供维护旧通道、冻结清单和接口测试。项目目标见[设备蓝图需求](../../../docs/af_plc_blueprint_requirements.html)，当前生成规则见 [AF 映射](../31-blueprint-af-mapping.md)。
+> 此处的 Phase 1、Phase 2、AF Basic 和 Mermaid 均指旧版设计。
 > **配套交付**：`docs/greenfield/03-first-mermaid.md`（首版三视图 Mermaid 全文，供用户手动连线）、`docs/greenfield/class-diagram.mermaid`、`docs/greenfield/sequence-diagram.mermaid`。
 
 ---
 
 ## 0. 设计基线与约束对齐
 
-### 0.1 不可推翻的用户决策（继承 PRD §0）
+### 0.1 旧通道的设计背景
 
 | # | 决策 | 架构落点 |
 |---|---|---|
@@ -1151,7 +1149,7 @@ sequenceDiagram
     P2-->>P2: SCL 源包 + SimaticML XML 补充包(OB/文件夹) + 标签表
     P2-->>P2: af_linter + scl_precheck + writeback_linter(R1~R5) + mega_source 打包
     P2-->>P2: PCEC new_change → baseline_matches fail-closed → fast-writeback 并线
-    P2-->>P2: TIA Portal V19 编译零错误 (唯一验收口径)
+    P2-->>P2: TIA Portal V19 编译零错误
     P2-->>U: 编译收据 / 结构化错误回传 / 自愈闭环
     end
 
@@ -1297,7 +1295,7 @@ graph TD
 | P2-5 | **四层静态门禁** | `af_linter.lint_af_canvas`（AF-01~05）→ `scl_precheck.precheck_canvas`（END 配对 / 声明区注释）→ `writeback_linter.lint_bundle`（R1~R5 + R6 fail-closed）→ `mega_source.topological_sort/filter_dirty/bundle/write_bundle`（Kahn 拓扑 + UTF-8 BOM 单文件） | 任一 error → 整批拒绝、不写盘（沿用 `writeback_pipeline` 的 `WritebackBlocked` fail-closed 口径） |
 | P2-6 | **PCEC 门禁（R1 强制）** | `pcec.new_change(kind="greenfield_generate", …)` / `transition` / `project_baseline` / `baseline_matches` | 事务 `proposed→analyzed→validated→approved→applied`；V0 解析 / V1 静态 / V2 TIA 编译 / V3 行为；**基线变化 → expired，fail-closed 拒绝**；`change_id` 贯穿 UI→确认→写回→编译→账本 |
 | P2-7 | **并线交付 + 回写** | `writeback_pipeline.build_plan()` → `writeback_batch`（携带 `change_id`）→ `/fast-writeback`（`ExclusiveAccess`） | TIA Portal V19 项目副本 / `_sandbox` 编译 |
-| P2-8 | **验收与自愈** | `compile_jobs` 结构化错误回传 + `writeback_heal`（3 次自愈 + 熔断） | **编译零错误 = 唯一验收口径**（AC-P2-3）；V2=pass → applied；失败 → 结构化诊断回传 |
+| P2-8 | **验收与自愈** | `compile_jobs` 结构化错误回传 + `writeback_heal`（3 次自愈 + 熔断） | **离线编译零错误**（AC-P2-3）；V2=pass → applied；失败 → 结构化诊断回传 |
 | P2-9 | **HMI** | — | **明确不在范围**（P1 / 下一步，AC-P2-5） |
 
 ### 9.2 R1：fast-writeback 并线 + PCEC 门禁方案（本轮只预留接口位）

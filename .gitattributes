@@ -1,2 +1,4 @@
 * text=auto
+# The reference workspace hashes the exact YAML bytes in its checked-in manifest.
+af-workspace/**/*.yaml text eol=lf
 plc_project/tests/fixtures/greenfield/legacy_baseline.json text eol=lf

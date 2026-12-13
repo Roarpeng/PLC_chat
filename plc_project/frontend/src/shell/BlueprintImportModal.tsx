@@ -310,8 +310,8 @@ export function BlueprintImportModal({
         {mode === "kuka" && (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             <p style={{ fontSize: "12px", color: "var(--bp-muted, #677469)" }}>
-              载入仓库内置 KUKA 工具单元可执行规格（含 ST60 执行工站、换电位完成反馈接口及待绑定现场 IO 清单），
-              导入后即可直接审查步序、回放差异并构建 V19 归档。
+              创建一份独立的 KUKA 示例，包含三个工具位和 ST60 步序。可在蓝图下方输入“再加一个工具位”，
+              查看站号、选位与工具识别限制。现场 IO 尚未绑定。
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" disabled={disabled} onClick={onClose}>

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import type { BlueprintProposal, BlueprintRecord, CompileReceipt, NativeJob, Version } from "../state/stationWorkspace";
+import type { BlueprintProposal, BlueprintRecord, CompileReceipt, IoBindingView, NativeJob, Version } from "../state/stationWorkspace";
 
 export type ExtendedNativeJob = NativeJob;
 
 export interface BlueprintDeliveryPanelProps {
+  bindingView?: IoBindingView | null;
   project: BlueprintRecord;
   proposal: BlueprintProposal | null;
   versions: Version[];
@@ -22,8 +23,14 @@ export function resolveJobHistoryStatus(job: ExtendedNativeJob, currentSpecHash:
 }
 
 /** 汇总待绑定现场 IO 摘要（D-04 / AC-08）。 */
-export function summarizeIoBinding(project: BlueprintRecord, jobs: ExtendedNativeJob[]): string {
-  const latestReceiptIo = jobs.find((j) => j.receipt?.io_binding)?.receipt?.io_binding;
+export function summarizeIoBinding(project: BlueprintRecord, jobs: ExtendedNativeJob[], view?: IoBindingView | null): string {
+  if (view?.summary) {
+    const { bound, total, pending, conflicts } = view.summary;
+    if (!total) return "暂无外部 IO 信号";
+    return [`${bound}/${total} 已绑定`, pending && `${pending} 个待绑定`, conflicts && `${conflicts} 个冲突`]
+      .filter(Boolean).join(" · ");
+  }
+  const latestReceiptIo = jobs.find((j) => j.spec_hash === project.spec_hash && j.receipt?.io_binding)?.receipt?.io_binding;
   const signalCount = project.project?.signal_count ?? Object.keys(project.project?.signals || {}).length;
   const pending = project.pending_relations || [];
   if (latestReceiptIo && pending.length > 0) {
@@ -35,7 +42,7 @@ export function summarizeIoBinding(project: BlueprintRecord, jobs: ExtendedNativ
   if (pending.length > 0) {
     return `逻辑信号待绑定现场 IO（${signalCount} 个信号；${pending.join("；")}）`;
   }
-  return signalCount > 0 ? `逻辑 IO 待绑定（${signalCount} 个信号）` : "暂无外部 IO 信号";
+  return signalCount > 0 ? "暂未取得当前版本的绑定状态" : "暂无外部 IO 信号";
 }
 
 function renderCompileSummary(label: string, compile?: CompileReceipt) {
@@ -71,6 +78,7 @@ function renderCompileSummary(label: string, compile?: CompileReceipt) {
 }
 
 export function BlueprintDeliveryPanel({
+  bindingView,
   project,
   proposal,
   versions,
@@ -89,7 +97,7 @@ export function BlueprintDeliveryPanel({
   const targetHash = selectedVersion || project.spec_hash;
   const buildingCurrent = targetHash === project.spec_hash;
   const buildBlockedByDraft = buildingCurrent && Boolean(proposal);
-  const ioBindingSummary = summarizeIoBinding(project, jobs);
+  const ioBindingSummary = summarizeIoBinding(project, jobs, bindingView);
 
   return (
     <section className="bp-delivery" aria-label="版本与离线交付">
@@ -172,7 +180,9 @@ export function BlueprintDeliveryPanel({
       )}
 
       {jobs.map((job) => {
-        const isHistorical = resolveJobHistoryStatus(job, project.spec_hash);
+        const builtSource = job.receipt?.source_sha256 || job.source_sha256;
+        const sourceChanged = Boolean(builtSource && project.source_sha256 && builtSource !== project.source_sha256);
+        const isHistorical = resolveJobHistoryStatus(job, project.spec_hash) || sourceChanged;
         const stateText =
           job.state === "done" ? "归档完成" : job.state === "running" ? "构建中" : "构建失败";
         const receipt = job.receipt;
@@ -185,7 +195,7 @@ export function BlueprintDeliveryPanel({
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
               <div>
                 <strong>
-                  {short(job.spec_hash)} · {isHistorical ? "历史" : "当前"}
+                  {short(job.spec_hash)} · {isHistorical ? "历史" : "当前"}{sourceChanged && job.spec_hash === project.spec_hash ? "（旧源码）" : ""}
                 </strong>
                 <span>{stateText}</span>
                 {job.created_at && <span style={{ fontSize: "10px" }}>{job.created_at}</span>}

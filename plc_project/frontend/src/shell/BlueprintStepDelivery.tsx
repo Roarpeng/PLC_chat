@@ -29,7 +29,7 @@ export interface BlueprintStepDeliveryProps {
   onDownload: (job: ExtendedNativeJob) => Promise<void>;
   onLocateStep: (station: string, step: number) => void;
   onLocateProvider: (provider: ReplayProviderRef) => void;
-  onGoStep: (step: "blueprint" | "binding" | "runtime") => void;
+  onGoStep: (step: "intake" | "blueprint" | "binding" | "runtime") => void;
   onError: (message: string) => void;
 }
 
@@ -55,18 +55,29 @@ export function BlueprintStepDelivery({
   const [subTab, setSubTab] = useState<"native" | "replay">("native");
   const [showScl, setShowScl] = useState(false);
 
+  if (!project.spec_hash) {
+    return (
+      <section className="bp-stage-card bp-card" aria-label="步骤 4：验证与生成博途">
+        <h2>还没有可验证的蓝图</h2>
+        <p>在「需求与资料」中核对工艺、生成蓝图后，即可查看检查结果和回放步骤。</p>
+        <div><button type="button" className="bp-primary" onClick={() => onGoStep("intake")}>返回需求与资料</button></div>
+      </section>
+    );
+  }
+
   const afMeta = (project.af_manifest || {}) as {
     ob_rule?: string;
     violations?: { rule?: string; message?: string }[];
     tag_table?: string;
     units?: unknown[];
   };
+  const checked = Array.isArray(afMeta.violations);
   const violations = afMeta.violations || [];
   const obRule = afMeta.ob_rule || "[uu][ee][t]";
   const sclEntries = Object.entries(project.scl || {});
   const summary = bindingView?.summary;
   const ioReadyText = summary
-    ? `${summary.bound}/${summary.total} 已绑定`
+    ? summary.total ? `${summary.bound}/${summary.total} 已绑定` : "暂无外部 IO 信号"
     : `${project.project?.signal_count ?? 0} 个逻辑信号`;
 
   return (
@@ -81,7 +92,7 @@ export function BlueprintStepDelivery({
             </h2>
           </div>
           <div className="bp-card__actions">
-            <button type="button" onClick={() => setShowScl((v) => !v)}>
+            <button type="button" disabled={!sclEntries.length} onClick={() => setShowScl((v) => !v)}>
               {showScl ? "收起生成源码" : `预览生成源码 (${sclEntries.length})`}
             </button>
             <button type="button" onClick={() => onGoStep("binding")}>
@@ -95,9 +106,9 @@ export function BlueprintStepDelivery({
 
         <div className="bp-kpi-strip">
           <div className="bp-kpi">
-            <span>AF-01 ~ AF-16 合规</span>
-            <strong className={violations.length === 0 ? "bp-text-ok" : "bp-text-err"}>
-              {violations.length === 0 ? "0 违规 · 通过" : `${violations.length} 项待修复`}
+            <span>AF 结构检查</span>
+            <strong className={!checked ? "bp-text-warn" : violations.length === 0 ? "bp-text-ok" : "bp-text-err"}>
+              {!checked ? "暂无检查结果" : violations.length === 0 ? "0 违规 · 通过" : `${violations.length} 项待修复`}
             </strong>
           </div>
           <div className="bp-kpi">
@@ -112,13 +123,13 @@ export function BlueprintStepDelivery({
           </div>
           <div className="bp-kpi">
             <span>导出产线产物</span>
-            <strong>{sclEntries.length} 个 SCL + PLC_IO.xml</strong>
+            <strong>{sclEntries.length} 个 SCL{afMeta.tag_table ? " + PLC_IO.xml" : ""}</strong>
           </div>
         </div>
 
         {showScl && sclEntries.length > 0 && (
           <div className="bp-source" style={{ marginTop: "12px" }}>
-            {sclEntries.slice(0, 12).map(([path, text]) => (
+            {sclEntries.map(([path, text]) => (
               <details key={path}>
                 <summary className="bp-mono">{path}</summary>
                 <pre>{String(text)}</pre>
@@ -148,6 +159,7 @@ export function BlueprintStepDelivery({
 
         {subTab === "native" ? (
           <BlueprintDeliveryPanel
+            bindingView={bindingView}
             project={project}
             proposal={proposal}
             versions={versions}

@@ -533,7 +533,7 @@ export function BlueprintStepEditor({
 
       <div className="bp-step-editor__head">
         <div>
-          <span className="bp-eyebrow">STEP EDITOR · {station.station}</span>
+          <span className="bp-eyebrow">{station.name}（{station.station}）</span>
           <h3>步 {step.step}</h3>
         </div>
         <button type="button" onClick={onClose} title="收起编辑器">×</button>
@@ -546,7 +546,7 @@ export function BlueprintStepEditor({
       ) : station.station_type && (station.instances ?? []).length > 1 ? (
         <p className="bp-muted bp-step-editor__note" data-role-note="instance">
           这份步序属于工位类型「{station.station_type_name || station.station_type}」，由 {(station.instances ?? [])
-            .map((item) => item.station)
+            .map((item) => item.name + "（" + item.station + "）")
             .join("、")}{" "}
           共用：在这里改一步，全部实例跟着变。
         </p>

@@ -1,4 +1,4 @@
-import { GATEWAY_BASE, GatewayError, requestPlc } from "../lib/plcGateway";
+import { GatewayError, requestPlc } from "../lib/plcGateway";
 
 export const STATION_API = "/api/v1/plc/af-workspace";
 export type WorkspaceFiles = Record<string, string>;
@@ -237,6 +237,14 @@ export interface ConfirmPlanPayload {
   llm_status?: LlmStatus;
 }
 export interface ClarifyPayload {
+  review?: {
+    rule: string;
+    base_hash: string;
+    station: string;
+    step: number | null;
+    findings: { title: string; detail: string }[];
+    scope: "" | "position" | "tool";
+  };
   kind: "clarify";
   message: string;
   understood_summary?: string;
@@ -265,6 +273,7 @@ export interface BlueprintView {
   collapsed?: string[];
 }
 export interface BlueprintConversation {
+  capacity_review?: ClarifyPayload;
   id: string; project_id: string; title: string;
   scope: string | { level?: string; station?: string; step?: number; link_id?: string };
   status?: "open" | "closed";
@@ -418,10 +427,10 @@ export function kukaScans(battery: boolean): Record<string, unknown>[] {
 export type DocKind = "auto" | "io_excel" | "tia_pdf" | "host_comm" | "db_scl";
 
 export interface ProjectDocument {
-  id: string;
+  doc_id: string;
   filename: string;
   doc_kind: string;
-  size: number;
+  size_bytes: number;
   sha256: string;
   uploaded_at: string;
   stats: {
@@ -470,7 +479,7 @@ export interface HostCommItem {
   direction: "param" | "status" | "cmd" | string;
   field_name: string;
   data_type: string;
-  offset?: string;
+  offset?: string | number;
   bit_length?: number;
   comment?: string;
   label?: string;
@@ -612,6 +621,8 @@ export interface BlueprintClarification {
 }
 
 export interface BlueprintAnalysis {
+  routes?: {key: number | null; calls: {station: string; title: string}[]}[];
+  selector?: string;
   status: string;
   message?: string;
   llm_status?: LlmStatus;
@@ -690,51 +701,56 @@ export interface BlueprintGenerateResult {
   };
 }
 
-export function listDocuments(projectId: string): Promise<DocumentListPayload> {
-  return requestPlc<DocumentListPayload>(`${STATION_API}/projects/${projectId}/documents`);
+function validDocument(doc: ProjectDocument | undefined): boolean {
+  return !!doc && typeof doc.doc_id === "string" && !!doc.doc_id && typeof doc.filename === "string"
+    && typeof doc.stats?.io_count === "number" && typeof doc.stats?.db_count === "number"
+    && typeof doc.stats?.host_comm_count === "number"
+    && (doc.warnings == null || (Array.isArray(doc.warnings) && doc.warnings.every(w => typeof w === "string")));
+}
+
+function checkedList<T extends DocumentListPayload>(data: T): T {
+  if (!Array.isArray(data?.documents) || !data.documents.every(validDocument) || !data.facts) {
+    throw new Error("资料清单不完整，请重新打开项目核对。");
+  }
+  return data;
+}
+
+export async function listDocuments(projectId: string): Promise<DocumentListPayload> {
+  return checkedList(await requestPlc<DocumentListPayload>(`${STATION_API}/projects/${projectId}/documents`));
+}
+
+// Upload returns one file's metadata and aggregate facts, unlike list and delete.
+interface UploadReceipt {
+  document: ProjectDocument;
+  facts: DocumentListPayload["facts"];
+  auto_binding?: IoAutoBindingResult;
 }
 
 export async function uploadDocument(
   projectId: string,
   file: File,
   docKind: DocKind = "auto",
-): Promise<{
-  document: ProjectDocument;
-  documents: ProjectDocument[];
-  facts: DocumentListPayload["facts"];
-  /** 传的是 IO 表时，解析完顺手自动绑定的结果；其它资料没有这一项。 */
-  auto_binding?: IoAutoBindingResult;
-}> {
+): Promise<UploadReceipt> {
   const form = new FormData();
   form.append("file", file);
   form.append("doc_kind", docKind);
-  const res = await fetch(`${GATEWAY_BASE}${STATION_API}/projects/${projectId}/documents/upload`, {
+  const receipt = await requestPlc<UploadReceipt>(`${STATION_API}/projects/${projectId}/documents/upload`, {
     method: "POST",
     body: form,
   });
-  const body = await res.json().catch(() => null);
-  if (!res.ok || (body && typeof body === "object" && "ok" in body && !body.ok)) {
-    const detail = (body as { detail?: unknown; message?: unknown } | null)?.detail
-      ?? (body as { message?: unknown } | null)?.message
-      ?? "工程文档解析失败";
-    throw new GatewayError(typeof detail === "string" ? detail : JSON.stringify(detail), {
-      status: res.status,
-      body,
-    });
+  if (!validDocument(receipt?.document) || !receipt.facts) {
+    throw new Error("上传回执不完整。请重新打开项目核对资料，避免重复上传。");
   }
-  return (body && typeof body === "object" && "data" in body ? body.data : body) as {
-    document: ProjectDocument;
-    documents: ProjectDocument[];
-    facts: DocumentListPayload["facts"];
-    auto_binding?: IoAutoBindingResult;
-  };
+  return receipt;
 }
 
-export function deleteDocument(
+export async function deleteDocument(
   projectId: string,
   docId: string,
 ): Promise<{ deleted: string; documents: ProjectDocument[]; facts: DocumentListPayload["facts"] }> {
-  return requestPlc(`${STATION_API}/projects/${projectId}/documents/${docId}`, { method: "DELETE" });
+  return checkedList(await requestPlc<DocumentListPayload & {deleted: string}>(
+    `${STATION_API}/projects/${projectId}/documents/${encodeURIComponent(docId)}`, { method: "DELETE" },
+  ));
 }
 
 export function getIoBindings(projectId: string, useLlm = false): Promise<IoBindingView> {

@@ -1,6 +1,10 @@
 # 目标架构收敛审计与闭环验证（2026-12-08）
 
-本审计文档对照目标产品形态的三条核心边界，梳理已完成的代码收敛、门禁规则与实测验证记录：
+本文保留 12 月 8–9 日的实现与验证证据。按[设备蓝图需求](../../docs/af_plc_blueprint_requirements.html)复核时，需区分以下范围。
+
+- 编号检查覆盖已声明的非空编号。旧项目可能缺编号、位置或组合设备内的传感器明细。
+- 合成器中的 `_placeholder_service` 可在未识别出服务时生成 500 ms 的占位节拍。评审时需明确区分占位和已确认的完成条件。
+- 本地监控环回能验证变量解析与状态显示。运行程序与蓝图版本一致性、真实动作和机械干涉另需证据。
 
 ---
 
@@ -46,7 +50,7 @@
 | **C# `TiaOpenness.Server`** | `dotnet test` + Release 编译 0 错误 | 已编译最新 Release 二进制 |
 | **前端构建与单元测试** | `npm run build` (`tsc -b && vite build`) + `vitest run` 全部通过 | 覆盖调度节点防错、重复设备 ID 拦截、数值型错误兼容、`resolvedAlarm` 渲染 |
 
-> **宿主仿真环境说明**：本机 Windows 宿主的 TIA Portal V19 + PLCSIM Advanced 8.0 在实机联调 `Softbus` 下载阶段，于 S7/SZL 通信协商处收到仿真器虚拟网卡复位（TCP RST `169.254.x.x`，详见[工作台验收记录 §1.6](file:///c:/Users/vboxuser/Desktop/Project/Code/PLC_chat/plc_project/docs/30-blueprint-workbench.md)）；该问题属于本机 Defender/ATP 或 PLCSIM 组件环境约束，在线 OPC UA 监控闭环已通过真实 `asyncua.Server` 本地环回实测验证逻辑正确性。
+> **宿主仿真环境记录**　此前使用 TIA Portal V19 与 PLCSIM Advanced 8.0 下载时，S7/SZL 通信协商期间连接被复位。具体原因尚未证实，见[工作台验收记录 §1.6](30-blueprint-workbench.md)。本地 `asyncua.Server` 环回与 PLC 实机下载分开验收。
 
 ---
 

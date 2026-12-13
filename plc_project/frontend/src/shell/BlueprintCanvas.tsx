@@ -24,6 +24,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { scanStationBlocked } from "../state/runtimeDebug";
+import { stationLabel, stationLookup } from "./stationLabels";
 import type {
   BlueprintDiagnostic,
   BlueprintProject,
@@ -135,6 +136,7 @@ type ImportedNodeData = {
 
 type SubflowNodeData = {
   station: string;
+  stationTitle: string;
   seqName: string;
   startStep: number;
   stepCount: number;
@@ -377,7 +379,7 @@ export function stationEnterHint(
   if (station.role === "process") return "调度节点：只发请求、等回执，不直接操作设备。点击进入它的步序";
   const group = (station.instances ?? []).filter((item) => item.station !== station.station);
   if (station.station_type && group.length > 0) {
-    return `这份步序和同类型的 ${group.map((item) => item.station).join("、")} 共用：改一步，全部实例跟着变。点击进入`;
+    return `这份步序和同类型的 ${group.map(stationLabel).join("、")} 共用，改动会影响所有实例。点击进入`;
   }
   return "点击进入工站步序";
 }
@@ -654,7 +656,7 @@ function RegionNode({ data }: NodeProps) {
       </div>
       <div className="bp-region__meta">
         <span>{members.length} 个执行工站</span>
-        <code>{members.map(m => m.station).join(" · ")}</code>
+        <span>{members.map(stationLabel).join(" · ")}</span>
       </div>
       {diffCount > 0 && (
         <div className={`bp-diff-badge bp-diff-badge--${diff || "modified"}`}>
@@ -665,7 +667,7 @@ function RegionNode({ data }: NodeProps) {
         <div className="bp-node__alert">
           {blockedAlerts.map((alert, idx) => (
             <div key={`${alert.station}:${idx}`} className="bp-region__alert-item">
-              <strong>⚠ {alert.station} 步 {alert.step} 阻塞</strong>
+              <strong>⚠ {stationLookup(members)(alert.station)} 步 {alert.step} 阻塞</strong>
               <span>
                 {alert.expression}（预期 {String(alert.expected)} / 观测{" "}
                 {alert.observed === null ? "未知" : String(alert.observed)}）
@@ -830,7 +832,7 @@ function ImportedNode({ data }: NodeProps) {
 }
 
 function SubflowNode({ data }: NodeProps) {
-  const { station, seqName, startStep, stepCount, callers, hasReturn, active, blocked, diff, onExpand } =
+  const { stationTitle, seqName, startStep, stepCount, callers, hasReturn, active, blocked, diff, onExpand } =
     data as unknown as SubflowNodeData;
   return (
     <div
@@ -848,7 +850,7 @@ function SubflowNode({ data }: NodeProps) {
       <Handle id="in" type="target" position={Position.Top} />
       <div className="bp-node__header">
         <div className="bp-node__title-block">
-          <small>{station} · 子流程（已折叠）</small>
+          <small>{stationTitle} · 子流程（已折叠）</small>
           <strong>{seqName}</strong>
         </div>
         <button
@@ -1654,6 +1656,7 @@ function computeStepGraph(
       position: pos,
       data: {
         station: station.station,
+        stationTitle: stationLabel(station),
         seqName: info.seqName,
         startStep: info.startStep,
         stepCount: info.steps.length,

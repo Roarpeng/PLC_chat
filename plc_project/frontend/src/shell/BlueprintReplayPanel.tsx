@@ -476,7 +476,7 @@ export function BlueprintReplayPanel({
                   return (
                     <div key={sid}>
                       <strong>
-                        {sid} · 步骤 {state.step} · {state.name}
+                        {project.project?.stations?.find(st => st.station === sid)?.name || "工站"}（{sid}） · 步骤 {state.step} · {state.name}
                       </strong>
                       <span>状态：{state.state}</span>
                       {state.alarm && <span style={{ color: "#8d3c2e" }}>报警：{state.alarm}</span>}

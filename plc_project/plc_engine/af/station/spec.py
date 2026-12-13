@@ -170,6 +170,8 @@ class ComponentSpec(Strict):
 
 class SignalSpec(Strict):
     dir: Literal["I", "Q"]
+    # An intentionally unresolved interface must survive later automatic binding passes.
+    manual_only: bool = False
     type: str = "Bool"
     station: int
     component: str

@@ -368,11 +368,18 @@ def test_tool_on_requires_step_state_running() -> None:
 
 
 def test_replay_cell_tracks_two_stations_host_main_and_handshake_cycles() -> None:
+    from plc_engine.af.station.build import compile_workspace
+
     ws = _two_station_ws()
+    assert compile_workspace(ws)["manifest"] == compile_workspace(_two_station_ws())["manifest"]
     scans = [{"host": {"Start": True}}] + [{"host": {}} for _ in range(12)] + \
         [{"host": {"Start": True}}] + [{"host": {}} for _ in range(12)]
     res = replay_cell(ws, scans)
     assert res["schema"] == "af-cell-replay/1"
+    assert [
+        (scan["stations"]["ST01"]["step"], scan["stations"]["ST02"]["step"])
+        for scan in res["trace"][:4]
+    ] == [(10, 0), (10, 10), (20, 10), (20, 20)]
     assert res["handshake_violations"] == []
     assert res["trace"][-1]["handshakes"]["Transfer"]["transactions"] == 2
     assert res["trace"][-1]["handshakes"]["Transfer"]["state"] == "idle"
