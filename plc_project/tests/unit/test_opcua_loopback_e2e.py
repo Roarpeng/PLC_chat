@@ -37,8 +37,11 @@ def _default_ua_value(var_meta: dict[str, Any]) -> tuple[Any, ua.VariantType]:
     return "", ua.VariantType.String
 
 
-def _compiled_map() -> dict[str, Any]:
+def _compiled_map(endpoint: str) -> dict[str, Any]:
     files = _files()
+    cell = yaml.safe_load(files["cell.yaml"])
+    cell.setdefault("profile",{})["monitor_endpoint"] = endpoint
+    files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True)
     t01 = yaml.safe_load(files["stations/T01.yaml"])
     t01["instances"][0]["location"] = "A区夹具位"
     t01["instances"][0]["devices"] = {"Cyl": {"device_id": "ST01-YV01", "location": "A区左侧气缸"}}
@@ -51,9 +54,10 @@ def _compiled_map() -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_opcua_loopback_live_status_blocking_fault_and_keepalive(monkeypatch: pytest.MonkeyPatch) -> None:
-    table = _compiled_map()
     port = _free_port()
     endpoint = f"opc.tcp://127.0.0.1:{port}/freeopcua/server/"
+    table = _compiled_map(endpoint)
+    table["build"] = {"project_id":"loopback_proj","job_id":"frozen","spec_hash":"versionA"}
 
     server = Server()
     await server.init()
@@ -104,17 +108,22 @@ async def test_opcua_loopback_live_status_blocking_fault_and_keepalive(monkeypat
     await ua_nodes[st02["alarms"]["component"]].write_value(ua.Variant(int(st02_alarm["componentNo"]), ua.VariantType.Int32))
     await ua_nodes[st02["alarms"]["problem"]].write_value(ua.Variant(int(st02_alarm["problemNo"]), ua.VariantType.Int32))
 
-    monkeypatch.setattr(runtime, "monitor_map", lambda pid: copy.deepcopy(table))
+    monkeypatch.setattr(runtime, "monitor_map", lambda pid,job: copy.deepcopy(table))
+    identity = table["identity"]
+    await ua_nodes[identity["key"]].write_value(ua.Variant(identity["expected"],ua.VariantType.String))
 
     async with server:
         try:
-            conn = await runtime.connect("loopback_proj", endpoint, namespace=1, interval_ms=500)
+            conn = await runtime.connect("loopback_proj", endpoint, namespace=1, interval_ms=500, job_id="frozen")
             assert conn["ok"] is True
             assert conn["namespace"] == 3
             assert conn["subscription"]["mode"] == "subscription"
 
             # 等超过 2.3s 验证 _keep_alive 首轮检查不会自杀或断开
-            await asyncio.sleep(2.3)
+            await asyncio.sleep(1)
+            assert not runtime.snapshot()["stations"]
+            await ua_nodes[identity["heartbeat"]].write_value(ua.Variant(1,ua.VariantType.Int32))
+            await asyncio.sleep(1.4)
             st = runtime.status()
             assert st["connected"] is True
             assert st["lastError"] is None
@@ -122,12 +131,15 @@ async def test_opcua_loopback_live_status_blocking_fault_and_keepalive(monkeypat
             snap = runtime.snapshot()
             assert snap["ok"] is True
             assert snap["connected"] is True
+            assert snap["verification"]["verified"] and snap["timeline"]
             by_id = {item["id"]: item for item in snap["stations"]}
 
             # ST00 逻辑调度工站：阻塞于握手回执变量
             assert by_id["ST00"]["step"]["number"] == 10
             assert by_id["ST00"]["blocked"] is True
             assert by_id["ST00"]["blockedBy"][0]["expected"] == "TRUE"
+            assert by_id["ST00"]["blockedBy"][0]["provider"]["station"] == "ST01"
+            assert any("Extend_Done" in event["summary"] for event in snap["timeline"])
 
             # ST01 物理工站：步 10 阻塞于 Cyl.AtA，且携带 ST01-YV01 / A区左侧气缸 定位信息
             assert by_id["ST01"]["step"]["number"] == 10

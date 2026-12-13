@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from time import monotonic
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,6 +33,7 @@ class Value:
     value: Any = None
     good: bool = False
     timestamp: str = ""
+    received: float = field(default_factory=monotonic)
 
 
 _SEGMENT_QUOTE_RE = re.compile(r'^(?:"([^"]+)"|([A-Za-z_]\w*))(\[[^\]]+\])?$')
@@ -91,6 +93,7 @@ class OpcUaSession:
     last_error: str = ""
     mode: str = ""
     latest: dict[str, Value] = field(default_factory=dict)
+    generation: int = 0
     _client: Any = None
     _subscription: Any = None
     _paths: list[str] = field(default_factory=list)
@@ -133,6 +136,8 @@ class OpcUaSession:
         except Exception as exc:  # noqa: BLE001 - 服务器名只是提示，读不到不影响监控
             info["warning"] = str(exc)[:200]
         self.server = info
+        self.latest.clear()
+        self.generation += 1
         self.connected = True
         self.last_error = ""
         if self._keep_alive_task is None or self._keep_alive_task.done():
@@ -273,6 +278,7 @@ class OpcUaSession:
                 return
             except Exception as exc:  # noqa: BLE001
                 self.connected = False
+                self.latest.clear()
                 self.last_error = str(exc)[:300]
                 delay = min(delay * 2, 30.0)
                 try:
@@ -285,7 +291,10 @@ class OpcUaSession:
                     self.last_error = str(inner)[:300]
 
     def values(self) -> dict[str, Any]:
-        return {path: item.value for path, item in self.latest.items() if item.good}
+        now = monotonic()
+        # Subscriptions report changes only. A complete poll refreshes unchanged values every five periods.
+        ttl = 7 * max(1, self.interval_ms / 1000)
+        return {path: item.value for path, item in self.latest.items() if item.good and now - item.received <= ttl}
 
     def status(self) -> dict[str, Any]:
         return {
@@ -299,8 +308,11 @@ class _ChangeHandler:
 
     def __init__(self, session: OpcUaSession) -> None:
         self.session = session
+        self.generation = session.generation
 
     async def datachange_notification(self, node: Any, value: Any, data: Any) -> None:
+        if self.generation != self.session.generation or not self.session.connected:
+            return
         raw_id = str(getattr(getattr(node, "nodeid", None), "Identifier", ""))
         path = self.session._wire_to_key.get(raw_id, raw_id)
         notification = getattr(data, "monitored_item", None)

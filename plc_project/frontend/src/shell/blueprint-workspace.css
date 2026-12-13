@@ -212,6 +212,8 @@
 
 .bp-step-pill {
   display: inline-flex;
+  flex: 1 0 185px;
+  justify-content: center;
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
@@ -1567,6 +1569,8 @@
   gap: 14px;
 }
 
+.bp-replay__compare article:only-child { grid-column: 1 / -1; }
+.bp-replay__compare code, .bp-replay p { overflow-wrap: anywhere; }
 .bp-replay__compare article,
 .bp-delivery article {
   padding: 14px;

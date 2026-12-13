@@ -232,6 +232,7 @@ class HandshakeSpec(Strict):
 
 
 class CellSpec(Strict):
+    method_lock: list[dict[str, str | int]] | None = None
     schema_: Literal["cell/1"] = Field(alias="schema")
     af_version: str
     name: str
@@ -349,6 +350,7 @@ class Step(Strict):
 
 
 class StationInstanceSpec(Strict):
+    reserved: bool = False
     id: str
     # 实例的工位号：要在 cell.yaml 的工位表里，报警和信号都按它归属
     number: int
@@ -362,6 +364,7 @@ class StationInstanceSpec(Strict):
 
 
 class Station(Strict):
+    reserved: bool = False
     schema_: Literal["station/1"] = Field(alias="schema")
     station: str
     number: int
@@ -440,6 +443,7 @@ def _instance_doc(data: dict[str, Any], station: Station, index: int, inst: Stat
     return {
         **data,
         "station": inst.id,
+        "reserved": inst.reserved,
         "number": inst.number,
         "name": inst.name or station.name or inst.id,
         "em_index": em_index,
@@ -1273,7 +1277,9 @@ class Workspace:
         for station in self.stations.values():
             sfile = self.station_files[station.station]
             for name, port in station.ports.items():
-                if port.direction == "in" and f"{station.station}.{name}" not in linked_inputs:
+                if station.reserved and f"{station.station}.{name}" in linked_inputs:
+                    raise SpecError(f"{station.station} 是预留位置，接入调度前需先确认启用")
+                if not station.reserved and port.direction == "in" and f"{station.station}.{name}" not in linked_inputs:
                     raise SpecError(
                         f"{station.station}.{name}: 输入端口没有提供者",
                         code="unlinked_port",

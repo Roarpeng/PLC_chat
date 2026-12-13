@@ -62,6 +62,7 @@ import {
 import { BlueprintRuntimePanel } from "./BlueprintRuntimePanel";
 import { BlueprintStepBinding } from "./BlueprintStepBinding";
 import { BlueprintStepDelivery } from "./BlueprintStepDelivery";
+import { BlueprintInstanceEditor } from "./BlueprintInstanceEditor";
 import { BlueprintStepEditor } from "./BlueprintStepEditor";
 import type { ExitEdit } from "./stepEditor";
 import { appendExample, BlueprintStepIntake, CRAFT_PRESETS } from "./BlueprintStepIntake";
@@ -291,7 +292,7 @@ export function expandCollapsedForProposal(
   const touchedStations = new Set<string>(proposal.graph_diff?.touched_stations || []);
   const touchedSeqs = new Set<string>();
   const opStation = proposal.operation?.station;
-  if (typeof opStation === "string" && opStation) touchedStations.add(opStation);
+  if (typeof opStation === "string" && opStation && proposal.operation?.kind!=="reserve_position") touchedStations.add(opStation);
 
   const previewTouched = proposal.preview?.touched_stations;
   if (Array.isArray(previewTouched)) {
@@ -521,7 +522,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const trace = replays?.after.trace[scanIndex] || null;
   // 调试运行：会话连着时画布显示实时状态；第 ④ 步拖回放进度条时回放证据优先。
   const runtime = useRuntimeDebug(project?.project_id, graphProject.stations.length ? graphProject : null,
-    activeStep === "runtime" && Boolean(project?.spec_hash));
+    activeStep === "runtime" && Boolean(project?.spec_hash), proposal ? "" : project?.spec_hash);
   const showLive = runtime.connected && runtime.liveScan !== null && !(activeStep === "delivery" && trace);
   const liveScan = showLive ? runtime.liveScan : null;
   const activeJob = jobs.find((item) => item.state === "running");
@@ -893,6 +894,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       collapsed: nextCollapsed,
     });
     setNotice(`已在总图定位端口 ${stationId}.${portName}`);
+  }
+
+  async function copyProject() {
+    if(!project?.spec_hash)return;
+    const next=await blueprintApi<ExtendedBlueprintRecord>(project.project_id,"/copy","POST",{expected_hash:project.spec_hash});
+    await list();
+    await open(next.project_id,"blueprint");
   }
 
   async function createBlankProject() {
@@ -1519,10 +1527,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }
 
   // Step 4 Delivery Actions
-  async function build(targetSpecHash: string) {
+  async function build(targetSpecHash: string, confirmation: string) {
     if (!project || !targetSpecHash) return;
     const job = await blueprintApi<ExtendedNativeJob>(project.project_id, "/native", "POST", {
-      expected_hash: targetSpecHash,
+      expected_hash: targetSpecHash, confirmation,
       expected_source: targetSpecHash === project.spec_hash ? project.source_sha256 : undefined,
       spec_hash: targetSpecHash,
     });
@@ -1755,7 +1763,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     new Set([
       ...(proposal?.graph_diff?.touched_stations || []),
       ...(proposal?.preview?.touched_stations || []),
-      ...(typeof proposal?.operation?.station === "string" ? [proposal.operation.station] : []),
+      ...(typeof proposal?.operation?.station === "string" && proposal.operation.kind!=="reserve_position" ? [proposal.operation.station] : []),
     ]),
   );
 
@@ -1839,6 +1847,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
           <h1>{project.name}</h1>
         </div>
         <div className="bp-header__actions">
+          {project.spec_hash&&<button type="button" disabled={busy||!!proposal} title="复制当前保存规格与 IO 绑定，原始资料、会话和构建记录保留在原项目" onClick={()=>void run(copyProject)}>创建验证副本</button>}
           {llmStatus && (
             llmStatus.configured ? (
               <span className="bp-pill bp-pill--ok" title={llmStatus.base_url}>
@@ -1972,6 +1981,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             onRefreshLlm={() => run(refreshLlmStatus)}
             onAnalyze={() => run(() => handleAnalyzeIntake())}
             onGenerate={() => run(() => handleGenerateFromIntake())}
+            onTransfer={()=>void run(()=>makeProposal({kind:"simple_transfer",prompt:intakePrompt.trim()}))}
             onUploadDocument={(file, kind) => run(() => handleUploadDoc(file, kind))}
             onDeleteDocument={(id) => run(() => handleDeleteDoc(id))}
             onGoStep={(step) => setActiveStep(step)}
@@ -2161,6 +2171,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </p>
               )}
 
+              {currentStation && <BlueprintInstanceEditor key={project.project_id+project.spec_hash+currentStation.station+(proposal?.candidate_hash||"")} station={currentStation} busy={busy||!!proposal||!conversation} submit={op=>void run(()=>makeProposal(op))}/>}
               {graphProject.stations.length ? (
                 <div className={stepEditorOpen ? "bp-blueprint-body is-split" : "bp-blueprint-body"}>
                   <BlueprintCanvas
@@ -2284,6 +2295,21 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </section>
               )}
 
+              {project.spec_hash && <details className="bp-card">
+                <summary>离线构建目标与只读监控</summary>
+                <p>为新版本生成程序指纹和心跳。填入预期地址不会建立连接。已归档的程序保持原样。</p>
+                <form key={project.spec_hash} onSubmit={e=>{
+                  e.preventDefault();
+                  const data=new FormData(e.currentTarget);
+                  const endpoint=String(data.get("endpoint")).trim();
+                  const cpu=String(data.get("cpu")).trim();
+                  void run(()=>makeProposal({kind:"monitor_endpoint",endpoint,cpu,prompt:"核对离线 CPU 和监控地址 "+endpoint}));
+                }}>
+                  <label>V19 CPU 型号 <input name="cpu" size={38} placeholder="OrderNumber:订货号/V固件版本" defaultValue={project.project.profile?.cpu_type_id||""}/></label>
+                  <label>预期 OPC UA 地址（留空关闭标识） <input name="endpoint" placeholder="opc.tcp://主机:端口" defaultValue={project.project.profile?.monitor_endpoint||""}/></label>
+                  <button disabled={busy||!!proposal||!conversation}>预览目标变更</button>
+                </form>
+              </details>}
               {showSource && (
                 <section className="bp-source">
                   <h3>工作区 YAML 规格源码</h3>
@@ -2500,7 +2526,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             busy={busy}
             onScanIndexChange={setScanIndex}
             onReplaysChange={(res) => setReplays(res)}
-            onBuild={(targetHash) => run(() => build(targetHash))}
+            onPin={expected=>void run(()=>makeProposal({kind:"pin_methods",expected,prompt:"核对并锁定现有工程方法版本"}))}
+            onBuild={(targetHash,confirmation) => run(() => build(targetHash,confirmation))}
             onDownload={(job) => run(() => download(job))}
             onLocateStep={(sid, step) => {
               setOriginView(view);

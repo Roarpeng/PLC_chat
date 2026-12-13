@@ -253,7 +253,7 @@ export function BlueprintStepBinding({
                           </td>
                           <td>
                             <div className="bp-mono">{row.signal}</div>
-                            <div className="bp-muted">{row.label}</div>
+                            <div className="bp-muted">{row.label?.replace(/模拟量模拟量输入$/, "模拟量输入").replace(/检测(\d*)检测输入$/, "检测$1输入")}</div>
                             {statusMeta.basis && (
                               <div className="bp-muted">自动绑定依据：{statusMeta.basis}</div>
                             )}

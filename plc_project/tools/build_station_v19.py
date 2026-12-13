@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.plc.tia.openness_cli import openness_cli
-from plc_engine.af.station.build import compile_workspace
+from plc_engine.targets import compile_workspace
 from plc_engine.af.station.spec import Workspace
 
 

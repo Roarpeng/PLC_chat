@@ -163,7 +163,8 @@ def compile_workspace(ws: Workspace) -> CompileResult:
     put(f"10_Global_{IO_FC}", frame.io_mapping_fc(ws), IO_FC)
     for root, members in sorted(frame.telegram_dbs(ems).items()):
         put(f"10_Global_{root}", global_db(root, members), root)
-    put(f"10_Global_{DIAG_DB}", frame.diag_db(ems), DIAG_DB)
+    endpoint = ws.cell.profile.get("monitor_endpoint", "")
+    put(f"10_Global_{DIAG_DB}", frame.diag_db(ems, bool(endpoint)), DIAG_DB)
 
     alarms: list[dict[str, Any]] = []
     units: list[dict[str, Any]] = []
@@ -227,7 +228,8 @@ def compile_workspace(ws: Workspace) -> CompileResult:
             })
 
     put(f"89_{CENTRAL_INIT_FC}", frame.central_init_fc(unit_groups), CENTRAL_INIT_FC)
-    put("90_CentralFunctions", frame.central_functions_fb(ws, ems) + instance_db(CENTRAL_DB, CENTRAL_FB), CENTRAL_FB, CENTRAL_DB)
+    marker = "0" * 64 if endpoint else ""
+    put("90_CentralFunctions", frame.central_functions_fb(ws, ems, marker) + instance_db(CENTRAL_DB, CENTRAL_FB), CENTRAL_FB, CENTRAL_DB)
 
     files = {name: text for name, (text, _) in contents.items()}
     blocks = [block for name in sorted(contents) for block in contents[name][1]]
@@ -245,6 +247,19 @@ def compile_workspace(ws: Workspace) -> CompileResult:
     if tag_xml is not None:
         tag_table_file = f"{TAGS_DIR}/PLC_IO.xml"
         files[tag_table_file] = tag_xml
+    table = monitor_map.build(ws, ems)
+    if endpoint:
+        import hashlib
+        import json
+        # Hash the canonical, unmarked program to avoid a self-referential digest.
+        digest = hashlib.sha256(json.dumps([ws.spec_hash(),files,table],sort_keys=True).encode()).hexdigest()
+        central = f"{SCL_DIR}/90_CentralFunctions.scl"
+        files[central] = files[central].replace(f"'{marker}'", f"'{digest}'", 1)
+        key, beat = f'"{DIAG_DB}".sBuildIdentity', f'"{DIAG_DB}".diHeartbeat'
+        table["identity"] = dict(key=key, heartbeat=beat, expected=digest, endpoint=endpoint)
+        for path, typ in ((key,"String"),(beat,"DInt")):
+            db, _, member = path.partition(".")
+            table["variables"][path] = dict(node=path, db=db.strip('"'), path=member, type=typ, kind="identity", label="运行核验", station="")
     block_groups = frame.block_group_map(unit_groups, blocks, [*UDT_BLOCKS, *types], obs, sorted(used))
     return CompileResult(files, blocks, alarms, [*UDT_BLOCKS, *types], obs, units, sorted(used), block_groups, tag_table_file,
-                         monitor_map.build(ws, ems))
+                         table)

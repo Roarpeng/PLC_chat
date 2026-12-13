@@ -121,7 +121,7 @@ def test_receipt_bound_to_the_reviewed_source(catalog, monkeypatch):
         "build",
         lambda *args: {"ok": True, "source_sha256": "different", "spec_hash": p["spec_hash"]},
     )
-    job = bp.start_native(pid, p["spec_hash"], p["source_sha256"])
+    job = bp.start_native(pid, p["spec_hash"], p["source_sha256"], confirmation=bp.release_scope(pid,p["spec_hash"])["fingerprint"])
     bp._native_futures[job["job_id"]].result(timeout=20)
     result = bp.job(pid, job["job_id"])
     assert result["state"] == "failed" and "不一致" in result["error"]

@@ -541,8 +541,10 @@ def replay_scenario(ws: Workspace, station_id: str, scans: list[dict[str, Any]])
 
 
 def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run stations in sorted order, the order of their OB numbers, and route each output after its call."""
-    runners = {sid: StationReplay(ws, sid) for sid in sorted(ws.stations)}
+    """Route outputs after each call in the actual Unit / EM execution order."""
+    from .scope import station_names
+    names = station_names(ws)
+    runners = {sid: StationReplay(ws, sid) for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))}
     bus = {
         (sid, name): False if port.type == "Bool" else 0
         for sid, station in ws.stations.items()
@@ -554,8 +556,8 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
         for hs_id in ws.cell.handshakes
     }
     all_violations: list[dict[str, Any]] = []
-    default_host_owner = ws.cell.host.owner_station or next(iter(runners))
-    step_station = ws.cell.host.step_station or next(iter(runners))
+    default_host_owner = ws.cell.host.owner_station or min(runners)
+    step_station = ws.cell.host.step_station or min(runners)
     trace: list[dict[str, Any]] = []
 
     for number, item in enumerate(scans, 1):

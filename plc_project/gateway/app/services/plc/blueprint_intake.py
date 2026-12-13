@@ -462,7 +462,7 @@ def run_intake_turn(
             "current_spec": session.get("spec") or _default_spec(),
             "previous_gaps": session.get("blocking_gaps") or [],
             "existing_assumptions": session.get("assumptions") or [],
-            "history": [m for m in session.get("messages", []) if m.get("role") == "user"],
+            "history": [m for m in (session.get("source_turns") or session.get("messages", [])) if m.get("role") == "user"],
             "new_user_message": clean_msg,
             "selected_options": opts,
             "parsed_io_sample": io_summary,
@@ -525,7 +525,13 @@ def run_intake_turn(
 
     session["turn_count"] = int(session.get("turn_count") or 0) + 1
     messages = list(session.get("messages") or [])
-    messages.append({"role": "user", "content": user_display, "at": _now_iso(), "selected_options": opts})
+    sources = list(session.get("source_turns") or [m for m in messages if m.get("role")=="user"])
+    questions = {str(gap.get("id")):str(gap.get("question") or "")
+                 for gap in session.get("blocking_gaps") or [] if isinstance(gap,dict) and gap.get("question")}
+    turn = {"role":"user","content":user_display,"at":_now_iso(),"selected_options":opts}
+    messages.append(turn)
+    sources.append({**turn, "questions":questions})
+    session["source_turns"] = sources
     reply = str(parsed.get("assistant_reply") or "").strip() or (
         "所有关键工艺槽位已确认完毕，可预览骨架并生成 AF V3.0 蓝图。" if ready else "已更新当前理解，请补充以下关键确认项。"
     )
@@ -538,7 +544,7 @@ def run_intake_turn(
     session["completeness_pct"] = pct
     session["ready_to_generate"] = ready
     combined_prompt = "\n".join(
-        str(m["content"]) for m in messages if m.get("role") == "user" and str(m.get("content") or "").strip()
+        str(m["content"]) for m in sources if str(m.get("content") or "").strip()
     )
     session["combined_prompt"] = combined_prompt
     try:

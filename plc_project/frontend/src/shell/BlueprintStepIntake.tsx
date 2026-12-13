@@ -97,6 +97,7 @@ export interface BlueprintStepIntakeProps {
   onRefreshLlm?: () => Promise<void>;
   onAnalyze: () => Promise<void>;
   onGenerate: () => Promise<void>;
+  onTransfer?: () => void;
   onUploadDocument: (files: File[], docKind: DocKind) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
   onGoStep: (step: "blueprint" | "binding") => void;
@@ -119,6 +120,7 @@ export function BlueprintStepIntake({
   onRefreshLlm,
   onAnalyze,
   onGenerate,
+  onTransfer,
   onUploadDocument,
   onDeleteDocument,
   onGoStep,
@@ -308,6 +310,11 @@ export function BlueprintStepIntake({
           />
         </label>
 
+        {onTransfer && !hasBlueprint && !documents.length && !intakeSession?.turn_count && <details>
+          <summary>只验证两站交接</summary>
+          <p>例如「上料站发出就绪请求后，加工站接收并回执」。启动上升沿发起请求，收到应答后撤销，双方复位后再接单。包含设备动作或异常分支时请使用工艺分析。</p>
+          <button type="button" disabled={busy||!prompt.trim()} onClick={onTransfer}>预览双站交接</button>
+        </details>}
         {interviewMode && !llmUnconfigured && <div className="bp-progress-note" role="status">
           {prompt.trim() ? "Ctrl + Enter 发送描述，分析后再生成蓝图。" :
             canGenerate ? "关键条件已明确，可以生成蓝图。" :

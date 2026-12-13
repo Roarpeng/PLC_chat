@@ -144,6 +144,7 @@ export interface StationProject {
   };
 }
 export interface BlueprintStation extends Station {
+  reserved?: boolean;
   number: number;
   region?: string;
   initial_step?: number;
@@ -328,6 +329,7 @@ export interface StationPreview {
 export interface Version { spec_hash: string; parent: string; label: string; created_at: string }
 export interface CompileReceipt { state?: string; errorCount?: number; warningCount?: number; messages?: { state: string; path: string; line: string; description: string }[] }
 export interface NativeJob {
+  monitor_map_sha256?: string;
   job_id: string; spec_hash: string; state: "running" | "done" | "failed"; created_at?: string; error?: string;
   is_historical?: boolean; version_label?: string; source_sha256?: string; io_binding?: string;
   receipt?: { ok: boolean; compile?: CompileReceipt; compile_after_reopen?: CompileReceipt;

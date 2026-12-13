@@ -226,6 +226,8 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
             "value": rex.json_value(val(key)),
             "known": key in values,
         }
+        if info.get("provider"):
+            item["provider"] = info["provider"]
         if info.get("deviceId"):
             item["deviceId"] = info["deviceId"]
         if info.get("location"):
@@ -388,11 +390,14 @@ def snapshot() -> dict[str, Any]:
         return {"ok": False, "connected": False, "reason": "not_connected"}
     table: dict[str, Any] = _current["map"]
     values = _session.values()
-    stations = [station_state(item, table, values, table["enums"]) for item in table["stations"]]
+    from .runtime_evidence import verify, timeline
+    proof = verify(_current, _session, values)
+    stations = [station_state(item, table, values, table["enums"]) for item in table["stations"]] if proof["verified"] else []
     return {
         "ok": True, "connected": _session.connected, "session": _session.status(),
         "project": {"id": _current["project_id"], "endpoint": _session.endpoint},
         "enums": table["enums"], "stations": stations,
+        "verification": proof, "timeline": timeline(_current, proof, stations),
         "values": {key: rex.json_value(value) for key, value in values.items()},
         "at": datetime.now().isoformat(timespec="milliseconds"),
     }
@@ -418,10 +423,10 @@ def connect_failure_text(exc: Exception, endpoint: str) -> str:
 
 
 async def connect(project_id: str, endpoint: str, *, namespace: int = 3, username: str = "", password: str = "",
-                  interval_ms: int = 1000) -> dict[str, Any]:
+                  interval_ms: int = 1000, job_id: str = "") -> dict[str, Any]:
     """建立（或替换）唯一一条监控会话，并订阅映射表里的全部变量。"""
     global _session
-    table = await asyncio.to_thread(monitor_map, project_id)
+    table = await asyncio.to_thread(monitor_map, project_id, job_id)
     paths = _paths_of(table)
     new = OpcUaSession(endpoint=endpoint, namespace=namespace, username=username, password=password, interval_ms=interval_ms)
     try:
@@ -435,7 +440,7 @@ async def connect(project_id: str, endpoint: str, *, namespace: int = 3, usernam
         old = _session
         _session = new
         _current.clear()
-        _current.update(project_id=project_id, map=table, endpoint=endpoint)
+        _current.update(project_id=project_id, map=table, endpoint=endpoint, job_id=job_id, interval_ms=interval_ms)
     if old is not None:
         await old.close()
     subscription = await new.subscribe(paths)

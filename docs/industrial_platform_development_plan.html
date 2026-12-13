@@ -81,7 +81,7 @@ li+li{margin-top:.65em}
 <span class="key">2026.12.13　/　12 周　/　24 项任务</span>
 <h1>让另一位工程师独立交付</h1>
 <p class="lead">从 KUKA 多工具单元开始，把作者的判断做进蓝图、审查、交付和排障流程。保留当前西门子交付路径，第二个项目检验方法复用，第二个运行目标检验平台独立性。</p>
-<div class="metric"><span id="totals"></span><strong>当前重点　工艺追溯与独立交接</strong><p><a href="#T03">方法版本</a> 和 <a href="#T04">双路判据</a> 已完成。继续推进 <a href="#T05">逐句追溯</a> 和 <a href="#T07">任务续作</a>，保留 <a href="#T01">交接基线</a> 待办。见<a href="../plc_project/docs/35-method-library.md">验收记录</a>。</p></div>
+<div class="metric"><span id="totals"></span><strong>当前重点　独立交接和运行证据</strong><p>已验证 <a href="#T10">实例隔离</a>、<a href="#T11">离线构建</a> 和 <a href="#T22">两类 ST 试验</a>。下一步安排 <a href="#T08">反例交接</a> 和 <a href="#T15">试点盲测</a>。<a href="../plc_project/docs/36-platform-verification.md">查看本轮验证报告</a>。</p></div>
 <div class="gates">
 <a href="#m1"><b class="key">M1　·　第 4 周</b><strong>三条工程方法可复现</strong><span>同事能独立解释反例，关键决策可追溯到步骤和信号。</span></a>
 <a href="#m2"><b class="key">M2　·　第 8 周</b><strong>首个项目可交接</strong><span>同事完成需求变更、V19 离线交付与诊断演练，留下可复核的证据。</span></a>
@@ -110,7 +110,7 @@ li+li{margin-top:.65em}
 <details id="w1" open><summary><span class="key">W01</span><span><strong>固定回归样例，量出交接成本</strong><span class="small">需求不完整时，先指出遗漏的工程约束。</span></span></summary>
 <article class="item" id="T01">
 <h4><span class="key">T01</span>　保留可重复的起点<span class="state field">待独立验收</span></h4>
-<p class="progress">三组样例、工程指纹和回归测试已保留。接手人定位用时及求助次数尚未实测。</p>
+<p class="progress">原台架快照可复制，版本记录可填写独立演练耗时、求助和必要工艺确认次数。待非原作者执行。</p>
 <div class="meta"><span>测试 / 引擎</span><span>可直接开始</span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-05">AC-05</a></span></div>
 <p>复制 KUKA ST60 单站样例和同型多实例测试夹具到隔离目录，另备上料与加工双站例。记录输入、版本、规格和源码指纹、预期轨迹。请接手人先按现有流程完成同等难度的定位任务，记录时间和求助。</p>
 <p class="pass"><strong>验收　</strong>原项目文件、地址和版本无变化。相同输入两次构建的源码指纹相同，布局变化不改指纹。形成可复跑的基线报告与交接记录。</p>
@@ -145,8 +145,8 @@ li+li{margin-top:.65em}
 </details>
 <details id="w3"><summary><span class="key">W03</span><span><strong>让自然语言修改可核对</strong><span class="small">每一句有去向，关键答案必须改变行为。</span></span></summary>
 <article class="item" id="T05">
-<h4><span class="key">T05</span>　记录需求、追问与蓝图对象的对应关系<span class="state partial">进行中</span></h4>
-<p class="progress">已支持工序原句校验与步骤展示，未确认的占位节拍不能构建。待补全未引用语句和问题的覆盖清单。</p>
+<h4><span class="key">T05</span>　记录需求、追问与蓝图对象的对应关系<span class="state done">已完成</span></h4>
+<p class="progress">按版本保存用户原句、追问和选项。由步骤引用追到实例、接线和端口，未引用句标为待核对，旧快照只展示未冻结的访谈供比对。18 轮访谈回归保留首轮需求。</p>
 <div class="meta"><span>网关 / 前端</span><span>依赖 <a href="#T02">T02</a>、<a href="#T03">T03</a></span><span><a href="af_plc_blueprint_requirements.html#AC-03">AC-03</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>在需求页显示已识别设备、对外功能、引用的原句、推断与未决问题。先保留已知结构，允许保存未完成草案。区分未识别服务的占位计时与用户明确要求的工艺延时。</p>
 <p class="pass"><strong>验收　</strong>“再加一个工具位”触发位置与工具身份澄清。模型未配置或漏句时直说缺项。500 ms 占位服务无法作为设备完成条件发布，明确工艺延时仍可使用。</p>
@@ -163,8 +163,8 @@ li+li{margin-top:.65em}
 </details>
 <details id="w4"><summary><span class="key">W04</span><span><strong>完成第一套可教给同事的方法</strong><span class="small">三条经验能解释“一次误放行、一次等待、一次错误续作”。</span></span></summary>
 <article class="item" id="T07">
-<h4><span class="key">T07</span>　补齐实例隔离与中断续作两条方法<span class="state partial">进行中</span></h4>
-<p class="progress">已显示实例信号与位置，支持取消后迟到、旧任务、重复回执和恢复点差异的离线案例。尚需接入具体任务和工程师决策记录。</p>
+<h4><span class="key">T07</span>　补齐实例隔离与中断续作两条方法<span class="state done">已完成</span></h4>
+<p class="progress">台架副本从实际步骤生成事件，按工站、任务号、请求号、恢复点检查。旧回执和提前续作均被拦截，正确回执只放行一次。判断依据及来源随版本保存。</p>
 <div class="meta"><span>引擎 / 工艺</span><span>依赖 <a href="#T03">T03</a>、<a href="#T06">T06</a></span><span><a href="af_plc_blueprint_requirements.html#AC-09">AC-09</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>给同型实例建立独立绑定和报警归属检查。换电场景绑定任务号、请求号与断点来源，按样例当前合同核对中断与恢复，不把一次项目的恢复策略套给其他项目。</p>
 <p class="pass"><strong>验收　</strong>2 号位故障只定位 2 号位。旧任务回执、重复回执和取消后迟到的反馈不能触发新任务续作。规则冲突时要求工程师选择并记录依据。</p>
@@ -172,7 +172,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T08">
 <h4><span class="key">T08</span>　第一次独立评审与复盘<span class="state field">待独立验收</span></h4>
-<p class="progress">等待非原作者执行三道反例，记录每次求助。</p>
+<p class="progress">支持按案例记录独立观察结果、求助原因与关键遗漏。存在关键遗漏的记录标为需重测。待独立执行三个反例。</p>
 <div class="meta"><span>接手工程师 / 工艺</span><span>依赖 <a href="#T04">T04</a>、<a href="#T06">T06</a>、<a href="#T07">T07</a></span><span><a href="af_plc_blueprint_requirements.html#AC-03">AC-03</a>、<a href="af_plc_blueprint_requirements.html#AC-09">AC-09</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>给未参与设计的工程师三个反例，要求从蓝图找到原因、选择需要确认的工艺条件并解释后果。原作者只观察。按缺模板、缺问题、缺证据、缺工具分类。</p>
 <p class="pass"><strong>验收　</strong>三个案例均有可复核记录，漏掉关键判断的案例重做。形成方法库试用版和首轮求助清单。未通过先修复，推迟跨平台工作。</p>
@@ -190,8 +190,8 @@ li+li{margin-top:.65em}
 <div class="links">现有落点　<a href="../plc_project/frontend/src/shell/BlueprintCanvas.tsx" title="frontend/src/shell/BlueprintCanvas.tsx">BlueprintCanvas.tsx</a> <a href="../plc_project/frontend/src/shell/BlueprintStepEditor.tsx" title="frontend/src/shell/BlueprintStepEditor.tsx">BlueprintStepEditor.tsx</a> <a href="../plc_project/plc_engine/af/station/spec.py" title="plc_engine/af/station/spec.py">spec.py</a></div>
 </article>
 <article class="item" id="T10">
-<h4><span class="key">T10</span>　区分修改模板与修改单台实例<span class="state partial">进行中</span></h4>
-<p class="progress">已有模板影响提示和独立 IO。仍需完整的复制实例、扩容及单台修改验收。</p>
+<h4><span class="key">T10</span>　区分修改模板与修改单台实例<span class="state done">已完成</span></h4>
+<p class="progress">台架副本单改 A 位检测器，B 位保持不变。增设独立接线模板的位置后，9 个新增点全部留空，未改变主调度和工具号。预留位置接入调度前阻止构建。</p>
 <div class="meta"><span>前端 / 网关</span><span>依赖 <a href="#T07">T07</a>、<a href="#T09">T09</a></span><span><a href="af_plc_blueprint_requirements.html#AC-07">AC-07</a>、<a href="af_plc_blueprint_requirements.html#AC-09">AC-09</a></span></div>
 <p>在隔离工程中复制一台同型实例，生成稳定 ID，分开显示安装位置、信号、地址和驱动版本。检查工具号、实例号、上位机字段、报警来源和驱动能力。</p>
 <p class="pass"><strong>验收　</strong>新增位置不自动新增工具号。修改位置或 IO 只影响选中实例，修改模板需展示全部受影响对象。要求第四把工具时先给出阻断原因。</p>
@@ -200,8 +200,8 @@ li+li{margin-top:.65em}
 </details>
 <details id="w6"><summary><span class="key">W06</span><span><strong>用确认的工程版本生成 AF 项目</strong><span class="small">可从每份交付物反查需求、程序和验证证据。</span></span></summary>
 <article class="item" id="T11">
-<h4><span class="key">T11</span>　建立发布前检查和构建记录<span class="state partial">进行中</span></h4>
-<p class="progress">占位步骤、源码变更、方法依赖与回执不一致均可阻断交付。构建记录已包含目标和驱动摘要。跨项目审批失效与完整验收报告仍待验证。</p>
+<h4><span class="key">T11</span>　建立发布前检查和构建记录<span class="state done">已完成</span></h4>
+<p class="progress">确认范围绑定项目、快照、当前版本、目标、源码、方法、驱动、映射和待绑 IO。缺 CPU、占位步骤、未接入的预留位置、跨项目和过期确认均被拦截。</p>
 <div class="meta"><span>网关 / 引擎</span><span>依赖 <a href="#T06">T06</a>、<a href="#T10">T10</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-02">AC-02</a>、<a href="af_plc_blueprint_requirements.html#AC-08">AC-08</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>复用已保存规格、构建任务、AF 结构检查与 IO 状态。将规则版本、驱动源码指纹、目标配置、验收结果和审批范围纳入交付清单。分开保存草案、离线构建、正式交付及下载确认。</p>
 <p class="pass"><strong>验收　</strong>关键行为未决不能发布。待绑 IO 可以明确标记后离线构建。切换项目、变更执行逻辑或依赖版本后，旧确认不能授权新的交付。</p>
@@ -218,8 +218,8 @@ li+li{margin-top:.65em}
 </details>
 <details id="w7"><summary><span class="key">W07</span><span><strong>让在线数据回到正确的蓝图</strong><span class="small">先证明 PLC 正在跑哪个版本，再解释它为什么等待。</span></span></summary>
 <article class="item" id="T13">
-<h4><span class="key">T13</span>　按构建版本核对监控映射<span class="state partial">进行中</span></h4>
-<p class="progress">监控映射已按构建保存，可验证历史任务映射归属和指纹。PLC 身份核对与连接切换仍待完成。</p>
+<h4><span class="key">T13</span>　按构建版本核对监控映射<span class="state done">已完成</span></h4>
+<p class="progress">新工程可选运行指纹、预期地址与心跳。按构建冻结映射，核对目标、程序和数据时效。双站 V19 已复编，OPC UA 环回及失配、重连、过期测试通过。现场另验。</p>
 <div class="meta"><span>网关 / 引擎</span><span>依赖 <a href="#T11">T11</a></span><span><a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a></span></div>
 <p>构建时保存不可变的监控映射和程序标识，连接时核对目标与实际运行标识。兼容只读旧项目。编辑器切换到 B 时，在线窗口可独立打开已核对的 A。</p>
 <p class="pass"><strong>验收　</strong>覆盖 A/A、A/B、标识缺失、错误目标、重连和过期数据。仅有下载记录或编辑器当前版本不足以点亮步骤。标识不可信时保留原始观测并说明原因。</p>
@@ -227,7 +227,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T14">
 <h4><span class="key">T14</span>　追踪跨设备等待和首出故障<span class="state partial">进行中</span></h4>
-<p class="progress">已实现阻塞和首出故障定位。跨站占用时间线与实机验证待完成。</p>
+<p class="progress">监控时间线已保存最近 200 条观测变化，显示跨站反馈方、等待值、命令、报警和采样缺口。待验证共享资源的现场占用归属。</p>
 <div class="meta"><span>前端 / 网关</span><span>依赖 <a href="#T09">T09</a>、<a href="#T13">T13</a></span><span><a href="af_plc_blueprint_requirements.html#AC-04">AC-04</a>、<a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>记录带时间、来源和质量的步骤变化、占用方、命令、反馈与首出报警。沿折叠总图跳到对方步骤、实例位置和信号，区分计时推断、实测与未知。</p>
 <p class="pass"><strong>验收　</strong>双站争用时能指出持有者和未释放条件。断线、缺测、丢失瞬态不推断故障。环回复现并记录时间线，现场验收另列。</p>
@@ -237,14 +237,15 @@ li+li{margin-top:.65em}
 <details id="w8"><summary><span class="key">W08</span><span><strong>交给另一名工程师独立使用</strong><span class="small">第一次产品试点，以接手人的实际表现验收。</span></span></summary>
 <article class="item" id="T15">
 <h4><span class="key">T15</span>　执行盲测并交付西门子试点包<span class="state field">待独立验收</span></h4>
-<p class="progress">有离线包与回执，缺第三方独立交接记录。</p>
+<p class="progress">交接记录可导出版本、回放索引、构建回执、工程判断与未验项。已有两个离线归档，尚无独立工程师盲测。</p>
 <div class="meta"><span>接手工程师 / 测试</span><span>依赖 <a href="#T10">T10</a>、<a href="#T12">T12</a>、<a href="#T14">T14</a></span><span><a href="af_plc_blueprint_requirements.html#AC-07">AC-07</a>、<a href="af_plc_blueprint_requirements.html#AC-08">AC-08</a>、<a href="af_plc_blueprint_requirements.html#AC-09">AC-09</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a>、<a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>使用未见过的同难度输入。完成位置扩展、工具容量冲突识别、指定功能修改、离线交付与故障追踪。工艺负责人回答真实决策，不提示软件操作或判断方法。</p>
 <p class="pass"><strong>验收　</strong>提交版本、构建回执、测试报告、未验项和诊断记录。原作者干预次数与必要工艺确认分别计数。有关键遗漏不能通过。</p>
 <div class="links">现有落点　<a href="../plc_project/tests/contracts/test_blueprint_projects.py" title="tests/contracts/test_blueprint_projects.py">test_blueprint_projects.py</a> <a href="../plc_project/tests/contracts/test_blueprint_docs_and_io.py" title="tests/contracts/test_blueprint_docs_and_io.py">test_blueprint_docs_and_io.py</a></div>
 </article>
 <article class="item" id="T16">
-<h4><span class="key">T16</span>　发布方法改进并锁定旧版<span class="state planned">未开始</span></h4>
+<h4><span class="key">T16</span>　发布方法改进并锁定旧版<span class="state partial">进行中</span></h4>
+<p class="progress">可比较新旧方法字段，显式提交升级并保留旧版。测试库已验证 v1 到 v2 的隔离和回放，正式案例发布仍需真实求助记录及复核。</p>
 <div class="meta"><span>工艺 / 网关</span><span>依赖 <a href="#T15">T15</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-02">AC-02</a>、<a href="af_plc_blueprint_requirements.html#AC-08">AC-08</a></span></div>
 <p>将一次真实求助或反例转成可复用规则，先去除客户标识并核实权限，复核后发新版本。旧项目显式选择升级并展示行为差异，保留回退快照。</p>
 <p class="pass"><strong>验收　</strong>从新项目复用新版方法，旧快照仍可回放。交接失败则先修复再复测。产品试点与实机调试分别签收。</p>
@@ -255,7 +256,7 @@ li+li{margin-top:.65em}
 <details id="w9"><summary><span class="key">W09</span><span><strong>在第二个项目检验复用</strong><span class="small">换成上料站与加工站，分清通用方法和 KUKA 专属逻辑。</span></span></summary>
 <article class="item" id="T17">
 <h4><span class="key">T17</span>　从一句话建立双站项目<span class="state partial">进行中</span></h4>
-<p class="progress">双站交接已有回放。仍需第二项目复用已发布方法与现场交接。</p>
+<p class="progress">从一句话建立双站项目，两个启动周期通过。延迟、撤销、旧回执与争用已做协议反例核对，未推定设备超时和异常恢复策略。</p>
 <div class="meta"><span>工艺 / 前端</span><span>依赖 <a href="#T16">T16</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>用“上料就绪后加工站接单并回执”建立独立工程。确认请求保持、复位、重入、超时及资源释放。复用至少一条已发布规则，并展示不适用规则的排除原因。</p>
 <p class="pass"><strong>验收　</strong>持续请求只启动一次，复位后能接收下一单。重放延迟、取消、旧回执和资源争用。项目中没有 KUKA 专用名称、地址或任务默认值。</p>
@@ -263,7 +264,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T18">
 <h4><span class="key">T18</span>　写出两种目标共用的预期轨迹<span class="state partial">进行中</span></h4>
-<p class="progress">已有两路检测与双站输入。还需两种运行目标共用的时序预期。</p>
+<p class="progress">双站与双路判据可逐扫描比较。已验证 EM 次序与站号相反时，首次影响出现在第二次扫描。待工程师签认时序预期。</p>
 <div class="meta"><span>引擎 / 测试</span><span>依赖 <a href="#T17">T17</a></span><span><a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>为双站握手与双传感器判定规定输入采样、任务顺序、计时、复位和观察点。增加站名排序与 EM 顺序相反的样例。由工程师先给预期，再对照回放与目标程序。</p>
 <p class="pass"><strong>验收　</strong>每个场景包含时间轴、步骤、输出、应答和报警。顺序差异可定位到首次产生影响的扫描。回放不支持的模式明确标出。</p>
@@ -272,14 +273,16 @@ li+li{margin-top:.65em}
 </details>
 <details id="w10"><summary><span class="key">W10</span><span><strong>抽离最小的通用执行模型</strong><span class="small">保留现有工作台和存储，先把厂商限制移出通用语义。</span></span></summary>
 <article class="item" id="T19">
-<h4><span class="key">T19</span>　建立只读的执行模型投影<span class="state planned">未开始</span></h4>
+<h4><span class="key">T19</span>　建立只读的执行模型投影<span class="state done">已完成</span></h4>
+<p class="progress">两个试验场景使用只读投影，按实例展开设备与接线，保留信号、步序、条件、握手和顺序。投影无需读取驱动实现。</p>
 <div class="meta"><span>引擎</span><span>依赖 <a href="#T18">T18</a></span><span><a href="af_plc_blueprint_requirements.html#AC-05">AC-05</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-09">AC-09</a></span></div>
 <p>从同一份已确认规格提取设备身份、功能、步骤、条件、信号、报警与时序。先覆盖两个试验场景。驱动接口与 SCL 实现分开，避免新增第二份可编辑真相。</p>
 <p class="pass"><strong>验收　</strong>通用检查无需读取西门子驱动源码。原 YAML 可加载，缺失或不支持的语义精确定位。旧版不自动迁移。</p>
 <div class="links">现有落点　<a href="../plc_project/plc_engine/af/station/spec.py" title="plc_engine/af/station/spec.py">spec.py</a> <a href="../plc_project/plc_engine/af/station/expr.py" title="plc_engine/af/station/expr.py">expr.py</a> <a href="../plc_project/plc_engine/af/station/graph.py" title="plc_engine/af/station/graph.py">graph.py</a></div>
 </article>
 <article class="item" id="T20">
-<h4><span class="key">T20</span>　让西门子成为第一个目标实现<span class="state planned">未开始</span></h4>
+<h4><span class="key">T20</span>　让西门子成为第一个目标实现<span class="state done">已完成</span></h4>
+<p class="progress">工作台预览和 V19 原生构建共用目标入口。原台架与双站均核对旧入口和新入口的源码指纹，可显式切回 legacy。</p>
 <div class="meta"><span>引擎 / 交付</span><span>依赖 <a href="#T19">T19</a></span><span><a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-08">AC-08</a></span></div>
 <p>把 SCL 命名、驱动文件校验、OB 编号、AF 结构和监控地址归到西门子侧。定义目标能力检查、生成结果、诊断映射接口。保留原路径作为回退。</p>
 <p class="pass"><strong>验收　</strong>两个试验场景走新入口。既有西门子样例产物相同或差异逐项审批。禁用新入口后仍能按原路径构建，禁止无提示降级。</p>
@@ -288,14 +291,16 @@ li+li{margin-top:.65em}
 </details>
 <details id="w11"><summary><span class="key">W11</span><span><strong>验证开源运行目标</strong><span class="small">给技术试验设上限，避免演变成软 PLC 重写。</span></span></summary>
 <article class="item" id="T21">
-<h4><span class="key">T21</span>　限时验证 IronPLC 所需能力<span class="state planned">未开始</span></h4>
+<h4><span class="key">T21</span>　限时验证 IronPLC 所需能力<span class="state done">已完成</span></h4>
+<p class="progress">锁定 IronPLC 0.241.0 本机工具指纹，验证基本类型、TON、独立功能块、扫描输入和变量读取。范围见离线验证报告。</p>
 <div class="meta"><span>引擎 / 测试</span><span>依赖 <a href="#T18">T18</a>、<a href="#T19">T19</a></span><span>技术可行性试验</span></div>
 <p>在隔离环境核实候选版本、许可、类型、计时器、功能块实例、可控输入和变量导出。两天内产出能力矩阵。只跑纯逻辑，不接现场 IO。</p>
 <p class="pass"><strong>验收　</strong>锁定可复现版本与失败记录。若不能验证关键语义，改评 Beremiz 或记录阻断原因，停止扩大范围。</p>
 <div class="links">现有落点　<a href="industrial_platform_roadmap.html" title="../docs/industrial_platform_roadmap.html">industrial_platform_roadmap.html</a></div>
 </article>
 <article class="item" id="T22">
-<h4><span class="key">T22</span>　由同一模型生成最小 ST 样例<span class="state planned">未开始</span></h4>
+<h4><span class="key">T22</span>　由同一模型生成最小 ST 样例<span class="state done">已完成</span></h4>
+<p class="progress">可自动生成双路判据与双站握手 ST，编译运行并导出变量对应关系和逐扫描结果。已用台架 10 个步骤及独立双站项目验证。</p>
 <div class="meta"><span>引擎</span><span>依赖 <a href="#T20">T20</a>、<a href="#T21">T21</a></span><span><a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>仅在候选满足条件时，输出双站握手与双传感器的 ST 及输入夹具。记录逻辑 ID 与变量对应表，不反向解析西门子 SCL。</p>
 <p class="pass"><strong>验收　</strong>不手改产物即可重建并采集轨迹。不支持的能力返回明确错误。无法观测中间状态时只报告终值范围，不能宣称逐扫描一致。</p>
@@ -304,14 +309,16 @@ li+li{margin-top:.65em}
 </details>
 <details id="w12"><summary><span class="key">W12</span><span><strong>验收、复盘与下一阶段决策</strong><span class="small">用独立交付结果决定产品投入，用运行证据判断跨平台范围。</span></span></summary>
 <article class="item" id="T23">
-<h4><span class="key">T23</span>　对照两条目标路径的结果<span class="state planned">未开始</span></h4>
+<h4><span class="key">T23</span>　对照两条目标路径的结果<span class="state partial">进行中</span></h4>
+<p class="progress">可核对外部观测记录的构建归属、输入、扫描顺序及首个差异。缺少同条件的西门子运行轨迹，暂不扩大目标能力范围。</p>
 <div class="meta"><span>测试 / 交付</span><span>依赖 <a href="#T18">T18</a>、<a href="#T20">T20</a>、<a href="#T22">T22</a></span><span><a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a>、<a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a></span></div>
 <p>把相同输入送入已具备运行条件的目标，按工程师给定的预期比较步骤、命令、反馈、报警和时序。输出首个不同点、复现输入及影响范围。</p>
 <p class="pass"><strong>验收　</strong>只在双方均有匹配运行轨迹时报告所测子集的一致性。缺一方则列为待验证。若试验阻断，交付阻断报告和停止建议。</p>
 <div class="links">现有落点　<a href="../plc_project/tests/unit/test_af_station_replay.py" title="tests/unit/test_af_station_replay.py">test_af_station_replay.py</a> <a href="../plc_project/tests/unit/test_af_station_monitor_map.py" title="tests/unit/test_af_station_monitor_map.py">test_af_station_monitor_map.py</a></div>
 </article>
 <article class="item" id="T24">
-<h4><span class="key">T24</span>　第二次独立交接与版本决策<span class="state planned">未开始</span></h4>
+<h4><span class="key">T24</span>　第二次独立交接与版本决策<span class="state field">待独立验收</span></h4>
+<p class="progress">离线版本、回退路径、限制和交接记录表已提供。待非原作者执行第二次试验，汇总两轮求助、漏项及维护条件。</p>
 <div class="meta"><span>产品负责人 / 接手工程师</span><span>依赖 <a href="#T16">T16</a>、<a href="#T17">T17</a>、<a href="#T20">T20</a></span><span>全部场景汇总</span></div>
 <p>对第二项目执行独立交接。比较两轮求助、定位耗时、返工和漏项。汇总 AC-01 至 AC-12 的实测、失败、待验与证据路径。记录客户付费意向和维护条件。</p>
 <p class="pass"><strong>验收　</strong>交付当前可用版本、可回退快照、已知限制和下一阶段选择。跨平台试验单列结论。没有可接受证据的功能不能进入已交付清单。</p>

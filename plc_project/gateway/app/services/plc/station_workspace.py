@@ -106,11 +106,13 @@ def _snapshot(files: dict[str, str], directory: Path) -> Path:
 def preview(files: dict[str, str]) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="af-preview-") as scratch:
         ws = Workspace(_snapshot(files, Path(scratch)))
-        compiled = compile_workspace(ws)
+        from plc_engine.targets import compile_af
+        target, compiled = compile_af(ws)
         from tools.build_station_v19 import native_source_bytes
 
         source_hash = hashlib.sha256(native_source_bytes(compiled["files"])).hexdigest()
-        return {"spec_hash": ws.spec_hash(), "manifest": compiled["manifest"],
+        return {"spec_hash": ws.spec_hash(), "manifest": compiled["manifest"], "generator": target,
+                "reserved": [s.name or s.station for s in ws.stations.values() if s.reserved],
                 "source_sha256": source_hash,
                 "project": overview(ws),
                 "alarms": compiled["alarms"],

@@ -933,9 +933,9 @@ function StepNode({ data }: NodeProps) {
           <div className="bp-step__badges">
             {step.call && <span className="bp-badge bp-badge--call">调用 {step.call}</span>}
             {step.return && <span className="bp-badge bp-badge--return">返回</span>}
-            {step.timeout_ms !== undefined && (
+            {step.timeout_ms != null && (
               <span className="bp-badge bp-badge--timeout">
-                超时 {step.timeout_ms}ms{step.on_timeout?.goto !== undefined ? ` → ${step.on_timeout.goto}` : ""}
+                超时 {step.timeout_ms} ms{step.on_timeout?.goto != null ? ` → 第 ${step.on_timeout.goto} 步` : step.on_timeout?.alarm ? ` → 报警 · ${step.on_timeout.alarm.problem}` : ""}
               </span>
             )}
             {step.no_guard && <span className="bp-badge">no_guard</span>}
@@ -1009,11 +1009,11 @@ function StepNode({ data }: NodeProps) {
             <div key={idx} className="bp-step__when-item">
               <span>{idx + 1} · {handler.if}</span>
               <code>
-                {handler.goto !== undefined
+                {handler.goto != null
                   ? `→ 步 ${handler.goto}`
                   : handler.call
                     ? `→ 调用 ${handler.call}`
-                    : handler.return !== undefined
+                    : handler.return != null
                       ? `→ 返回 ${handler.return}`
                       : handler.alarm
                         ? `→ 报警 ${handler.alarm.problem}`
@@ -1781,7 +1781,7 @@ function computeStepGraph(
     const src = resolveNodeId(step.step);
     const prev = baseStepByNum.get(step.step);
 
-    if (step.next !== undefined) {
+    if (step.next != null) {
       const nextDiff: DiffKind | undefined = proposal && baseStation
         ? !prev
           ? "added"
@@ -1799,7 +1799,7 @@ function computeStepGraph(
         nextDiff,
       );
     }
-    if (prev?.next !== undefined && prev.next !== step.next && proposal && baseStation) {
+    if (prev?.next != null && prev.next !== step.next && proposal && baseStation) {
       pushEdge(`removed-next:${step.step}`, src, resolveNodeId(prev.next), "next", `原顺序 → ${prev.next}`, "sequence", "removed");
     }
 
@@ -1810,7 +1810,7 @@ function computeStepGraph(
     }
 
     step.when.forEach((handler, idx) => {
-      if (handler.goto !== undefined) {
+      if (handler.goto != null) {
         pushEdge(
           `branch:${step.step}:${idx}`,
           src,
@@ -1826,7 +1826,7 @@ function computeStepGraph(
       }
     });
 
-    if (step.timeout_ms !== undefined && step.on_timeout?.goto !== undefined) {
+    if (step.timeout_ms != null && step.on_timeout?.goto != null) {
       pushEdge(
         `timeout:${step.step}`,
         src,
@@ -2346,7 +2346,7 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
               {currentStationGuards.map((g, idx) => (
                 <li key={idx}>
                   <code>{g.if}</code> →{" "}
-                  {g.goto !== undefined
+                  {g.goto != null
                     ? `跳至步 ${g.goto}`
                     : g.call
                       ? `调用 ${g.call}`

@@ -125,6 +125,7 @@ export interface SourceLocation {
 }
 
 export interface MonitorMap {
+  build?: {job_id:string; spec_hash:string; project_id:string};
   schema: string;
   opcUa: { defaultNamespace: number; nodeId: string };
   enums: Record<string, Record<string, string>>;
@@ -302,6 +303,8 @@ export interface RuntimeStationState {
 }
 
 export interface RuntimeSnapshot {
+  verification?: {verified:boolean;reason:string;build?:{job_id:string; spec_hash:string; project_id:string}};
+  timeline?: {at:string;summary:string;station?:string;step?:number}[];
   ok: boolean;
   connected?: boolean;
   /** 未连接时的原因（not_connected）。 */
@@ -382,8 +385,8 @@ export function readPlcSimTag(tag: string, dataType = ""): Promise<PlcSimReadRes
   return runtimePayload<PlcSimReadResult>([RUNTIME_API, "plcsim", "read"].join("/"), post({ tag, data_type: dataType }));
 }
 
-export function fetchMonitorMap(projectId: string): Promise<MonitorMap> {
-  return runtimePayload<MonitorMap>(projectPath(projectId, "map"));
+export function fetchMonitorMap(projectId: string, jobId=""): Promise<MonitorMap> {
+  return runtimePayload<MonitorMap>(projectPath(projectId, "map")+(jobId?"?job_id="+encodeURIComponent(jobId):""));
 }
 
 export function fetchOnlineConfig(projectId: string, jobId: string): Promise<unknown> {
@@ -413,6 +416,7 @@ export function downloadToPlc(projectId: string, body: DownloadToPlcBody): Promi
 }
 
 export interface ConnectMonitorBody {
+  job_id?: string;
   endpoint?: string;
   namespace?: number;
   username?: string;

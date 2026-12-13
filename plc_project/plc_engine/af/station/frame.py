@@ -885,6 +885,9 @@ def relations_db(ws: Workspace) -> str | None:
     lines = [decl(f"{sid}_{name}", port.type, port.label or name)
              for sid, station in sorted(ws.stations.items())
              for name, port in station.ports.items() if port.direction == "out"]
+    lines.extend(decl(f"Reserved_{sid}_{name}", port.type, "预留位置，尚未接入调度")
+                 for sid, station in sorted(ws.stations.items()) if station.reserved
+                 for name, port in station.ports.items() if port.direction == "in")
     return global_db(RELATIONS_DB, lines) if lines else None
 
 
@@ -1020,8 +1023,9 @@ def telegram_dbs(ems: list[Em]) -> dict[str, list[str]]:
     return {root: [f"{member} : {typ};" for member, typ in sorted(members.items())] for root, members in roots.items()}
 
 
-def diag_db(ems: list[Em]) -> str:
-    return global_db(DIAG_DB, [
+def diag_db(ems: list[Em], identified: bool = False) -> str:
+    fields = [decl("sBuildIdentity","String[64]","运行程序指纹"), decl("diHeartbeat","DInt","运行周期计数")] if identified else []
+    return global_db(DIAG_DB, fields + [
         line
         for em in ems
         for line in struct(em.st.station, [
@@ -1032,9 +1036,14 @@ def diag_db(ems: list[Em]) -> str:
     ])
 
 
-def central_functions_fb(ws: Workspace, ems: list[Em]) -> str:
+def central_functions_fb(ws: Workspace, ems: list[Em], identity: str = "") -> str:
     body = ["// ===== IO 映射。地址只出现在 IoMapping 里 =====", f'"{IO_FC}"();', "",
             "// ===== 诊断：各 Unit 的步骤、状态和首出故障码 ====="]
+    if identity:
+        beat = f'"{DIAG_DB}".diHeartbeat'
+        body += [f""""{DIAG_DB}".sBuildIdentity := '{identity}';""",
+                 f"IF {beat} >= 2147483647 THEN", f"    {beat} := 0;", "ELSE",
+                 f"    {beat} := {beat} + 1;", "END_IF;"]
     for em in ems:
         diag = f'"{DIAG_DB}".{em.st.station}'
         body += [

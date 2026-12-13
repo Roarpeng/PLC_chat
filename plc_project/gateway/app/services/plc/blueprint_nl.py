@@ -87,6 +87,31 @@ _SYNTH_DEVICE_HINT_RE = re.compile(
 )
 
 
+def simple_transfer(name: str, prompt: str, registry: str) -> dict[str, str]:
+    """Only the explicit four-phase transfer grammar. Never discard extra operations."""
+    sentence = prompt.strip().rstrip("。.")
+    match = re.fullmatch(
+        r"([\w-]{1,16}站)(?:发出|发送)就绪(?:请求|信号)?(?:后)?[，,]\s*([\w-]{1,16}站)(?:接收(?:任务|工件|请求|信号)?(?:后|并)?)?(?:回执|应答|确认)",
+        sentence,
+    )
+    if not match:
+        match = re.fullmatch(
+            r"([\w-]{1,16}?)就绪后[，,]?\s*([\w-]{1,16}站)接单(?:并|后)?回执", sentence
+        )
+    names = [val if val.endswith("站") else val + "站" for val in match.groups()] if match else []
+    if not match or names[0] == names[1] or _SYNTH_DEVICE_HINT_RE.search(sentence):
+        raise SpecError(
+            "仅支持两站就绪交接，例如「上料站发出就绪请求后，加工站接收并回执」。包含其他动作时请用工艺分析。"
+        )
+    files = build_multi_station_craft(name, sentence, registry, {"station_names": names})
+    for path in files:
+        if path.startswith("stations/"):
+            doc = yaml.safe_load(files[path])
+            doc["steps"][1]["requirement"] = sentence
+            files[path] = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    return files
+
+
 def build_multi_station_craft(
     name: str,
     prompt: str,
@@ -976,7 +1001,7 @@ def resolve_nl_intent(
         "import_files", "restore", "edit_step", "insert_step", "delete_step",
         "reorder_steps", "set_step_exits", "link", "unlink", "update_link", "upsert_port",
         "delete_port", "upsert_handshake", "delete_handshake", "bind_io",
-        "add_device", "update_device", "batch",
+        "add_device", "update_device", "reserve_position", "monitor_endpoint", "pin_methods", "simple_transfer", "batch",
     }
     if kind in explicit_kinds:
         return {"status": "resolved", "operation": operation, "llm_status": llm_status()}

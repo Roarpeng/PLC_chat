@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { BlueprintMethods } from "./BlueprintMethods";
+import { BlueprintTargetProbe } from "./BlueprintTargetProbe";
+import { BlueprintEvidence } from "./BlueprintEvidence";
 import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
 import {
   BlueprintReplayPanel,
@@ -26,11 +28,12 @@ export interface BlueprintStepDeliveryProps {
   busy: boolean;
   onScanIndexChange: (index: number) => void;
   onReplaysChange: (replays: ReplayComparePayload | null) => void;
-  onBuild: (targetSpecHash: string) => Promise<void>;
+  onBuild: (targetSpecHash: string, confirmation: string) => Promise<void>;
   onDownload: (job: ExtendedNativeJob) => Promise<void>;
   onLocateStep: (station: string, step: number) => void;
   onLocateProvider: (provider: ReplayProviderRef) => void;
   onGoStep: (step: "intake" | "blueprint" | "binding" | "runtime") => void;
+  onPin?: (expected:unknown[]) => void;
   onError: (message: string) => void;
 }
 
@@ -51,9 +54,9 @@ export function BlueprintStepDelivery({
   onLocateStep,
   onLocateProvider,
   onGoStep,
-  onError,
+  onError,onPin,
 }: BlueprintStepDeliveryProps) {
-  const [subTab, setSubTab] = useState<"native" | "replay" | "methods">("native");
+  const [subTab, setSubTab] = useState<"native" | "replay" | "methods" | "probe" | "records">("native");
   const [showScl, setShowScl] = useState(false);
 
   if (!project.spec_hash) {
@@ -117,7 +120,7 @@ export function BlueprintStepDelivery({
             <strong>{project.project?.stations?.length ?? 0}</strong>
           </div>
           <div className="bp-kpi">
-            <span>实体 IO 绑定</span>
+            <span>当前蓝图 IO 绑定</span>
             <strong className={summary && summary.pending > 0 ? "bp-text-warn" : "bp-text-ok"}>
               {ioReadyText}
             </strong>
@@ -159,9 +162,12 @@ export function BlueprintStepDelivery({
           <button type="button" aria-current={subTab === "methods"} onClick={() => setSubTab("methods")}>
             工程方法核对
           </button>
+          <button type="button" aria-current={subTab==="probe"} onClick={()=>setSubTab("probe")}>跨平台验证</button>
+          <button type="button" aria-current={subTab==="records"} onClick={()=>setSubTab("records")}>需求与交接</button>
         </div>
 
-        {subTab === "methods" ? (
+        {subTab === "records" ? <BlueprintEvidence key={project.project_id+project.spec_hash} project={project} locate={onLocateStep} pin={busy||proposal?undefined:onPin}/> :
+          subTab === "probe" ? <BlueprintTargetProbe key={project.project_id+project.spec_hash} project={project}/> : subTab === "methods" ? (
           <BlueprintMethods key={project.project_id+project.spec_hash} project={project} onLocate={onLocateStep}/>
         ) : subTab === "native" ? (
           <BlueprintDeliveryPanel

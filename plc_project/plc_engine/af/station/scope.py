@@ -383,6 +383,8 @@ def station_outputs(ws: Workspace, st: Station, devices: dict[str, DevUse]) -> l
 
 def relation_member(ws: Workspace, sid: str, port: str) -> str:
     """Member of the Relations block an input port reads: the output port linked to it."""
+    if ws.stations[sid].reserved:
+        return f"Reserved_{sid}_{port}"
     source = next(link.source for link in ws.cell.links.values() if link.target == f"{sid}.{port}")
     source_sid, source_port = source.split(".")
     return f"{source_sid}_{source_port}"

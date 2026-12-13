@@ -57,6 +57,7 @@ class DownloadIn(BaseModel):
 
 
 class ConnectIn(BaseModel):
+    job_id: str = ""
     endpoint: str = ""
     namespace: int = 3
     username: str = ""
@@ -159,7 +160,7 @@ async def project_connect(project_id: str, body: ConnectIn) -> dict[str, Any]:
     try:
         result = await runtime.connect(
             project_id, endpoint, namespace=body.namespace, username=body.username,
-            password=body.password, interval_ms=body.interval_ms,
+            password=body.password, interval_ms=body.interval_ms, job_id=body.job_id,
         )
     except (SpecError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -84,6 +84,11 @@ def _version(root: Path, files: dict[str, str], label: str, parent: str = "") ->
         if not path.is_file():
             previous = _read(root / "versions" / f"{parent}.json", {}) if parent else {}
             pins = previous.get("method_lock")
+            declared = yaml.safe_load(files["cell.yaml"]).get("method_lock")
+            if declared is not None:
+                if declared != pins and declared != library.lock(root):
+                    raise SpecError("预览后可用方法发生变化，请重新核对版本")
+                pins = declared
             if pins is None:
                 pins = library.lock(root)
             library.resolve(root, pins)
@@ -374,7 +379,7 @@ def _release_blockers(preview: dict | None) -> list[str]:
         f"{station['name']}（{station['station']}）第 {step['step']} 步仍为占位节拍，请确认实际完成条件或工艺延时。"
         for station in preview["project"]["stations"] for step in station["steps"]
         if step.get("placeholder")
-    ]
+    ] + [f"{name} 是预留位置，请确认启用并接入调度后再构建。" for name in preview.get("reserved", [])]
 
 
 def read_project(project_id: str) -> dict[str, Any]:
@@ -613,7 +618,7 @@ def _parsed_cell_and_stations(files: dict[str, str]) -> tuple[dict[str, Any], di
                 instances = [item for item in (data.get("instances") or []) if isinstance(item, dict) and item.get("id")]
                 if instances:
                     for item in instances:
-                        stations[str(item["id"])] = data
+                        stations[str(item["id"])] = {**data, "instance":item}
                 else:
                     stations[str(data["station"])] = data
     return cell if isinstance(cell, dict) else {}, stations
@@ -676,7 +681,7 @@ def _compute_graph_diff(
         # 设备的增删改也算：工位类型的设备写在共用文件里，这份文件的每个实例都被触及
         if any(
             (old_stations[sid].get(part) or {}) != (new_stations[sid].get(part) or {})
-            for part in ("ports", "devices")
+            for part in ("ports", "devices", "instance")
         ) or (old_stations[sid].get("guards") or []) != (new_stations[sid].get("guards") or []):
             touched_stations.add(sid)
 
@@ -748,6 +753,27 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return operation["files"]
     if kind == "restore":
         return version(project_id, operation["spec_hash"])["files"]
+    if kind == "pin_methods":
+        pins = library.lock(_root(project_id))
+        if pins != operation.get("expected"):
+            raise SpecError("可用方法已变化，请刷新后重新核对")
+        cell = yaml.safe_load(files["cell.yaml"])
+        cell["method_lock"] = pins
+        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
+    if kind == "simple_transfer":
+        if files:
+            raise SpecError("仅空项目可以使用双站起步流程")
+        from .blueprint_synthesizer import default_registry_text
+        from .blueprint_docs import get_facts
+
+        facts = get_facts(project_id)
+        if facts.get("io_entries") or facts.get("host_comm"):
+            raise SpecError("已有接口资料，请用工艺分析核对")
+        return blueprint_nl.simple_transfer(
+            _read(_root(project_id) / "meta.json")["name"],
+            operation["prompt"],
+            default_registry_text(),
+        )
     if kind == "create_stations":
         from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
 
@@ -769,6 +795,33 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
             device_id=str(operation.get("device_id") or ""),
             location=str(operation.get("location") or ""),
         )
+    if kind == "monitor_endpoint":
+        endpoint = str(operation.get("endpoint", "")).strip()
+        from urllib.parse import urlsplit
+
+        if endpoint and (
+            not re.fullmatch(r"opc\.tcp://[\w.\-\[\]:]+(?:/[\w./-]*)?", endpoint)
+            or not urlsplit(endpoint).hostname
+            or not urlsplit(endpoint).port
+        ):
+            raise SpecError("请填写不含凭证的 OPC UA 地址和端口")
+        cell = yaml.safe_load(files["cell.yaml"])
+        profile = cell.setdefault("profile", {})
+        cpu = str(operation.get("cpu", "")).strip()
+        if cpu:
+            if not re.fullmatch(r"OrderNumber:[A-Za-z0-9 ._-]+/V[0-9.]+", cpu):
+                raise SpecError("CPU 型号需包括完整订货号和固件版本")
+            profile["cpu_type_id"] = cpu
+            profile.setdefault("tia_version","V19")
+        if endpoint:
+            profile["monitor_endpoint"] = endpoint
+        elif "endpoint" in operation:
+            profile.pop("monitor_endpoint", None)
+        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
+    if kind == "reserve_position":
+        from .blueprint_positions import reserve_position
+
+        return reserve_position(files,str(operation.get("station","")),str(operation.get("location","")).strip())
     if kind == "update_device":
         from gateway.app.services.plc import blueprint_synthesizer
 
@@ -1329,6 +1382,9 @@ def apply(project_id: str, conversation_id: str, proposal_id: str) -> dict[str, 
         _version(root, record["files"], str(record["operation"].get("prompt") or "蓝图变更"), current)
         _write(root / "current.json", record["files"])
         _write(root / "head.json", {"spec_hash": record["candidate_hash"]})
+        if record["operation"].get("kind")=="simple_transfer":
+            from .blueprint_evidence import remember
+            remember(root,record["candidate_hash"],[{"role":"user","content":record["operation"]["prompt"]}])
         meta = _read(root / "meta.json", {})
         meta["object_states"] = _build_object_states(
             record["files"], str(meta.get("source") or "blank"), meta.get("imported_objects") or [], preview
@@ -1568,6 +1624,7 @@ def replay_compare(
     proposal_id: str = "",
     base_hash: str = "",
     candidate_hash: str = "",
+    scenario_name: str = "",
 ) -> dict[str, Any]:
     root = _root(project_id)
     prop = proposal(project_id, conversation_id, proposal_id) if proposal_id else None
@@ -1650,6 +1707,7 @@ def replay_compare(
         root,
         {
             "kind": "compare",
+            "scenario_name": scenario_name,
             "method_locks": pins_by_side,
             "project_id": project_id,
             "station": station,
@@ -1731,8 +1789,60 @@ def saved_monitor_map(project_id: str, job_id: str) -> dict:
     return table
 
 
-def start_native(project_id: str, spec_hash: str, expected_source: str = "") -> dict[str, Any]:
+def copy_project(project_id: str, spec_hash: str) -> dict:
+    with _project_lock(project_id):
+        root = _root(project_id)
+        snapshot = version(project_id, spec_hash)
+        pins = snapshot.get("method_lock")
+        if (pins is not None and pins != library.lock(root)) or any(
+            p["scope"] == "project" for p in pins or []
+        ):
+            raise SpecError("此快照使用私有方法或历史依赖，无法按当前公共库直接复制")
+        name = _read(root / "meta.json")["name"][:104] + " · 验证副本"
+        if (
+            snapshot.get("source_sha256")
+            and _preview(snapshot["files"])["source_sha256"] != snapshot["source_sha256"]
+        ):
+            raise SpecError("当前驱动或生成器与快照不同，无法创建等价副本")
+        return create_project(name, source="yaml", files=snapshot["files"])
+
+
+def release_scope(project_id: str, spec_hash: str, *, preview=None, table=None) -> dict:
     from .runtime_debug import map_for_files
+
+    root = _root(project_id)
+    ver = version(project_id, spec_hash)
+    files = ver["files"]
+    preview = preview or _preview(files)
+    ws = Workspace.from_files(files)
+    blockers = _release_blockers(preview)
+    if not ws.cell.profile.get("cpu_type_id") or ws.cell.profile.get("tia_version")!="V19":
+        blockers.append("请先在逻辑蓝图中核对 V19 离线工程 CPU 型号与固件版本")
+    if ver.get("source_sha256") and ver["source_sha256"] != preview["source_sha256"]:
+        blockers.append("源码已变化，请重新核对驱动和生成器")
+    if ver.get("method_lock") is not None:
+        library.resolve(root, ver["method_lock"])
+    review = {
+        "project_id": project_id,
+        "spec_hash": spec_hash,
+        "head": _read(root / "head.json", {}).get("spec_hash"),
+        "source": preview["source_sha256"],
+        "target": ws.cell.profile,
+        "generator": preview.get("generator", "legacy"),
+        "map_digest": _map_digest(table if table is not None else map_for_files(files)),
+        "drivers": {k: v for k, v in preview["manifest"]["files"].items() if "/02_lib_" in k},
+        "methods": ver.get("method_lock"),
+        "unbound": sorted(k for k, v in ws.cell.signals.items() if not v.address.strip()),
+        "blockers": blockers,
+    }
+    return {**review, "fingerprint": _map_digest(review)}
+
+
+def start_native(
+    project_id: str, spec_hash: str, expected_source: str = "", *, confirmation: str = ""
+) -> dict[str, Any]:
+    from .runtime_debug import map_for_files
+
     with _project_lock(project_id):
         root = _root(project_id)
         ver = version(project_id, spec_hash)
@@ -1749,17 +1859,32 @@ def start_native(project_id: str, spec_hash: str, expected_source: str = "") -> 
             raise SpecError("工程快照与指定版本不一致", code="snapshot_mismatch")
         for source in (expected_source, ver.get("source_sha256")):
             if source and source != preview_info["source_sha256"]:
-                raise SpecError("驱动或生成源码在审查后发生变化，请重新核对版本。", code="source_mismatch")
+                raise SpecError(
+                    "驱动或生成源码在审查后发生变化，请重新核对版本。", code="source_mismatch"
+                )
         ws_obj = Workspace.from_files(files)
         if ver.get("method_lock") is not None:
             library.resolve(root, ver["method_lock"])
-        unbound_signals = sorted(name for name, sg in ws_obj.cell.signals.items() if not sg.address.strip())
+        unbound_signals = sorted(
+            name for name, sg in ws_obj.cell.signals.items() if not sg.address.strip()
+        )
         io_status = "pending" if unbound_signals else "bound"
         current_head = _read(root / "head.json", {}).get("spec_hash", "")
         job_id = uuid.uuid4().hex
         table = map_for_files(files)
-        table["build"] = {"project_id": project_id, "job_id": job_id, "spec_hash": spec_hash,
-                          "source_sha256": preview_info["source_sha256"]}
+        scope = release_scope(project_id, spec_hash, preview=preview_info, table=table)
+        if confirmation != scope["fingerprint"]:
+            raise SpecError(
+                "确认已失效，请重新核对目标、版本、依赖和待绑 IO", code="release_changed"
+            )
+        if scope["blockers"]:
+            raise SpecError("、".join(scope["blockers"]))
+        table["build"] = {
+            "project_id": project_id,
+            "job_id": job_id,
+            "spec_hash": spec_hash,
+            "source_sha256": preview_info["source_sha256"],
+        }
         record = {
             "job_id": job_id,
             "project_id": project_id,
@@ -1768,10 +1893,12 @@ def start_native(project_id: str, spec_hash: str, expected_source: str = "") -> 
             "method_lock": ver.get("method_lock"),
             "target_profile": ws_obj.cell.profile,
             "driver_hashes": {
-                path: digest for path, digest in preview_info["manifest"]["files"].items()
+                path: digest
+                for path, digest in preview_info["manifest"]["files"].items()
                 if "/02_lib_" in path
             },
             "monitor_map_sha256": _map_digest(table),
+            "review": scope,
             "source_sha256": (preview_info or {}).get("source_sha256", ""),
             "io_binding": {
                 "status": io_status,
@@ -2178,6 +2305,8 @@ def generate_blueprint(
             use_llm=use_llm,
         )
         new_hash, preview = _commit_project_files(project_id, root, res["files"], label)
+        from .blueprint_evidence import remember
+        remember(root,new_hash,intake_session.get("source_turns") or intake_session.get("messages") or [{"role":"user","content":prompt or ""}])
         if effective_assumptions:
             meta_curr = _read(root / "meta.json", {})
             meta_curr["assumptions"] = effective_assumptions

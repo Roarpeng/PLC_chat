@@ -17,6 +17,7 @@ export interface ReplayProviderRef {
 }
 
 export interface ReplayConditionState {
+  kind?:string;
   expression: string;
   step: number;
   expected?: boolean | string | number;
@@ -169,6 +170,20 @@ export function BlueprintReplayPanel({
     setScanText(JSON.stringify(next.scans(), null, 2));
   }, [project.project_id, project.source]);
 
+  async function importScans(file:File) {
+    onError("");
+    try{
+      if(file.size>8*1024*1024) throw new Error("扫描文件请控制在 8 MB 以内");
+      const raw=await file.text();
+      const rows=JSON.parse(raw);
+      if(!Array.isArray(rows)||!rows.length||rows.length>2000||rows.some(row=>!row || typeof row!=="object" || Array.isArray(row))) {
+        throw new Error("请输入包含 1 至 2000 条扫描对象的 JSON 数组");
+      }
+      setScenarioName(file.name.replace(/\.json$/i,""));
+      setScanText(raw);setPresetId("custom");onReplaysChange(null);onScanIndexChange(0);
+    }catch(err){onError(err instanceof SyntaxError?"文件不是有效的扫描 JSON。请检查格式。":String(err))}
+  }
+
   function applyPreset(id: string) {
     const found = REPLAY_PRESETS.find((item) => item.id === id);
     if (!found) return;
@@ -183,8 +198,8 @@ export function BlueprintReplayPanel({
     onError("");
     try {
       const scans = JSON.parse(scanText) as Record<string, unknown>[];
-      if (!Array.isArray(scans)) {
-        throw new Error("回放输入需要 JSON 数组");
+      if (!Array.isArray(scans) || !scans.length || scans.length>2000) {
+        throw new Error("回放输入需要包含 1 至 2000 次扫描的 JSON 数组");
       }
       const activeScenario = scenarioName.trim() || "自定义扫描场景";
       let payload: ReplayComparePayload | null = null;
@@ -201,6 +216,8 @@ export function BlueprintReplayPanel({
           "POST",
           {
             scans,
+            base_hash: proposal?.base_hash || project.spec_hash,
+            candidate_hash: proposal ? "" : project.spec_hash,
             station: "",
             scenario_name: activeScenario,
             conversation_id: conversation?.id || "",
@@ -291,6 +308,7 @@ export function BlueprintReplayPanel({
   const firstDiff =
     replays?.first_diff_scan ??
     (replays ? findFirstReplayDivergence(replays.before.trace, replays.after.trace) : -1);
+  const hasCandidate = !!replays && (replays.after.spec_hash !== replays.before.spec_hash || firstDiff >= 0);
   const currentAfterScan = replays?.after.trace[scanIndex];
   const currentBeforeScan = replays?.before.trace[scanIndex];
   const short = (value?: string) => (value ? value.slice(0, 12) : "空白");
@@ -340,6 +358,12 @@ export function BlueprintReplayPanel({
         </label>
         <span style={{ fontSize: "11px", color: "var(--bp-muted, #677469)" }}>
           {REPLAY_PRESETS.find((p) => p.id === presetId)?.description || "自定义 JSON 扫描序列"}
+          <label className="bp-file-button">导入扫描记录
+            <input type="file" hidden accept=".json" disabled={running||busy} onChange={e=>{
+              const file=e.target.files?.[0];e.target.value="";
+              if(file)void importScans(file);
+            }}/>
+          </label>
         </span>
       </div>
 
@@ -359,7 +383,7 @@ export function BlueprintReplayPanel({
           disabled={busy || running}
           onClick={() => void runCompare()}
         >
-          {running ? "回放对比中…" : "回放已保存版与候选版"}
+          {running ? "回放中…" : proposal ? "回放已保存版与候选版" : "回放已保存版本"}
         </button>
 
         {replays && (
@@ -373,7 +397,7 @@ export function BlueprintReplayPanel({
               </button>
             ) : (
               <span style={{ fontSize: "12px", color: "var(--bp-muted, #677469)" }}>
-                前后版本全扫描轨迹一致
+                {hasCandidate?"前后版本全扫描轨迹一致":"已完成单版本回放，未与其他版本比较"}
               </span>
             )}
           </>
@@ -385,7 +409,7 @@ export function BlueprintReplayPanel({
           <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", fontSize: "12px" }}>
             <strong>场景：{replays.scenario_name || scenarioName}</strong>
             <span>当前版本 {short(replays.before.spec_hash)}</span>
-            <span>候选版本 {short(replays.after.spec_hash)}</span>
+            {hasCandidate&&<span>候选版本 {short(replays.after.spec_hash)}</span>}
             {replays.scenario_sha256 && <code>场景指纹 {short(replays.scenario_sha256)}</code>}
             <span>
               扫描 {scanIndex + 1} / {replays.after.trace.length}
@@ -418,6 +442,19 @@ export function BlueprintReplayPanel({
             </button>
           </div>
 
+          <div className="bp-card">
+            <button type="button" onClick={()=>onScanIndexChange(maxScan)}>查看最后一次扫描</button>
+            <strong>　结束时的设备状态</strong>
+            {Object.entries(replays.after.trace[maxScan]?.stations||{}).map(([id,state])=>{
+              const last=state as ReplayStationState;
+              const condition=last.condition;
+              return <p key={id}>{project.project.stations.find(s=>s.station===id)?.name||id} · 第 {last.step} 步 {last.name}
+                {last.alarm?" · 报警 "+last.alarm:""}
+                {condition?.expression && condition.kind!=="guards" && condition.kind!=="when" && condition.step===last.step ?
+                  " · "+(condition.observed==null?"缺测":condition.observed===true?"已满足":"等待")+" · "+condition.expression:""}
+              </p>
+            })}
+          </div>
           {(currentBeforeScan?.main || currentAfterScan?.main || currentAfterScan?.links) && (
             <div
               style={{
@@ -437,10 +474,10 @@ export function BlueprintReplayPanel({
                   当前版：o_iStep={String(currentBeforeScan?.main?.o_iStep ?? "—")} · o_bFault=
                   {String(currentBeforeScan?.main?.o_bFault ?? "—")}
                 </div>
-                <div>
+                {hasCandidate&&<div>
                   候选版：o_iStep={String(currentAfterScan?.main?.o_iStep ?? "—")} · o_bFault=
                   {String(currentAfterScan?.main?.o_bFault ?? "—")}
-                </div>
+                </div>}
               </div>
               <div>
                 <strong>站间连线状态 (links)</strong>
@@ -459,7 +496,7 @@ export function BlueprintReplayPanel({
             {([
               { label: "当前版本", data: replays.before, entry: currentBeforeScan },
               { label: "候选版本", data: replays.after, entry: currentAfterScan },
-            ] as const).map((side, index) => (
+            ] as const).slice(0,hasCandidate?2:1).map((side, index) => (
               <article key={index}>
                 <h3>
                   {side.label} · <code>{short(side.data.spec_hash)}</code>
@@ -478,7 +515,7 @@ export function BlueprintReplayPanel({
                       <strong>
                         {project.project?.stations?.find(st => st.station === sid)?.name || "工站"}（{sid}） · 步骤 {state.step} · {state.name}
                       </strong>
-                      <span>状态：{state.state}</span>
+                      <span>状态：{({idle:"空闲",running:"运行中",fault:"故障"} as Record<string,string>)[state.state] || state.state}</span>
                       {state.alarm && <span style={{ color: "#8d3c2e" }}>报警：{state.alarm}</span>}
                       {portEntries.length > 0 && (
                         <p style={{ color: "var(--bp-muted, #677469)" }}>
@@ -487,7 +524,7 @@ export function BlueprintReplayPanel({
                       )}
                       {state.condition && (
                         <p>
-                          阻塞条件（步骤 {state.condition.step}）：
+                          {state.condition.kind==="guards"?"保护条件":state.condition.kind==="when"?"分支条件":"等待条件"}（步骤 {state.condition.step}）　
                           <code>{state.condition.expression}</code> · 预期 {expectedLabel} · 观测{" "}
                           <strong>{observedLabel}</strong>
                           {state.condition.missing && state.condition.missing.length > 0 && (

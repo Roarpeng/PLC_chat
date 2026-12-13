@@ -7,7 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from gateway.app.services.plc import blueprint_docs
+from gateway.app.services.plc import blueprint_docs, blueprint_evidence
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
@@ -29,6 +29,7 @@ class SaveIn(FilesIn):
 class NativeIn(BaseModel):
     expected_hash: str
     expected_source: str = ""
+    confirmation: str = ""
 
 
 class ProposalIn(FilesIn):
@@ -187,6 +188,7 @@ class BlueprintReplayIn(BaseModel):
 
 
 class ReplayCompareIn(BaseModel):
+    scenario_name: str = Field(default="",max_length=240)
     scans: list[dict[str, Any]] = Field(max_length=2000)
     station: str = ""
     conversation_id: str = ""
@@ -421,6 +423,85 @@ def discard_blueprint_proposal(project_id: str, conversation_id: str, proposal_i
         raise _blueprint_error(exc, 422) from exc
 
 
+@router.post("/projects/{project_id}/trials")
+def observe_trial(project_id:str,body:blueprint_evidence.Trial) -> dict:
+    try:
+        return _response(blueprint_evidence.trial(project_id, body))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/methods/decision")
+def decision(project_id: str, body: blueprint_evidence.Decision) -> dict:
+    try:
+        return _response(blueprint_evidence.review(project_id, body))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/evidence")
+def evidence(project_id: str, spec_hash: str) -> dict:
+    try:
+        return _response(blueprint_evidence.evidence(project_id, spec_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+class TargetProbeIn(BaseModel):
+    capture: dict[str, Any] = Field(default_factory=dict)
+    spec_hash: str
+    kind: str
+    station: str = ""
+    step: int = 0
+    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=64)
+
+
+@router.post("/projects/{project_id}/targets/probe")
+def run_target(project_id: str, body: TargetProbeIn) -> dict:
+    from plc_engine.targets import projection, iron, traces
+
+    try:
+        model = projection.project(bp.version(project_id, body.spec_hash)["files"])
+        if body.kind == "predicate":
+            samples = body.samples or [
+                {"a": a, "b": b, "dt_ms": 100}
+                for a, b in [(None, True), (True, False), (False, True)]
+                + [(True, True)] * 4
+                + [(False, False)] * 4
+            ]
+            result = iron.predicate(model, body.station, body.step, samples)
+        elif body.kind == "handshake":
+            starts = (
+                [s["start"] for s in body.samples] if body.samples else ([True] * 14 + [False]) * 2
+            )
+            result = iron.handshake(model, starts)
+            result["protocol_checks"] = traces.scenarios(model)
+        else:
+            raise SpecError("未支持此离线试验")
+        result.update(spec_hash=body.spec_hash, project_id=project_id)
+        job = bp.job(project_id, str(body.capture.get("job_id", ""))) if body.capture else {}
+        result["comparison"] = traces.compare_capture(result, body.capture, job)
+        return _response(result)
+    except (ValueError, TypeError, KeyError, SpecError) as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/copy")
+def copy_blueprint(project_id: str, body: NativeIn) -> dict:
+    try:
+        return _response(bp.copy_project(project_id, body.expected_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/release")
+def release_details(project_id: str, spec_hash: str) -> dict:
+    try:
+        return _response(bp.release_scope(project_id,spec_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
 class MethodReviewIn(BaseModel):
     spec_hash: str
     samples: list[Case] = Field(default_factory=list, max_length=128)
@@ -463,6 +544,7 @@ def replay_compare_blueprint(project_id: str, body: ReplayCompareIn) -> dict[str
                 body.proposal_id,
                 body.base_hash,
                 body.candidate_hash,
+                body.scenario_name,
             )
         )
     except (SpecError, ValueError, TypeError, KeyError) as exc:
@@ -488,7 +570,7 @@ def blueprint_jobs(project_id: str) -> dict[str, Any]:
 @router.post("/projects/{project_id}/native")
 def start_blueprint_native(project_id: str, body: NativeIn) -> dict[str, Any]:
     try:
-        return _response(bp.start_native(project_id, body.expected_hash, body.expected_source))
+        return _response(bp.start_native(project_id, body.expected_hash, body.expected_source, confirmation=body.confirmation))
     except SpecError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

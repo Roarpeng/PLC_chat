@@ -48,7 +48,7 @@ export interface RuntimeDebugController {
   /** 唯一发下载请求的地方：带着 confirm=true 调用网关。 */
   confirmDownload: () => Promise<void>;
   /** 建立监控会话；endpoint 留空用仿真实例地址（真机填 opc.tcp://IP:4840）。 */
-  connect: (endpoint?: string) => Promise<void>;
+  connect: (endpoint?: string, jobId?:string) => Promise<void>;
   disconnect: () => Promise<void>;
   operate: (action: api.PlcSimAction) => Promise<void>;
   clearMessage: () => void;
@@ -110,10 +110,11 @@ export function useRuntimeDebug(
   projectId: string | undefined,
   project: BlueprintProject | null,
   active: boolean,
+  visibleHash = "",
 ): RuntimeDebugController {
   const [bridge, setBridge] = useState<api.RuntimeBridge | null>(null);
   const [session, setSession] = useState<api.RuntimeSessionStatus | null>(null);
-  const [snapshot, setSnapshot] = useState<api.RuntimeSnapshot | null>(null);
+  const [received, setSnapshot] = useState<api.RuntimeSnapshot | null>(null);
   const [map, setMap] = useState<api.MonitorMap | null>(null);
   const [mapError, setMapError] = useState("");
   const [tick, setTick] = useState(0);
@@ -127,7 +128,15 @@ export function useRuntimeDebug(
   // 最近一次连接用的端点（空串＝仿真实例地址）；重新下载后按它重连。
   const lastEndpoint = useRef("");
 
+  const proof=received?.verification;
+  const matches=Boolean(proof?.verified && proof.build?.project_id===projectId && proof.build?.spec_hash===visibleHash && map?.build?.job_id===proof.build?.job_id);
+  const snapshot=(()=> {
+    if(!received || received.project?.id!==projectId)return null;
+    if(matches)return received;
+    return {...received,stations:[],verification:proof?.verified ? {...proof,verified:false,reason:"监控快照与当前画布版本不同"}:proof};
+  })();
   const connected = Boolean(session?.connected) && snapshot?.ok === true;
+  const monitoringJob = received?.project?.id===projectId ? proof?.build?.job_id : undefined;
 
   const plcsim = useMemo<api.PlcSimStatus | null>(() => {
     const raw = bridge?.plcsim;
@@ -153,16 +162,16 @@ export function useRuntimeDebug(
   const refreshMap = useCallback(async () => {
     if (!projectId) return;
     try {
-      setMap(await api.fetchMonitorMap(projectId));
+      setMap(await api.fetchMonitorMap(projectId,monitoringJob));
       setMapError("");
     } catch (err) {
       setMap(null);
       setMapError(messageOf(err));
     }
-  }, [projectId]);
+  }, [projectId,monitoringJob,visibleHash]);
 
   const connect = useCallback(
-    async (endpoint?: string) => {
+    async (endpoint?: string, jobId?:string) => {
       if (!projectId) return;
       const target = endpoint !== undefined ? endpoint.trim() : lastEndpoint.current;
       lastEndpoint.current = target;
@@ -170,7 +179,8 @@ export function useRuntimeDebug(
       setError("");
       setNotice("");
       try {
-        const result = await api.connectMonitor(projectId, target ? { endpoint: target } : {});
+        setSnapshot(null);
+        const result = await api.connectMonitor(projectId,{endpoint:target,job_id:jobId});
         if (!result.ok) {
           setError(result.message || result.code || "OPC UA 连接失败");
         } else {
@@ -274,7 +284,7 @@ export function useRuntimeDebug(
   }, [session?.connected]);
 
   const liveScan = useMemo(
-    () => (connected && snapshot ? api.toLiveScan(snapshot, project, map, tick) : null),
+    () => (connected && snapshot?.verification?.verified ? api.toLiveScan(snapshot, project, map, tick) : null),
     [connected, snapshot, project, map, tick],
   );
 
@@ -317,7 +327,7 @@ export function useRuntimeDebug(
         setNotice(`下载完成${result.opcUaEndpoint ? `，OPC UA 端点 ${result.opcUaEndpoint}` : ""}`);
         await refreshMap();
         // 映射表换了（蓝图改过又重新生成）就要按新表重新订阅。
-        if (session?.connected) await connect();
+        if (session?.connected) await connect(undefined,pending.jobId);
       } else {
         setError(downloadFailureText(result));
       }

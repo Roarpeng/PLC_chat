@@ -642,7 +642,7 @@ def test_ac08_versioned_builds_and_historical_archive_download(monkeypatch) -> N
     monkeypatch.setattr(build_v19, "build", fake_native_build)
 
     # Build the historical v1 snapshot even though head is v2
-    job_rec = bp.start_native(pid, v1_hash)
+    job_rec = bp.start_native(pid, v1_hash, confirmation=bp.release_scope(pid,v1_hash)["fingerprint"])
     assert job_rec["is_historical"] is True
     assert job_rec["io_binding"]["status"] == "pending"
 

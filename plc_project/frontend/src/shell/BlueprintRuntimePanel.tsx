@@ -261,6 +261,7 @@ export function BlueprintRuntimePanel({
 
   const downloadable = useMemo(() => jobs.filter((job) => job.state === "done"), [jobs]);
   const selectedJobId = downloadable.some((job) => job.job_id === jobId) ? jobId : downloadable[0]?.job_id || "";
+  const selectedBuild=downloadable.find(job=>job.job_id===selectedJobId);
   const rows = useMemo(() => watchRows(runtime.map, runtime.snapshot), [runtime.map, runtime.snapshot]);
   const visible = useMemo(() => filterWatchRows(rows, query, kind), [rows, query, kind]);
   const kinds = useMemo(() => {
@@ -385,6 +386,8 @@ export function BlueprintRuntimePanel({
 
           <div className="bp-runtime-step">
             <small>③ 连接监控（只读）</small>
+            <p>{selectedBuild?.monitor_map_sha256?"核对构建 "+selectedBuild.job_id.slice(0,12)+" 的运行标识与心跳":"没有可核验的构建映射。连接后仅显示原始变量，实时步骤保持关闭。"}</p>
+            {runtime.snapshot?.verification&&<p role="status">{runtime.snapshot.verification.reason} · {runtime.snapshot.verification.build?.spec_hash?.slice(0,12)}</p>}
             <p className={runtime.connected ? "" : "bp-muted"}>
               {runtime.connected
                 ? `${runtime.snapshot?.session?.endpoint || ""} · ${runtime.snapshot?.session?.mode || ""}`
@@ -414,7 +417,7 @@ export function BlueprintRuntimePanel({
                     onChange={(e) => setEndpoint(e.target.value)}
                   />
                 </label>
-                <button type="button" disabled={working || !canConnect} onClick={() => void runtime.connect(endpoint)}>
+                <button type="button" disabled={working || !canConnect} onClick={() => void runtime.connect(endpoint,selectedBuild?.monitor_map_sha256?selectedJobId:"")}>
                   {runtime.working === "connect" ? "连接中…" : "连接 OPC UA"}
                 </button>
               </>
@@ -525,6 +528,13 @@ export function BlueprintRuntimePanel({
         )}
       </div>
 
+      {runtime.snapshot?.timeline?.length ? <details className="bp-card">
+        <summary>观测时间线 · 最近 {runtime.snapshot.timeline.length} 条变化</summary>
+        <p>仅列出采样时观察到的变化。采样间隙内的先后顺序未知。</p>
+        <ol>{runtime.snapshot.timeline.slice().reverse().map((entry,i)=><li key={i}>
+          <code>{clockOf(entry.at)}</code>　{entry.summary}
+        </li>)}</ol>
+      </details>:null}
       <div className="bp-runtime-grid">
         <div className="bp-card">
           <div className="bp-card__header">

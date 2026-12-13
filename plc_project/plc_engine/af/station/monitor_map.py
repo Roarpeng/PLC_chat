@@ -516,6 +516,13 @@ def build(ws: Workspace, ems: list[frame.Em]) -> dict[str, Any]:
     """整张表：工站（含步骤、动作、报警）、信号、上位机接口、变量登记、枚举。顺序全部确定。"""
     reg = _Registry()
     stations = [_station(em, reg) for em in ems]
+    by_id = {s["id"]: s for s in stations}
+    for link in ws.cell.links.values():
+        target, port = link.target.split(".")
+        source, pin = link.source.split(".")
+        key = by_id[target]["ports"][port]
+        reg.variables[key]["provider"] = dict(station=source, name=by_id[source]["name"], port=pin,
+                                               role=link.role, relation=link.relation)
 
     sig_meta: dict[str, tuple[str, str]] = {}
     device_index: dict[str, dict[str, Any]] = {}
