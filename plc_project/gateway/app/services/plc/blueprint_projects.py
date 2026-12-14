@@ -449,13 +449,19 @@ def version(project_id: str, spec_hash: str) -> dict[str, Any]:
     return record
 
 
-def method_review(project_id: str, spec_hash: str, samples: list[library.Case] | None = None) -> dict:
+def method_review(
+    project_id: str, spec_hash: str, samples: list[library.Case] | None = None
+) -> dict:
     """Inspect a specific immutable version. Older unpinned versions are never modified."""
     root = _root(project_id)
     snapshot = version(project_id, spec_hash)
     refs = snapshot.get("method_lock")
     methods = library.resolve(root, refs if refs is not None else library.lock(root))
     ws = Workspace.from_files(snapshot["files"])
+    from .method_cases import applicable, pending
+    from .capabilities import describe
+    from .quality import sampling_report
+
     checks = feedback.targets(ws)
     for item in methods:
         kind = item["definition"]["check"]
@@ -469,14 +475,37 @@ def method_review(project_id: str, spec_hash: str, samples: list[library.Case] |
             ]
             continue
         cases = [library.Case.model_validate(case) for case in item["definition"]["cases"]]
+        selected = applicable(checks, item)
         item["targets"] = [
-            {**target, "cases": [
-                {**case.model_dump(), **feedback.compare([case], target["stable_ms"], target["mismatch_ms"])}
-                for case in cases],
-             "experiment": feedback.compare(samples, target["stable_ms"], target["mismatch_ms"]) if samples else None}
-            for target in checks
+            {
+                **target,
+                "cases": [
+                    {
+                        **case.model_dump(),
+                        **feedback.compare([case], target["stable_ms"], target["mismatch_ms"]),
+                    }
+                    for case in cases
+                ],
+                "experiment": feedback.compare(samples, target["stable_ms"], target["mismatch_ms"])
+                if samples
+                else None,
+            }
+            for target in selected
         ]
-    return {"project_id": project_id, "spec_hash": spec_hash, "locked": refs is not None, "methods": methods}
+        if item["definition"].get("binding") and selected:
+            target = selected[0]
+            item["saved_experiment"] = feedback.compare(
+                cases, target["stable_ms"], target["mismatch_ms"]
+            )
+    return {
+        "project_id": project_id,
+        "spec_hash": spec_hash,
+        "locked": refs is not None,
+        "methods": methods,
+        "capabilities": describe(ws),
+        "sampling": sampling_report(ws),
+        "drafts": pending(root, spec_hash),
+    }
 
 
 def create_conversation(
@@ -753,6 +782,9 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return operation["files"]
     if kind == "restore":
         return version(project_id, operation["spec_hash"])["files"]
+    if kind == "capture_quality":
+        from .quality import upgrade_sampling
+        return upgrade_sampling(files)
     if kind == "pin_methods":
         pins = library.lock(_root(project_id))
         if pins != operation.get("expected"):
@@ -813,6 +845,11 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
                 raise SpecError("CPU 型号需包括完整订货号和固件版本")
             profile["cpu_type_id"] = cpu
             profile.setdefault("tia_version","V19")
+        if "delivery_address" in operation:
+            from .delivery_check import check_address
+            dest=str(operation["delivery_address"]).strip()
+            if dest: profile["delivery_address"]=check_address(dest)
+            else: profile.pop("delivery_address",None)
         if endpoint:
             profile["monitor_endpoint"] = endpoint
         elif "endpoint" in operation:
@@ -1817,6 +1854,11 @@ def _native(root: Path, files: dict[str, str], record: dict[str, Any]) -> None:
             receipt.get("source_sha256") != record["source_sha256"]
         ):
             raise SpecError("原生回执与送审规格或源码不一致，不能交付该归档。", code="receipt_mismatch")
+        if receipt.get("ok") and receipt.get("project"):
+            from .delivery_check import project_digest
+            path=Path(receipt["project"]).resolve()
+            if path.is_relative_to(output.resolve()) and path.is_file():
+                record["project_digest"]=project_digest(path)
         record.update(
             receipt=receipt,
             state="done" if receipt.get("ok") else "failed",
@@ -1854,7 +1896,13 @@ def copy_project(project_id: str, spec_hash: str) -> dict:
             p["scope"] == "project" for p in pins or []
         ):
             raise SpecError("此快照使用私有方法或历史依赖，无法按当前公共库直接复制")
-        name = _read(root / "meta.json")["name"][:104] + " · 验证副本"
+        base_name = _read(root / "meta.json")["name"][:104] + " · 验证副本"
+        names = {p["name"] for p in list_projects()}
+        name = base_name
+        suffix = 2
+        while name in names:
+            name = f"{base_name} {suffix}"
+            suffix += 1
         if (
             snapshot.get("source_sha256")
             and _preview(snapshot["files"])["source_sha256"] != snapshot["source_sha256"]
@@ -1877,7 +1925,8 @@ def release_scope(project_id: str, spec_hash: str, *, preview=None, table=None) 
     if ver.get("source_sha256") and ver["source_sha256"] != preview["source_sha256"]:
         blockers.append("源码已变化，请重新核对驱动和生成器")
     if ver.get("method_lock") is not None:
-        library.resolve(root, ver["method_lock"])
+        from .method_cases import blockers as method_blockers
+        blockers.extend(method_blockers(ws,library.resolve(root, ver["method_lock"])))
     review = {
         "project_id": project_id,
         "spec_hash": spec_hash,

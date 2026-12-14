@@ -15,6 +15,8 @@ const STATUS_INTERVAL_MS = 5000;
 
 /** 等待用户二次确认的一次下载：下载到哪、哪个构建，确认框原样展示。 */
 export interface PendingDownload {
+  review?:api.DeliveryReview;
+  instanceName?:string;
   jobId: string;
   target: "plcsim" | "device";
   /** 真机：PLC 的 IP 地址；也是确认框里展示给人的目标。 */
@@ -310,13 +312,13 @@ export function useRuntimeDebug(
 
   const confirmDownload = useCallback(async () => {
     const pending = pendingDownload;
-    if (!pending || !projectId) return;
+    if (!pending || !projectId || !pending.review?.ticket || pending.review.blockers.length || pending.review.project_id!==projectId) return;
     setPendingDownload(null);
     setWorking("download");
     setError("");
     setNotice("");
     try {
-      const body: api.DownloadToPlcBody = { job_id: pending.jobId, confirm: true, target: pending.target };
+      const body: api.DownloadToPlcBody = { job_id: pending.jobId, confirm: true, target: pending.target,ticket:pending.review.ticket,instance_name:pending.instanceName };
       if (pending.target === "device" && pending.targetAddress?.trim()) {
         body.target_address = pending.targetAddress.trim();
         if (pending.pcInterface?.trim()) body.pc_interface = pending.pcInterface.trim();
@@ -374,11 +376,16 @@ export function useRuntimeDebug(
     [refreshStatus],
   );
 
-  const requestDownload = useCallback((pending: PendingDownload) => {
-    setError("");
-    setNotice("");
-    setPendingDownload(pending);
-  }, []);
+  const requestDownload = useCallback(async(pending: PendingDownload) => {
+    if(!projectId)return;
+    setError(""); setNotice(""); setWorking("preflight");setPendingDownload(null);
+    try{
+      const review=await api.reviewDelivery(projectId,{job_id:pending.jobId,target:pending.target,
+        target_address:pending.targetAddress?.trim(),pc_interface:pending.pcInterface?.trim(),instance_name:pending.instanceName});
+      if(owner.current===projectId)setPendingDownload({...pending,review});
+    }catch(err){if(owner.current===projectId)setError(messageOf(err))}
+    finally{setWorking("")}
+  }, [projectId]);
 
   const cancelDownload = useCallback(() => setPendingDownload(null), []);
   const clearMessage = useCallback(() => {

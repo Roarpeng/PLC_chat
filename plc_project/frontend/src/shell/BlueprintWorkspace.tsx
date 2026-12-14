@@ -2350,10 +2350,12 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                   const data=new FormData(e.currentTarget);
                   const endpoint=String(data.get("endpoint")).trim();
                   const cpu=String(data.get("cpu")).trim();
-                  void run(()=>makeProposal({kind:"monitor_endpoint",endpoint,cpu,prompt:"核对离线 CPU 和监控地址 "+endpoint}));
+                  const delivery_address=String(data.get("delivery_address")).trim();
+                  void run(()=>makeProposal({kind:"monitor_endpoint",endpoint,cpu,delivery_address,prompt:"核对离线 CPU、交付地址与监控地址 "+endpoint}));
                 }}>
                   <label>V19 CPU 型号 <input name="cpu" size={38} placeholder="OrderNumber:订货号/V固件版本" defaultValue={project.project.profile?.cpu_type_id||""}/></label>
                   <label>预期 OPC UA 地址（留空关闭标识） <input name="endpoint" placeholder="opc.tcp://主机:端口" defaultValue={project.project.profile?.monitor_endpoint||""}/></label>
+                  <label>真机交付地址（留空仅供离线） <input name="delivery_address" placeholder="目标 PLC IPv4 地址" defaultValue={project.project.profile?.delivery_address||""}/></label>
                   <button disabled={busy||!!proposal||!conversation}>预览目标变更</button>
                 </form>
               </details>}
@@ -2573,6 +2575,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             busy={busy}
             onScanIndexChange={setScanIndex}
             onReplaysChange={(res) => setReplays(res)}
+            onUpgrade={()=>void run(()=>makeProposal({kind:"capture_quality",prompt:"分离采集窗口结束与数据有效状态"}))}
             onPin={expected=>void run(()=>makeProposal({kind:"pin_methods",expected,prompt:"核对并锁定现有工程方法版本"}))}
             onBuild={(targetHash,confirmation) => run(() => build(targetHash,confirmation))}
             onDownload={(job) => run(() => download(job))}

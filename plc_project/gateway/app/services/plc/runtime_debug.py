@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from gateway.app.services.plc import blueprint_projects as bp
+from gateway.app.services.plc import delivery_check as delivery
 from gateway.app.services.plc import openness_session as session
 from gateway.app.services.plc import runtime_expressions as rex
 from gateway.app.services.plc.opcua_monitor import OpcUaSession, OpcUaUnavailable
@@ -45,7 +46,11 @@ def _norm(result: dict[str, Any]) -> dict[str, Any]:
             if closed
             else "常驻桥接不可用：TiaOpenness.Server serve 没能启动（TIA Openness 未安装或可执行文件缺失）"
         )
-        return {**result, "fallback": None, "error": {"code": "runtime_unavailable", "message": message}}
+        return {
+            **result,
+            "fallback": None,
+            "error": {"code": "runtime_unavailable", "message": message},
+        }
     return result
 
 
@@ -135,37 +140,74 @@ def simulation_address(status: dict[str, Any]) -> dict[str, str] | None:
     adapter = held.get("mappedAdapter")
     for entry in status.get("netInterfaces") or []:
         if entry.get("name") == adapter and entry.get("suggestedInstanceIp"):
-            return {"ip": str(entry["suggestedInstanceIp"]), "mask": str(entry.get("suggestedMask") or "255.255.255.0")}
+            return {
+                "ip": str(entry["suggestedInstanceIp"]),
+                "mask": str(entry.get("suggestedMask") or "255.255.255.0"),
+            }
     return None
 
 
-async def download(project_id: str, job_id: str, *, target: str = "plcsim", confirm: bool = False, **options: Any) -> dict[str, Any]:
+async def download(
+    project_id: str,
+    job_id: str,
+    *,
+    target: str = "plcsim",
+    confirm: bool = False,
+    ticket: str = "",
+    **options: Any,
+) -> dict[str, Any]:
     """下载到仿真或真机。confirm 不为真直接拒绝——下载只能由人触发。"""
     global _last_download_endpoint
     if not confirm:
-        return {"ok": False, "code": "confirm_required",
-                "message": "下载会改写 PLC，只能由人在界面上触发（confirm=true）"}
-    project_path, plc_name = _job_project(project_id, job_id)
-    body: dict[str, Any] = {"target": target, "confirm": True, "plc_name": plc_name, **options}
+        return {
+            "ok": False,
+            "code": "confirm_required",
+            "message": "下载会改写 PLC，只能由人在界面上触发（confirm=true）",
+        }
     try:
+
         def _run_sync() -> dict[str, Any]:
-            nonlocal body
+            with bp._project_lock(project_id):
+                checked = delivery.consume(project_id, job_id, target, options, ticket)
+                return _dispatch(checked)
+
+        def _dispatch(checked: dict) -> dict[str, Any]:
+            project_path, plc_name = checked["project_path"], ""
+            body: dict[str, Any] = {
+                "target": target,
+                "confirm": True,
+                "plc_name": plc_name,
+                **options,
+            }
+            selected = body.pop("instance_name", "")
             if target == "plcsim":
                 status = plc_sim_status()
                 held = status.get("heldInstance") if status.get("ok") else None
+                if selected and (not held or held.get("name") != selected):
+                    return {
+                        "ok": False,
+                        "stage": "preflight",
+                        "message": "仿真实例已更换，请重新核对",
+                    }
                 # 没有实例，或实例被关机（Off，仍注册）→ 启动/重新上电。
-                if status.get("ok") and (not held or str(held.get("state") or "").strip().lower() == "off"):
+                if status.get("ok") and (
+                    not held or str(held.get("state") or "").strip().lower() == "off"
+                ):
                     started = plc_sim_start()
                     status = plc_sim_status() if started.get("ok") else status
                     if not started.get("ok"):
                         return {"ok": False, "stage": "plcsim", "plcsim": started}
+                if selected and (status.get("heldInstance") or {}).get("name") != selected:
+                    return {"ok": False, "stage": "preflight", "message": "仿真实例不一致"}
                 if body.get("simulation_address") is None:
                     suggested = simulation_address(status)
                     if suggested:
                         body["simulation_address"] = suggested
                 body.setdefault("enable_opc_ua", True)
             with _open_build_project(project_path, plc_name):
-                compiled = _norm(session.compile_plc(project_path, plc_name=plc_name, required=True))
+                compiled = _norm(
+                    session.compile_plc(project_path, plc_name=plc_name, required=True)
+                )
                 if not compiled.get("ok"):
                     return {"ok": False, "stage": "compile", "compile": compiled}
                 return session.download(project_path, **body)
@@ -180,6 +222,7 @@ async def download(project_id: str, job_id: str, *, target: str = "plcsim", conf
 
 
 # ---------------------------------------------------------------- 映射与状态
+
 
 def monitor_map(project_id: str, job_id: str = "") -> dict[str, Any]:
     """项目当前版本的蓝图元素 ↔ 运行时变量表（生成器产出，确定性）。
@@ -208,7 +251,9 @@ def _paths_of(table: dict[str, Any]) -> list[str]:
     return list(table["variables"])
 
 
-def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[str, Any], enums: dict[str, Any]) -> dict[str, Any]:
+def station_state(
+    station: dict[str, Any], table: dict[str, Any], values: dict[str, Any], enums: dict[str, Any]
+) -> dict[str, Any]:
     """一个工站的运行状态：步、模式/状态、等待条件、阻塞定位、命令输出。"""
     variables = table["variables"]
 
@@ -242,7 +287,10 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
     state = val(station["unitState"]["state"])
 
     def named(kind: str, code: Any) -> dict[str, Any]:
-        return {"code": rex.json_value(code), "name": enums.get(kind, {}).get(str(code)) if code is not None else None}
+        return {
+            "code": rex.json_value(code),
+            "name": enums.get(kind, {}).get(str(code)) if code is not None else None,
+        }
 
     steps = []
     current = None
@@ -250,13 +298,18 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
         wait = step.get("wait") or {}
         satisfied = rex.evaluate(wait["condition"], values) if "condition" in wait else None
         item = {
-            "number": step["number"], "name": step.get("name") or f"步骤 {step['number']}",
+            "number": step["number"],
+            "name": step.get("name") or f"步骤 {step['number']}",
             "current": step_no is not None and step["number"] == step_no,
             "waitSatisfied": None if satisfied is None else bool(satisfied),
             "hasNext": bool(wait.get("hasNext")),
             "handlers": [
-                {**{k: h.get(k) for k in ("goto", "call")},
-                 "satisfied": None if (v := rex.evaluate(h["condition"], values)) is None else bool(v)}
+                {
+                    **{k: h.get(k) for k in ("goto", "call")},
+                    "satisfied": None
+                    if (v := rex.evaluate(h["condition"], values)) is None
+                    else bool(v),
+                }
                 for h in step["handlers"]
             ],
             "timeoutMs": (step.get("timeout") or {}).get("ms"),
@@ -276,16 +329,18 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
             if satisfied is False:
                 blocked = True
                 hints = rex.expected_hints(wait["condition"], values)
-                blocked_by = [entry(key, hints.get(key)) for key in rex.blocking(wait["condition"], values)]
+                blocked_by = [
+                    entry(key, hints.get(key)) for key in rex.blocking(wait["condition"], values)
+                ]
             elif satisfied is None and "condition" in wait:
                 wait_unknown = True
                 missing_variables = [
-                    entry(key)
-                    for key in rex.leaves(wait["condition"])
-                    if key not in values
+                    entry(key) for key in rex.leaves(wait["condition"]) if key not in values
                 ]
 
-    first_alarm = {name: rex.json_value(val(key)) for name, key in station.get("alarms", {}).items()}
+    first_alarm = {
+        name: rex.json_value(val(key)) for name, key in station.get("alarms", {}).items()
+    }
     alarm_active = rex.json_value(val(station["report"]["alarmActive"]))
     fault = rex.json_value(val(station["diag"]["fault"]))
     resolved_alarm: dict[str, Any] | None = None
@@ -298,17 +353,26 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
         locations = table.get("locations") or {}
         matched = next(
             (
-                item for item in alarm_table
-                if (item.get("componentNo", item.get("component_no")) == a_comp
+                item
+                for item in alarm_table
+                if (
+                    item.get("componentNo", item.get("component_no")) == a_comp
                     and item.get("problemNo", item.get("problem_no")) == a_prob
-                    and (a_station is None or str(item.get("stationNo", item.get("station"))) == str(a_station)))
+                    and (
+                        a_station is None
+                        or str(item.get("stationNo", item.get("station"))) == str(a_station)
+                    )
+                )
             ),
             None,
         ) or next(
             (
-                item for item in alarm_table
-                if (item.get("componentNo", item.get("component_no")) == a_comp
-                    and item.get("problemNo", item.get("problem_no")) == a_prob)
+                item
+                for item in alarm_table
+                if (
+                    item.get("componentNo", item.get("component_no")) == a_comp
+                    and item.get("problemNo", item.get("problem_no")) == a_prob
+                )
             ),
             None,
         )
@@ -321,16 +385,38 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
         )
         device_id = (matched.get("deviceId") or matched.get("device_id") or "") if matched else ""
         phys_loc = (
-            (matched.get("physicalLocation") or matched.get("physical_location") or "") if matched else ""
-        ) or loc_from_table or station.get("location") or ""
-        comp_label = matched.get("component") if matched else (f"元件 {a_comp}" if a_comp is not None else "未知元件")
-        prob_label = matched.get("problem") if matched else (f"问题 {a_prob}" if a_prob is not None else "故障")
-        step_ref = matched.get("step") if matched and matched.get("step") is not None else rex.json_value(step_no)
+            (
+                (matched.get("physicalLocation") or matched.get("physical_location") or "")
+                if matched
+                else ""
+            )
+            or loc_from_table
+            or station.get("location")
+            or ""
+        )
+        comp_label = (
+            matched.get("component")
+            if matched
+            else (f"元件 {a_comp}" if a_comp is not None else "未知元件")
+        )
+        prob_label = (
+            matched.get("problem")
+            if matched
+            else (f"问题 {a_prob}" if a_prob is not None else "故障")
+        )
+        step_ref = (
+            matched.get("step")
+            if matched and matched.get("step") is not None
+            else rex.json_value(step_no)
+        )
         loc_prefix = (
-            f"[{device_id} @ {phys_loc}] " if device_id and phys_loc
+            f"[{device_id} @ {phys_loc}] "
+            if device_id and phys_loc
             else (f"[{device_id}] " if device_id else (f"[{phys_loc}] " if phys_loc else ""))
         )
-        step_text = f"步 {step_ref}" if step_ref is not None else (matched.get("where") if matched else "")
+        step_text = (
+            f"步 {step_ref}" if step_ref is not None else (matched.get("where") if matched else "")
+        )
         summary = f"{loc_prefix}{station_name}{(' · ' + step_text) if step_text else ''} · {comp_label} / {prob_label}"
         resolved_alarm = {
             "active": True,
@@ -359,25 +445,40 @@ def station_state(station: dict[str, Any], table: dict[str, Any], values: dict[s
         for key in instance["commands"].values()
     }
     return {
-        "id": station["id"], "name": station["name"], "number": station.get("number"), "role": station.get("role", "station"),
-        "location": station.get("location"), "unit": station["unit"],
-        "step": {"number": rex.json_value(step_no), "name": rex.json_value(val(station["stepName"])), "state": rex.json_value(step_state)},
+        "id": station["id"],
+        "name": station["name"],
+        "number": station.get("number"),
+        "role": station.get("role", "station"),
+        "location": station.get("location"),
+        "unit": station["unit"],
+        "step": {
+            "number": rex.json_value(step_no),
+            "name": rex.json_value(val(station["stepName"])),
+            "state": rex.json_value(step_state),
+        },
         "job": rex.json_value(val(station["sequence"]["job"])),
         "stepElapsedMs": rex.json_value(val(station["sequence"]["stepElapsed"])),
         "waitStableMs": rex.json_value(val(station["sequence"]["waitElapsed"])),
-        "mode": named("mode", mode), "unitState": named("unitState", state),
+        "mode": named("mode", mode),
+        "unitState": named("unitState", state),
         "previousState": named("unitState", val(station["unitState"]["previousState"])),
         "fault": fault,
         "blockCode": rex.json_value(val(station["diag"]["blockCode"])),
         "alarmActive": alarm_active,
         "firstAlarm": first_alarm,
         "resolvedAlarm": resolved_alarm,
-        "blocked": blocked, "blockedBy": blocked_by,
-        "waitUnknown": wait_unknown, "missingVariables": missing_variables,
+        "blocked": blocked,
+        "blockedBy": blocked_by,
+        "waitUnknown": wait_unknown,
+        "missingVariables": missing_variables,
         "steps": steps,
         "guards": [
-            {**{k: g.get(k) for k in ("goto", "call")},
-             "satisfied": None if (v := rex.evaluate(g["condition"], values)) is None else bool(v)}
+            {
+                **{k: g.get(k) for k in ("goto", "call")},
+                "satisfied": None
+                if (v := rex.evaluate(g["condition"], values)) is None
+                else bool(v),
+            }
             for g in station["guards"]
         ],
         "commands": commands,
@@ -391,13 +492,22 @@ def snapshot() -> dict[str, Any]:
     table: dict[str, Any] = _current["map"]
     values = _session.values()
     from .runtime_evidence import verify, timeline
+
     proof = verify(_current, _session, values)
-    stations = [station_state(item, table, values, table["enums"]) for item in table["stations"]] if proof["verified"] else []
+    stations = (
+        [station_state(item, table, values, table["enums"]) for item in table["stations"]]
+        if proof["verified"]
+        else []
+    )
     return {
-        "ok": True, "connected": _session.connected, "session": _session.status(),
+        "ok": True,
+        "connected": _session.connected,
+        "session": _session.status(),
         "project": {"id": _current["project_id"], "endpoint": _session.endpoint},
-        "enums": table["enums"], "stations": stations,
-        "verification": proof, "timeline": timeline(_current, proof, stations),
+        "enums": table["enums"],
+        "stations": stations,
+        "verification": proof,
+        "timeline": timeline(_current, proof, stations),
         "values": {key: rex.json_value(value) for key, value in values.items()},
         "at": datetime.now().isoformat(timespec="milliseconds"),
     }
@@ -416,31 +526,60 @@ def connect_failure_text(exc: Exception, endpoint: str) -> str:
     """把 OPC UA 连接失败翻译成能照着排查的一句话（asyncua 超时异常的 str 往往是空的）。"""
     detail = str(exc).strip() or type(exc).__name__
     text = f"OPC UA 连不上 {endpoint}：{detail}"
-    timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in detail.lower() or "timed out" in detail.lower()
+    timed_out = (
+        isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+        or "timeout" in detail.lower()
+        or "timed out" in detail.lower()
+    )
     if timed_out:
         text += "。超时的常见原因：实例还没下载（没有 IP 地址）、PLCSIM 虚拟交换机绑定异常（见环境提示）、或 CPU 的 OPC UA 服务器没打开"
     return text
 
 
-async def connect(project_id: str, endpoint: str, *, namespace: int = 3, username: str = "", password: str = "",
-                  interval_ms: int = 1000, job_id: str = "") -> dict[str, Any]:
+async def connect(
+    project_id: str,
+    endpoint: str,
+    *,
+    namespace: int = 3,
+    username: str = "",
+    password: str = "",
+    interval_ms: int = 1000,
+    job_id: str = "",
+) -> dict[str, Any]:
     """建立（或替换）唯一一条监控会话，并订阅映射表里的全部变量。"""
     global _session
     table = await asyncio.to_thread(monitor_map, project_id, job_id)
     paths = _paths_of(table)
-    new = OpcUaSession(endpoint=endpoint, namespace=namespace, username=username, password=password, interval_ms=interval_ms)
+    new = OpcUaSession(
+        endpoint=endpoint,
+        namespace=namespace,
+        username=username,
+        password=password,
+        interval_ms=interval_ms,
+    )
     try:
         info = await new.connect()
     except OpcUaUnavailable as exc:
         return {"ok": False, "code": "runtime_unavailable", "message": str(exc)}
     except Exception as exc:  # noqa: BLE001 - 连接失败原样返回给界面
         await new.close()
-        return {"ok": False, "code": "connect_failed", "message": connect_failure_text(exc, endpoint), "endpoint": endpoint}
+        return {
+            "ok": False,
+            "code": "connect_failed",
+            "message": connect_failure_text(exc, endpoint),
+            "endpoint": endpoint,
+        }
     async with _lock:
         old = _session
         _session = new
         _current.clear()
-        _current.update(project_id=project_id, map=table, endpoint=endpoint, job_id=job_id, interval_ms=interval_ms)
+        _current.update(
+            project_id=project_id,
+            map=table,
+            endpoint=endpoint,
+            job_id=job_id,
+            interval_ms=interval_ms,
+        )
     if old is not None:
         await old.close()
     subscription = await new.subscribe(paths)
@@ -468,5 +607,14 @@ async def read_values(nodes: list[str]) -> dict[str, Any]:
     if _session is None or not _session.connected:
         return {"ok": False, "code": "not_connected", "values": {}}
     result = await _session.read(nodes)
-    return {"ok": True, "values": {path: {"value": rex.json_value(item.value), "good": item.good, "timestamp": item.timestamp}
-                                   for path, item in result.items()}}
+    return {
+        "ok": True,
+        "values": {
+            path: {
+                "value": rex.json_value(item.value),
+                "good": item.good,
+                "timestamp": item.timestamp,
+            }
+            for path, item in result.items()
+        },
+    }

@@ -208,6 +208,14 @@
   white-space: nowrap;
   font-weight: 600;
 }
+.da-acquisition {
+  display:flex; gap:9px 16px; flex-wrap:wrap; padding:10px 14px;
+  align-items:center; font-size:13px; background:#edf3ff;color:#234a7d;
+  border-left:3px solid currentColor; overflow-wrap:anywhere;
+}
+.da-acquisition[data-state="bad"] {color:#992514;background:#fff1ea}
+.da-acquisition[data-state="ok"] {color:#096451;background:#edf9f5}
+.da-acquisition small {flex-basis:100%}
 .da-reason {
   display: flex;
   align-items: center;

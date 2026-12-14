@@ -460,6 +460,7 @@ def run_intake_turn(
     user_payload = json.dumps(
         {
             "current_spec": session.get("spec") or _default_spec(),
+            "driver_capabilities":{k:catalog["drivers"][k]["capabilities"] for k in available_drivers},
             "previous_gaps": session.get("blocking_gaps") or [],
             "existing_assumptions": session.get("assumptions") or [],
             "history": [m for m in (session.get("source_turns") or session.get("messages", [])) if m.get("role") == "user"],

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useRef } from "react";
+import {CaptureQuality} from "./CaptureQuality";
 import {
   blueprintApi,
   type BlueprintView,
@@ -23,6 +24,7 @@ import {
   references,
   refsAt,
   valuesAt,
+  traceKeys,
   wiring,
   readable,
   blockedContact,
@@ -342,6 +344,7 @@ export function DeviceAnalysis(props: Props) {
     state = frame?.stations[sid],
     v = valuesAt(frame, sid);
   const entries = useMemo(() => groups(st), [st]);
+  const availableKeys=useMemo(()=>traceKeys(frames,sid),[frames,sid]);
   const defaultService =
     st.role !== "process" &&
     entries.find(
@@ -858,7 +861,7 @@ export function DeviceAnalysis(props: Props) {
   );
   const keys = new Set([
     ...vars.filter((k) => !k.startsWith("Port.") || !linked.length),
-    ...Object.keys(v).filter((k) => allSignals || (!k.startsWith("Port.") && k.includes("."))),
+    ...availableKeys.filter((k) => allSignals || (!k.startsWith("Port.") && k.includes("."))),
   ]);
   const lanes = Array.from(keys);
   const stationPeers = new Set([sid, ...linked.map((l) => l.station)]);
@@ -1031,7 +1034,7 @@ export function DeviceAnalysis(props: Props) {
           .map((k) => (
             <Track
               key={k}
-              label={labelOf(st, k)}
+              label={k.startsWith("IO.")?(project.signals[k.slice(3)]?.label?.replace(st.name,"").replace("模拟量模拟量","模拟量")||k):labelOf(st,k)}
               frames={frames}
               index={idx}
               get={(f) =>
@@ -1188,6 +1191,7 @@ export function DeviceAnalysis(props: Props) {
       {live && cursor != null && idx < 0 && (
         <button onClick={() => freeze(null)}>采样已过期 · 返回最新</button>
       )}
+      {!live&&<CaptureQuality frame={frame} onJump={n=>{change(n-1);setFollow(true)}}/>}
       <div className="da-title">
         <strong>
           {st.name}　<span>第 {step.step} 步</span>　{readable(st, step.name)}

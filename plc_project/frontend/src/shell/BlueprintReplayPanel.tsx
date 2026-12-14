@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import {CaptureQuality} from "./CaptureQuality";
 import { GatewayError } from "../lib/plcGateway";
 import {
   blueprintApi,
@@ -445,6 +446,7 @@ export function BlueprintReplayPanel({
           <div className="bp-card">
             <button type="button" onClick={()=>onScanIndexChange(maxScan)}>查看最后一次扫描</button>
             <strong>　结束时的设备状态</strong>
+            <CaptureQuality frame={replays.after.trace[maxScan]} onJump={n=>onScanIndexChange(n-1)}/>
             {Object.entries(replays.after.trace[maxScan]?.stations||{}).map(([id,state])=>{
               const last=state as ReplayStationState;
               const condition=last.condition;

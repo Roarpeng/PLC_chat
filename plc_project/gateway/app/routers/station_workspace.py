@@ -7,7 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from gateway.app.services.plc import blueprint_docs, blueprint_evidence
+from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
@@ -497,7 +497,23 @@ def copy_blueprint(project_id: str, body: NativeIn) -> dict:
 @router.get("/projects/{project_id}/release")
 def release_details(project_id: str, spec_hash: str) -> dict:
     try:
-        return _response(bp.release_scope(project_id,spec_hash))
+        return _response(bp.release_scope(project_id, spec_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/methods/drafts")
+def draft_method(project_id: str, body: method_cases.Draft) -> dict:
+    try:
+        return _response(method_cases.prepare(project_id, body))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/methods/approve")
+def approve_method(project_id: str, body: method_cases.Approval) -> dict:
+    try:
+        return _response(method_cases.approve(project_id, body))
     except SpecError as exc:
         raise _blueprint_error(exc) from exc
 

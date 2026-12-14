@@ -21,6 +21,17 @@ class Case(BaseModel):
     duration_ms: int = Field(gt=0, le=86400000)
 
 
+class Binding(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    station: str
+    step: int
+    instance: int | None = None
+    inputs: list[str]
+    rule: Literal["either", "both"]
+    stable_ms: int
+    mismatch_ms: int | None = None
+
+
 class Method(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_min_length=1)
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
@@ -33,6 +44,7 @@ class Method(BaseModel):
     check: Literal["dual_feedback/1", "instance_identity/1", "task_resume/1"]
     diagnosis: str
     approval: Literal["approved", "draft"]
+    binding: Binding | None = None
     cases: list[Case | InstanceCheck | Trace] = Field(min_length=1, max_length=64)
 
     @model_validator(mode="after")
@@ -47,7 +59,12 @@ class Method(BaseModel):
         return self
 
     def digest(self) -> str:
-        data = json.dumps(self.model_dump(), sort_keys=True, separators=(",", ":"))
+        # Preserve the exact digest of pre-binding method files (including null observations).
+        data = json.dumps(
+            self.model_dump(exclude={"binding"} if self.binding is None else set()),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         return hashlib.sha256(data.encode()).hexdigest()
 
 

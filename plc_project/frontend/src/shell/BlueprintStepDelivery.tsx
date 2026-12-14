@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { BlueprintMethods } from "./BlueprintMethods";
+import { DeviceCapabilities } from "./DeviceCapabilities";
 import { BlueprintTargetProbe } from "./BlueprintTargetProbe";
 import { BlueprintEvidence } from "./BlueprintEvidence";
 import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
@@ -33,7 +34,8 @@ export interface BlueprintStepDeliveryProps {
   onLocateStep: (station: string, step: number) => void;
   onLocateProvider: (provider: ReplayProviderRef) => void;
   onGoStep: (step: "intake" | "blueprint" | "binding" | "runtime") => void;
-  onPin?: (expected:unknown[]) => void;
+  onPin?: (expected: unknown[]) => void;
+  onUpgrade?: () => void;
   onError: (message: string) => void;
 }
 
@@ -54,9 +56,13 @@ export function BlueprintStepDelivery({
   onLocateStep,
   onLocateProvider,
   onGoStep,
-  onError,onPin,
+  onError,
+  onPin,
+  onUpgrade,
 }: BlueprintStepDeliveryProps) {
-  const [subTab, setSubTab] = useState<"native" | "replay" | "methods" | "probe" | "records">("native");
+  const [subTab, setSubTab] = useState<
+    "native" | "replay" | "methods" | "probe" | "records" | "capabilities"
+  >("native");
   const [showScl, setShowScl] = useState(false);
 
   if (!project.spec_hash) {
@@ -64,7 +70,11 @@ export function BlueprintStepDelivery({
       <section className="bp-stage-card bp-card" aria-label="步骤 4：验证与生成博途">
         <h2>还没有可验证的蓝图</h2>
         <p>在「需求与资料」中核对工艺、生成蓝图后，即可查看检查结果和回放步骤。</p>
-        <div><button type="button" className="bp-primary" onClick={() => onGoStep("intake")}>返回需求与资料</button></div>
+        <div>
+          <button type="button" className="bp-primary" onClick={() => onGoStep("intake")}>
+            返回需求与资料
+          </button>
+        </div>
       </section>
     );
   }
@@ -81,7 +91,9 @@ export function BlueprintStepDelivery({
   const sclEntries = Object.entries(project.scl || {});
   const summary = bindingView?.summary;
   const ioReadyText = summary
-    ? summary.total ? `${summary.bound}/${summary.total} 已绑定` : "暂无外部 IO 信号"
+    ? summary.total
+      ? `${summary.bound}/${summary.total} 已绑定`
+      : "暂无外部 IO 信号"
     : `${project.project?.signal_count ?? 0} 个逻辑信号`;
 
   return (
@@ -91,9 +103,7 @@ export function BlueprintStepDelivery({
         <div className="bp-card__header">
           <div>
             <span className="bp-eyebrow">STEP 4 · AUTOMATION FRAMEWORK V3.0 合规体检与工程生成</span>
-            <h2>
-              AF V3.0 ({obRule}) · 静态与结构检查
-            </h2>
+            <h2>AF V3.0 ({obRule}) · 静态与结构检查</h2>
           </div>
           <div className="bp-card__actions">
             <button type="button" disabled={!sclEntries.length} onClick={() => setShowScl((v) => !v)}>
@@ -111,8 +121,14 @@ export function BlueprintStepDelivery({
         <div className="bp-kpi-strip">
           <div className="bp-kpi">
             <span>AF 结构检查</span>
-            <strong className={!checked ? "bp-text-warn" : violations.length === 0 ? "bp-text-ok" : "bp-text-err"}>
-              {!checked ? "暂无检查结果" : violations.length === 0 ? "0 违规 · 通过" : `${violations.length} 项待修复`}
+            <strong
+              className={!checked ? "bp-text-warn" : violations.length === 0 ? "bp-text-ok" : "bp-text-err"}
+            >
+              {!checked
+                ? "暂无检查结果"
+                : violations.length === 0
+                  ? "0 违规 · 通过"
+                  : `${violations.length} 项待修复`}
             </strong>
           </div>
           <div className="bp-kpi">
@@ -127,7 +143,9 @@ export function BlueprintStepDelivery({
           </div>
           <div className="bp-kpi">
             <span>导出产线产物</span>
-            <strong>{sclEntries.length} 个 SCL{afMeta.tag_table ? " + PLC_IO.xml" : ""}</strong>
+            <strong>
+              {sclEntries.length} 个 SCL{afMeta.tag_table ? " + PLC_IO.xml" : ""}
+            </strong>
           </div>
         </div>
 
@@ -145,30 +163,52 @@ export function BlueprintStepDelivery({
 
       <div className="bp-card">
         <div className="bp-subtabs">
-          <button
-            type="button"
-            aria-current={subTab === "native"}
-            onClick={() => setSubTab("native")}
-          >
+          <button type="button" aria-current={subTab === "native"} onClick={() => setSubTab("native")}>
             生成博途 V19 工程 (.zap19)
+          </button>
+          <button type="button" aria-current={subTab === "replay"} onClick={() => setSubTab("replay")}>
+            循环扫描仿真回放
           </button>
           <button
             type="button"
-            aria-current={subTab === "replay"}
-            onClick={() => setSubTab("replay")}
+            aria-current={subTab === "capabilities"}
+            onClick={() => setSubTab("capabilities")}
           >
-            循环扫描仿真回放
+            设备能力
           </button>
           <button type="button" aria-current={subTab === "methods"} onClick={() => setSubTab("methods")}>
             工程方法核对
           </button>
-          <button type="button" aria-current={subTab==="probe"} onClick={()=>setSubTab("probe")}>跨平台验证</button>
-          <button type="button" aria-current={subTab==="records"} onClick={()=>setSubTab("records")}>需求与交接</button>
+          <button type="button" aria-current={subTab === "probe"} onClick={() => setSubTab("probe")}>
+            跨平台验证
+          </button>
+          <button type="button" aria-current={subTab === "records"} onClick={() => setSubTab("records")}>
+            需求与交接
+          </button>
         </div>
 
-        {subTab === "records" ? <BlueprintEvidence key={project.project_id+project.spec_hash} project={project} locate={onLocateStep} pin={busy||proposal?undefined:onPin}/> :
-          subTab === "probe" ? <BlueprintTargetProbe key={project.project_id+project.spec_hash} project={project}/> : subTab === "methods" ? (
-          <BlueprintMethods key={project.project_id+project.spec_hash} project={project} onLocate={onLocateStep}/>
+        {subTab === "capabilities" ? (
+          <DeviceCapabilities
+            key={project.project_id + project.spec_hash}
+            project={project}
+            locate={onLocateStep}
+            upgrade={busy || proposal ? undefined : onUpgrade}
+          />
+        ) : subTab === "records" ? (
+          <BlueprintEvidence
+            key={project.project_id + project.spec_hash}
+            project={project}
+            locate={onLocateStep}
+            pin={busy || proposal ? undefined : onPin}
+          />
+        ) : subTab === "probe" ? (
+          <BlueprintTargetProbe key={project.project_id + project.spec_hash} project={project} />
+        ) : subTab === "methods" ? (
+          <BlueprintMethods
+            key={project.project_id + project.spec_hash}
+            project={project}
+            onLocate={onLocateStep}
+          />
         ) : subTab === "native" ? (
           <BlueprintDeliveryPanel
             bindingView={bindingView}

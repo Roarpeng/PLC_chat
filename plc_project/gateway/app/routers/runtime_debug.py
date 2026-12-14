@@ -3,6 +3,7 @@
 前缀与蓝图工作台一致地挂在 /api/v1/plc 下。下载只能由人触发：请求体必须带 confirm=true。
 监控全部只读——这里没有任何写 PLC 变量的入口。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -46,6 +47,8 @@ class PlcSimReadIn(BaseModel):
 
 
 class DownloadIn(BaseModel):
+    ticket: str = ""
+    instance_name: str = ""
     job_id: str
     target: str = Field(default="plcsim", pattern="^(plcsim|device)$")
     confirm: bool = False
@@ -67,6 +70,7 @@ class ConnectIn(BaseModel):
 
 # ---------------------------------------------------------------- 桥接与仿真器
 
+
 @router.get("/bridge")
 async def bridge() -> dict[str, Any]:
     return _response(await asyncio.to_thread(runtime.bridge_status))
@@ -80,15 +84,20 @@ async def plc_sim_status() -> dict[str, Any]:
 @router.post("/plcsim/start")
 async def plc_sim_start(body: PlcSimStartIn) -> dict[str, Any]:
     result = await asyncio.to_thread(
-        runtime.plc_sim_start, name=body.name, article=body.article,
-        network_mode=body.network_mode, adapter=body.adapter,
+        runtime.plc_sim_start,
+        name=body.name,
+        article=body.article,
+        network_mode=body.network_mode,
+        adapter=body.adapter,
     )
     return _response(result) if result.get("ok") else _failure(result)
 
 
 @router.post("/plcsim/operate")
 async def plc_sim_operate(body: PlcSimOperateIn) -> dict[str, Any]:
-    result = await asyncio.to_thread(runtime.plc_sim_operate, body.action, ip=body.ip, mask=body.mask, gateway=body.gateway)
+    result = await asyncio.to_thread(
+        runtime.plc_sim_operate, body.action, ip=body.ip, mask=body.mask, gateway=body.gateway
+    )
     return _response(result) if result.get("ok") else _failure(result)
 
 
@@ -99,6 +108,7 @@ async def plc_sim_read(body: PlcSimReadIn) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- 下载
+
 
 def _job_project(project_id: str, job_id: str) -> tuple[str, str]:
     try:
@@ -128,43 +138,72 @@ async def project_online_scan(project_id: str, job_id: str) -> dict[str, Any]:
     return _response(await asyncio.to_thread(runtime.online_scan, project_path, plc_name))
 
 
+def _options(body: DownloadIn) -> dict:
+    return {
+        k: v
+        for k, v in body.model_dump(exclude={"job_id", "target", "ticket", "confirm"}).items()
+        if v is not None and v != ""
+    }
+
+
+@router.post("/projects/{project_id}/delivery-check")
+async def delivery_check(project_id: str, body: DownloadIn) -> dict:
+    from gateway.app.services.plc import delivery_check as checks
+
+    try:
+        return _response(
+            await asyncio.to_thread(
+                checks.prepare, project_id, body.job_id, body.target, _options(body)
+            )
+        )
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/projects/{project_id}/download")
 async def project_download(project_id: str, body: DownloadIn) -> dict[str, Any]:
-    options: dict[str, Any] = {}
-    if body.pc_interface:
-        options["pc_interface"] = body.pc_interface
-    if body.target_interface:
-        options["target_interface"] = body.target_interface
-    if body.target_address:
-        options["target_address"] = body.target_address
-    if body.simulation_address is not None:
-        options["simulation_address"] = body.simulation_address
-    if body.enable_opc_ua is not None:
-        options["enable_opc_ua"] = body.enable_opc_ua
     try:
-        result = await runtime.download(project_id, body.job_id, target=body.target, confirm=body.confirm, **options)
-    except (SpecError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        result = await runtime.download(
+            project_id,
+            body.job_id,
+            target=body.target,
+            confirm=body.confirm,
+            ticket=body.ticket,
+            **_options(body),
+        )
+    except (SpecError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not result.get("ok") and result.get("code") == "confirm_required":
-        raise HTTPException(status_code=409, detail={"code": result["code"], "message": result["message"]})
+        raise HTTPException(
+            status_code=409, detail={"code": result["code"], "message": result["message"]}
+        )
     return {"ok": bool(result.get("ok")), "data": result}
 
 
 # ---------------------------------------------------------------- OPC UA 监控（只读）
 
+
 @router.post("/projects/{project_id}/connect")
 async def project_connect(project_id: str, body: ConnectIn) -> dict[str, Any]:
     endpoint = body.endpoint.strip() or await asyncio.to_thread(runtime.default_endpoint)
     if not endpoint:
-        raise HTTPException(status_code=422, detail="endpoint required（仿真实例未启动时无法推断 PLC 地址）")
+        raise HTTPException(
+            status_code=422, detail="endpoint required（仿真实例未启动时无法推断 PLC 地址）"
+        )
     try:
         result = await runtime.connect(
-            project_id, endpoint, namespace=body.namespace, username=body.username,
-            password=body.password, interval_ms=body.interval_ms, job_id=body.job_id,
+            project_id,
+            endpoint,
+            namespace=body.namespace,
+            username=body.username,
+            password=body.password,
+            interval_ms=body.interval_ms,
+            job_id=body.job_id,
         )
     except (SpecError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": bool(result.get("ok")), "data": result}
+
 
 @router.get("/session")
 async def session_status() -> dict[str, Any]:

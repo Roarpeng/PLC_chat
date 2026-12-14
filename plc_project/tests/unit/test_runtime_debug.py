@@ -271,7 +271,7 @@ def test_connect_failure_names_the_endpoint_and_explains_a_timeout() -> None:
 @pytest.mark.asyncio
 async def test_download_powers_an_off_instance_back_on(monkeypatch) -> None:
     """关机的实例仍在注册表里（state=Off）：下载前要重新上电，不能当成“已在运行”。"""
-    monkeypatch.setattr(runtime, "_job_project", lambda pid, jid: (r"C:\build\x.ap19", ""))
+    monkeypatch.setattr(runtime.delivery, "consume", lambda *args: {"project_path": r"C:\build\x.ap19"})
     started: list[dict[str, Any]] = []
     monkeypatch.setattr(runtime, "plc_sim_start", lambda **kw: started.append(kw) or {"ok": True, "reused": True})
     states = iter([
@@ -300,7 +300,7 @@ async def test_download_powers_an_off_instance_back_on(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_download_remembers_the_endpoint_of_a_successful_download(monkeypatch) -> None:
     """单适配器（本机绑定）下实例用工程里 CPU 的地址：桥接返回的端点要记住，留空端点重连时才连得上。"""
-    monkeypatch.setattr(runtime, "_job_project", lambda pid, jid: (r"C:\build\x.ap19", ""))
+    monkeypatch.setattr(runtime.delivery, "consume", lambda *args: {"project_path": r"C:\build\x.ap19"})
     monkeypatch.setattr(runtime, "_last_download_endpoint", "")
     monkeypatch.setattr(runtime, "plc_sim_status", lambda: {"ok": True, "heldInstance": {"name": "af_plcsim", "state": "Stop", "ips": ["0.0.0.0"]}})
     monkeypatch.setattr(session, "ensure_project_open", lambda path, plc_name="", required=False: {"ok": True})
@@ -321,7 +321,7 @@ async def test_download_reaches_the_resident_session_even_when_the_automatic_ses
     """默认配置关着“自动走常驻会话”的开关；调试闭环没有一次性替代路径，打开工程和编译都不能被它挡住。"""
     monkeypatch.delenv("RESEARCHOS_TIA_RUNTIME", raising=False)
     monkeypatch.setenv("RESEARCHOS_TIA_SESSION", "0")
-    monkeypatch.setattr(runtime, "_job_project", lambda pid, jid: (r"C:\build\x.ap19", ""))
+    monkeypatch.setattr(runtime.delivery, "consume", lambda *args: {"project_path": r"C:\build\x.ap19"})
     monkeypatch.setattr(runtime, "plc_sim_status", lambda: {"ok": True, "heldInstance": {"name": "af_plcsim", "state": "Stop", "ips": ["0.0.0.0"]}})
     paths: list[str] = []
 
@@ -341,7 +341,7 @@ async def test_download_reaches_the_resident_session_even_when_the_automatic_ses
 async def test_download_closes_the_build_project_after_use(monkeypatch) -> None:
     """工程打开→编译→下载→关闭：不把 .ap19 锁留给后续的一次性 CLI，成败都关。"""
     events: list[tuple[str, ...]] = []
-    monkeypatch.setattr(runtime, "_job_project", lambda pid, jid: (r"C:\build\x.ap19", ""))
+    monkeypatch.setattr(runtime.delivery, "consume", lambda *args: {"project_path": r"C:\build\x.ap19"})
     monkeypatch.setattr(session, "ensure_project_open", lambda path, plc_name="", required=False: events.append(("open", path)) or {"ok": True})
     monkeypatch.setattr(session, "close_project", lambda: events.append(("close",)) or {"ok": True})
     monkeypatch.setattr(session, "compile_plc", lambda path, plc_name="", required=False: {"ok": False, "error": "scl"})

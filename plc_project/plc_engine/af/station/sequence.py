@@ -265,7 +265,24 @@ def _step_block(s: Step, sc: Scope) -> list[str]:
     if enter:
         out += ["    IF #tmp_bEnter THEN", *indent(enter, 2), "    END_IF;"]
     if s.when:
-        out += ["    IF NOT #tmp_bJump THEN", *indent(_handlers(s.when, sc, s, label), 2), "    END_IF;"]
+        out += [
+            "    IF NOT #tmp_bJump THEN",
+            *indent(_handlers(s.when, sc, s, label), 2),
+            "    END_IF;",
+        ]
+    # The host may see a finished cycle even if one measurement is invalid.
+    # Latch any quality loss for the entire acquisition window, including the last scan.
+    if "SampleValid" in st.vars:
+        from .capture import windows
+
+        window = windows(sc.ws, st).get(s.step)
+        if window and not window.legacy:
+            dest = scl("SampleValid", sc, write=True)
+            if window.unbound:
+                out.append(f"    {dest} := FALSE; // 待绑定采集通道")
+            else:
+                for ref in window.faults:
+                    out.append(f"    IF {scl(ref,sc)} THEN {dest} := FALSE; END_IF;")
     if s.call is None:
         if s.after is not None and s.wait is not None:
             raise SpecError(f"{st.station}: {label} 的 after 和 wait 不能同时写")

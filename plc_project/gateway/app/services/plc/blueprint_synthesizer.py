@@ -268,6 +268,7 @@ def load_driver_catalog(registry_text: str = "") -> dict[str, Any]:
     """Load driver definitions and summarize their pins/actions/statuses for synthesis."""
     raw = registry_text.strip() or default_registry_text()
     data = yaml.safe_load(raw) or {}
+    from .capabilities import declarations
     drivers_out: dict[str, dict[str, Any]] = {}
     for name, spec in (data.get("drivers") or {}).items():
         if not isinstance(spec, dict):
@@ -294,6 +295,7 @@ def load_driver_catalog(registry_text: str = "") -> dict[str, Any]:
                 for pin, ps in (spec.get("pins_out") or {}).items()
                 if isinstance(ps, dict)
             },
+            "capabilities":declarations(spec),
             "actions": list((spec.get("actions") or {}).keys()),
             "status": list((spec.get("status") or {}).keys()),
         }
@@ -2060,6 +2062,7 @@ def _compile_process_plan_to_files(
     from . import workflow
 
     routed = bool(plan.get("routes"))
+    registry=load_driver_catalog(registry_text)["drivers"] if routed else {}
     sample_status: dict[str, Any] = {}
     process = plan.get("process") or {}
     types = plan.get("stations") or []
@@ -2192,7 +2195,7 @@ def _compile_process_plan_to_files(
             "instances": instance_docs,
             **({"devices": devices_yaml} if devices_yaml else {}),
             **({"ports": ports} if ports else {}),
-            **(workflow.station_logic(station_type, devices, instance_docs, alarm_reaction, plan["selector"], sample_status)
+            **(workflow.station_logic(station_type, devices, instance_docs, alarm_reaction, plan["selector"], sample_status,registry)
                if routed else {"steps": _build_service_station_steps(services, devices, use_stop_step=stop_step is not None, alarm_reaction=alarm_reaction)}),
         }
         station_files[f"stations/{type_id}.yaml"] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)

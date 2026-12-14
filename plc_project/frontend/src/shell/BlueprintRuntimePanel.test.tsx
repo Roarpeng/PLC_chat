@@ -113,6 +113,17 @@ describe("Step 5 runtime panel", () => {
     expect(markup).toContain("取消");
   });
 
+  it("lists blockers without rendering a confirmation or a download action",()=>{
+    const markup=render(controller({pendingDownload:{jobId:"job-00000001",target:"device",review:{
+      project_id:"p",job_id:"job-00000001",spec_hash:"hash",archive:"a",source:"s",digest:"d",
+      unbound:["Flow"],blockers:["现场信号未绑定"],notices:[]
+    }}}));
+    expect(markup).toContain("现场信号未绑定");
+    expect(markup).toContain("没有执行下载");
+    expect(markup).not.toContain('role="dialog"');
+    expect(markup).not.toContain("确认下载");
+  });
+
   it("spells out a real-device target and requires its address", () => {
     expect(downloadTargetText("device", "192.168.0.1")).toBe("真机 PLC（192.168.0.1）");
     expect(downloadTargetText("device", "  ")).toBe("真机 PLC（地址未填）");

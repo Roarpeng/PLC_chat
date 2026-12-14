@@ -51,7 +51,12 @@ class Operation(Strict):
         "release_ack",
         "run",
         "home",
+        "invoke",
     ]
+    command: str | None = None
+    arguments: dict[str, int | float | bool] = Field(default_factory=dict)
+    requires: dict[str, bool] = Field(default_factory=dict)
+    feedback: dict[str, bool] = Field(default_factory=dict)
     devices: list[str] = Field(min_length=1)
     label: str = Field(min_length=1, max_length=80)
     source_quote: str = Field(default="", max_length=240)
@@ -77,6 +82,7 @@ io 为 {设备id: [点表原符号名或null,...]}，每个实例单独填写。
 顺序严格如下：digital_sensor [检测输入]；actuator_2pos [伸出或夹紧到位,缩回或松开到位,伸出或夹紧输出,缩回或松开输出]；
 tool_id_pins [编码1,编码2,夹紧确认]；analog_in [原始输入]；robot_job 只用通讯接口，不写IO。地址指定时查表换成对应符号名。
 operations 是顺序动作数组，每项使用 group (引用类型id)、action、devices (本组设备id字符串数组)、label (中文动作名)、source_quote (用户原句中逐字一致的连续片段，不能拼接或改写，不能确定就留空)。同组共用步序，禁止逐实例重复展开。
+其他单元件动作可用 invoke，必须按 driver_capabilities 的声明填写 command、arguments（具名数字或布尔常量）、requires（动作前布尔条件映射）、feedback（完成布尔反馈映射）、timeout_ms。各映射均为全部满足。没有明确命令参数、反馈极性或超时时先追问。机器人和双控执行件沿用已有服务，不使用 invoke。
 动作可任意编排、重复。每个动作代表一次完整服务，按工艺拆分：
 all_on / all_off 等待所列数字传感器全1/全0，不一致则等。identify [识别器] 等待编号与所选任务相符。
 extend / retract [双控执行件] 伸出/缩回并等双到位。pick / place [机器人] 发取/放请求并等待机器人到达交接位。
@@ -248,7 +254,10 @@ def plan_for(raw, base, prompt, facts, answers, registry):
     used = set()
     pending = {}
     for i, op in enumerate(wf.operations, 1):
-        require(not op.source_quote or op.source_quote in prompt, f"{op.label} 的原句未在需求中找到，请核实来源")
+        require(
+            not op.source_quote or op.source_quote in prompt,
+            f"{op.label} 的原句未在需求中找到，请核实来源",
+        )
         require(op.group in groups, f"{op.label} 所在工位类型未定义")
         g = groups[op.group]
         by_id = {d["id"]: d["driver"] for d in g["devices"]}
@@ -257,7 +266,16 @@ def plan_for(raw, base, prompt, facts, answers, registry):
             f"{op.label} 的元件引用重复或不存在",
         )
         drives = [by_id[k] for k in op.devices]
-        check_types(op, drives)
+        if op.action == "invoke":
+            from .capabilities import validate
+
+            validate(op, drives[0], catalog[drives[0]]["capabilities"])
+        else:
+            require(
+                not (op.command or op.arguments or op.requires or op.feedback),
+                "仅 invoke 可指定驱动动作条件",
+            )
+            check_types(op, drives)
         used.update((op.group, k) for k in op.devices)
         actor = (op.group, op.devices[0])
         if drives[0] == "robot_job":
@@ -400,7 +418,7 @@ def alarm(component, reaction, problem="动作超时"):
     return {"component": component, "problem": problem, "reaction": reaction}
 
 
-def station_logic(group, devices, instances, reaction, selector, status):
+def station_logic(group, devices, instances, reaction, selector, status, registry=None):
     """Expand each service locally. Requests and acknowledgements are the only inter-EM writes."""
     idle = {"step": 0, "name": "等待请求", "when": []}
     steps = [idle]
@@ -454,7 +472,21 @@ def station_logic(group, devices, instances, reaction, selector, status):
                 row["when"] = monitor
             steps.append(row)
 
-        if kind in ("all_on", "all_off"):
+        if kind == "invoke":
+
+            def predicate(items):
+                return " AND ".join(
+                    ("" if value else "NOT ") + actor + "." + key for key, value in items.items()
+                )
+
+            if op.requires:
+                step("核对" + op.label + "前提", predicate(op.requires))
+            from .capabilities import validate
+
+            driver = by_name[actor]["driver"]
+            args = validate(op, driver, registry[driver]["capabilities"])
+            step(op.label, predicate(op.feedback), [invoke(actor, op.command, *args)])
+        elif kind in ("all_on", "all_off"):
             prefix = "NOT " if kind == "all_off" else ""
             step(
                 op.label,
@@ -513,7 +545,13 @@ def station_logic(group, devices, instances, reaction, selector, status):
                     signal = inst["io"][dev]["i_rRaw"]
                     samples.append(assign(var, "IO." + signal))
                     variables[var] = "Real"
-                variables.update(Sampling="Bool", SampleReady="Bool", SampleTask="DInt")
+                variables.update(
+                    Sampling="Bool",
+                    SampleReady="Bool",
+                    SampleTask="DInt",
+                    SampleComplete="Bool",
+                    SampleValid="Bool",
+                )
                 for name, ty in variables.items():
                     status[sid + "_" + name] = {
                         "type": ty,
@@ -521,14 +559,27 @@ def station_logic(group, devices, instances, reaction, selector, status):
                         "label": name,
                         "owner_station": sid,
                     }
-                reset = [assign("SampleReady", False)]
-                finish = [assign("Sampling", False), assign("SampleReady", True)]
+                reset = [
+                    assign(name, False) for name in ("SampleReady", "SampleValid", "SampleComplete")
+                ]
+                finish = [
+                    assign("Sampling", False),
+                    assign("SampleComplete", True),
+                    assign("SampleReady", "SampleValid"),
+                ]
             step("等待作业许可", actor + ".CanAccept", reset)
             step(op.label, actor + ".Running", [invoke(actor, "RunJob", "Host.JobNo", 1)])
             step(
                 "作业中同步采集" if samples else "等待作业完成",
                 actor + ".Done",
-                [assign("Sampling", True), assign("SampleTask", "Host.TaskNo"), *samples]
+                [
+                    assign("Sampling", True),
+                    assign("SampleReady", False),
+                    assign("SampleComplete", False),
+                    assign("SampleValid", True),
+                    assign("SampleTask", "Host.TaskNo"),
+                    *samples,
+                ]
                 if samples
                 else [],
                 monitor=[when(actor + ".Running", do=samples)] if samples else [],
@@ -545,8 +596,11 @@ def station_logic(group, devices, instances, reaction, selector, status):
             }
         )
         drop.append(assign(ack, False))
-    if variables:
-        drop.append(assign("Sampling", False))
+    if "Sampling" in variables:
+        drop.extend(
+            assign(name, False)
+            for name in ("Sampling", "SampleReady", "SampleValid", "SampleComplete")
+        )
     return {"steps": steps + stop_steps(drop, reaction), "vars": variables, "guards": guards}
 
 

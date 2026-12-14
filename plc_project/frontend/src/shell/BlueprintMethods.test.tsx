@@ -6,7 +6,7 @@ it("shows unknowns distinctly from a delayed release and a later mismatch alarm"
   const outcome = {
     first_ms: { either: 300, both: null, mismatch: 2000 },
     divergence_ms: 300,
-    intervals: [{ either: null, both: null, mismatch: null, end_ms: 500 }],
+    intervals: [{ label:"未采样", a:null, b:false, duration_ms:500, either: null, both: null, mismatch: null, end_ms: 500 }],
   };
   const html = renderToStaticMarkup(<PredicateComparison target={{
     station:"ST60", name:"工具位", step:205, caption:"取走", expression:"NOT InPlace",

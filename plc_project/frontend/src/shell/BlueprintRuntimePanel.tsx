@@ -290,7 +290,7 @@ export function BlueprintRuntimePanel({
     runtime.requestDownload(
       target === "device"
         ? { jobId: selectedJobId, target, targetAddress, pcInterface: pcInterface.trim() }
-        : { jobId: selectedJobId, target },
+        : { jobId: selectedJobId, target,instanceName:held?.name },
     );
 
   return (
@@ -366,21 +366,21 @@ export function BlueprintRuntimePanel({
               <>
                 <label className="bp-field">
                   <span>PLC 地址（IP）</span>
-                  <input value={targetAddress} disabled={working} placeholder="192.168.0.1" onChange={(e) => setTargetAddress(e.target.value)} />
+                  <input value={targetAddress} disabled={working||!!pending} placeholder="请填写已审查的地址" onChange={(e) => setTargetAddress(e.target.value)} />
                 </label>
                 <label className="bp-field">
                   <span>本机网卡名（可选，多网卡时填）</span>
-                  <input value={pcInterface} disabled={working} placeholder="留空自动选择" onChange={(e) => setPcInterface(e.target.value)} />
+                  <input value={pcInterface} disabled={working||!!pending} placeholder="留空自动选择" onChange={(e) => setPcInterface(e.target.value)} />
                 </label>
               </>
             )}
             <button
               type="button"
               className="bp-primary"
-              disabled={working || pending !== null || !selectedJobId || (target === "plcsim" && sim.tone !== "ok") || addressNeeded}
+              disabled={working || pending !== null || !selectedJobId}
               onClick={requestDownload}
             >
-              下载到 PLC…
+              {runtime.working==="preflight"?"正在核对…":"检查交付条件（不下载）"}
             </button>
           </div>
 
@@ -438,19 +438,33 @@ export function BlueprintRuntimePanel({
           </div>
         </div>
 
-        {pending && (
+        {pending?.review?.blockers.length ? (
+          <section className="bp-card" aria-label="交付检查结果">
+            <strong>未满足交付条件 · 没有执行下载</strong>
+            <p>{pending.target==="device"?"真机":"仿真"} · 版本 {pending.review.spec_hash.slice(0,12)} · 构建 {pending.jobId.slice(0,12)}</p>
+            <ul>{pending.review.blockers.map(x=><li key={x}>{x}</li>)}</ul>
+            {pending.review.unbound.length>0&&<details><summary>待绑信号 · {pending.review.unbound.length}</summary>{pending.review.unbound.join("、")}</details>}
+            {pending.review.notices.map(x=><small key={x}>{x}</small>)}
+            <button onClick={runtime.cancelDownload}>关闭检查结果</button>
+          </section>
+        ) : pending && (
           <div className="bp-runtime-confirm" role="dialog" aria-label="确认下载">
             <div>
               <strong>确认下载？</strong>
+              {pending.review&&<>
+                <p>版本 {pending.review.spec_hash.slice(0,12)} · 源码 {pending.review.source.slice(0,12)} · 归档 {pending.review.archive.slice(0,12)}</p>
+                <p>范围 {pending.review.digest.slice(0,16)} · 5 分钟内单次有效</p>
+                {pending.review.notices.map(x=><p key={x}>{x}</p>)}
+              </>}
               <p>
                 将把构建 <code>{confirmJob?.job_id.slice(0, 12) || pending.jobId.slice(0, 12)}</code>
                 {confirmJob?.version_label ? `（${confirmJob.version_label}）` : ""} 的程序与硬件组态写入{" "}
-                <b>{downloadTargetText(pending.target, pending.targetAddress || "", held?.name)}</b>，目标上原有的程序会被覆盖。
+                <b>{downloadTargetText(pending.target, pending.targetAddress || "", pending.instanceName||held?.name)}</b>，目标上原有的程序会被覆盖。
               </p>
               <p className="bp-muted">目标设备上的“信任/允许”弹窗仍需你在 PLCSIM 或 TIA Portal 里亲自确认。</p>
             </div>
             <div className="bp-card__actions">
-              <button type="button" className="bp-primary" disabled={working} onClick={() => void runtime.confirmDownload()}>
+              <button type="button" className="bp-primary" disabled={working||!pending.review?.ticket||pending.review.spec_hash!==confirmJob?.spec_hash||addressNeeded||(pending.target==="plcsim"&&held?.name!==pending.instanceName)} onClick={() => void runtime.confirmDownload()}>
                 确认下载
               </button>
               <button type="button" disabled={working} onClick={runtime.cancelDownload}>

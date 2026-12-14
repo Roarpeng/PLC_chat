@@ -402,7 +402,13 @@ export function fetchOnlineScan(projectId: string, jobId: string): Promise<unkno
   return runtimePayload<unknown>([projectPath(projectId, "online"), "scan"].join("/") + "?" + query);
 }
 
+export type DeliveryReview={project_id:string;job_id:string;spec_hash:string;source:string;archive:string;digest:string;unbound:string[];blockers:string[];notices:string[];ticket?:string;expires_in?:number};
+export function reviewDelivery(projectId:string, body:Omit<DownloadToPlcBody,"confirm">):Promise<DeliveryReview>{
+ return runtimePayload<DeliveryReview>(projectPath(projectId,"delivery-check"),post(body));
+}
 export interface DownloadToPlcBody {
+  ticket?:string;
+  instance_name?:string;
   job_id: string;
   /** 下载会改写 PLC，只能由人触发：类型上强制调用方显式写出 confirm: true。 */
   confirm: true;

@@ -81,7 +81,7 @@ li+li{margin-top:.65em}
 <span class="key">2026.12.14　/　12 周　/　24 项任务</span>
 <h1>让另一位工程师独立交付</h1>
 <p class="lead">从 KUKA 多工具单元开始，把作者的判断做进蓝图、审查、交付和排障流程。保留当前西门子交付路径，第二个项目检验方法复用，第二个运行目标检验平台独立性。</p>
-<div class="metric"><span id="totals"></span><strong>本轮完成　设备内部蓝图重构</strong><p><a href="#T09">工艺、逻辑、时序三视图</a>已接入工作台。<a href="#T14">跨设备追踪</a>和<a href="#T18">同版本时序对照</a>在台架回放中通过。下一步核对共享资源占用、签认预期轨迹并开展<a href="#T15">独立盲测</a>。<a href="../plc_project/docs/37-device-analysis.md">查看设备分析验收记录</a></p></div>
+<div class="metric"><span id="totals"></span><strong>本轮完成　采集质量、缺测判断与交付预检</strong><p><a href="#audit-priorities">三项 P0</a> 已通过离线回归。设备能力与项目私有方法已接入工作台。下一步安排共享资源占用核验、独立盲测和方法复核。<a href="../plc_project/docs/38-audit-remediation.md">审查本轮验证记录</a></p></div>
 <table aria-label="设备内部蓝图重构验收">
 <thead><tr><th>本轮交付</th><th>状态</th><th>验收结果</th></tr></thead>
 <tbody>
@@ -91,6 +91,25 @@ li+li{margin-top:.65em}
 <tr><td><a href="#T14">跨设备等待追踪</a></td><td>已完成</td><td>从总图经请求和回执定位提供端，区分本步读取与扫描结束值。</td></tr>
 </tbody></table>
 <p class="small">以上是本轮功能验收，计入原有任务。共享资源争用实测与两种目标的时序签认仍单独跟踪。</p>
+<h2 id="audit-priorities">审核后开发顺序 · 2026-12-14</h2>
+<p>3 项 P0 已完成离线验收，设备能力与工程方法库的 2 项 P1 已完成首版。下列事项计入原有任务，不重复统计。</p>
+<table aria-label="审核整改">
+<thead><tr><th>优先级</th><th>工作项</th><th>验收条件</th><th>状态</th></tr></thead>
+<tbody>
+<tr id="audit-data"><td>P0</td><td>采集有效性 · T05 / T11</td><td>区分真实零值、缺测、未绑定与任务完成。必需通道缺测不能报告数据有效。</td><td>已完成 · 缺测、零值和中途丢失已回放</td></tr>
+<tr id="audit-unknown"><td>P0</td><td>缺测语义 · T14 / T18</td><td>普通等待、分支、常驻监视和嵌套动作一致处理未知。否定未知不能触发动作或误报。</td><td>已完成 · 否定未知不放行</td></tr>
+<tr id="audit-release"><td>P0</td><td>现场交付检查 · T11 / T13</td><td>离线允许预留 IO。真机交付另验版本、归档、目标、未决项和确认范围。只在隔离环境测试。</td><td>已完成 · 预检与隔离测试通过，实机未验</td></tr>
+<tr id="audit-capability"><td>P1</td><td>设备能力模型 · T09 / T19</td><td>从驱动声明读取动作、参数、反馈及实例接线，在生成和核对中复用。</td><td>首版完成 · 声明驱动的单元件调用</td></tr>
+<tr id="audit-method"><td>P1</td><td>工程方法库 · T03 / T16</td><td>按版本核对适用性、反例和结果，工程判断可转为项目私有方法，未经批准不共享。</td><td>首版完成 · 项目双路反例与显式锁定</td></tr>
+</tbody></table>
+<h2 id="next-review">下一阶段 · 设备能力、共享资源与恢复</h2>
+<table aria-label="资源与恢复开发计划">
+<thead><tr><th>关联任务</th><th>验收场景</th><th>状态</th></tr></thead>
+<tbody>
+<tr id="next-resource"><td>T09 / T14</td><td>按工站实例和步骤声明共享资源及释放条件，区分等待、占用冲突、相互等待与证据缺失。可从记录追到元器件与信号。</td><td>待开发</td></tr>
+<tr id="next-recovery"><td>T07 / T17</td><td>按任务、请求、实例及断点核对取消和恢复，拒绝旧回执、重复操作、失效版本及资源未释放时的续作。仅做离线演练。</td><td>待开发</td></tr>
+<tr id="next-method"><td>T03 / T16</td><td>将资源与恢复案例沉淀为版本化项目方法。新旧版本隔离，变更时复核依赖。</td><td>待开发</td></tr>
+</tbody></table>
 <div class="gates">
 <a href="#m1"><b class="key">M1　·　第 4 周</b><strong>三条工程方法可复现</strong><span>同事能独立解释反例，关键决策可追溯到步骤和信号。</span></a>
 <a href="#m2"><b class="key">M2　·　第 8 周</b><strong>首个项目可交接</strong><span>同事完成需求变更、V19 离线交付与诊断演练，留下可复核的证据。</span></a>
@@ -254,7 +273,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T16">
 <h4><span class="key">T16</span>　发布方法改进并锁定旧版<span class="state partial">进行中</span></h4>
-<p class="progress">可比较新旧方法字段，显式提交升级并保留旧版。测试库已验证 v1 到 v2 的隔离和回放，正式案例发布仍需真实求助记录及复核。</p>
+<p class="progress">项目私有双路反例支持保存草案、复核批准、显式锁定和判据漂移检查。可比较新旧方法字段，升级时保留旧版。测试库已验证 v1 到 v2 的隔离和回放，正式案例发布仍需真实求助记录及复核。</p>
 <div class="meta"><span>工艺 / 网关</span><span>依赖 <a href="#T15">T15</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-02">AC-02</a>、<a href="af_plc_blueprint_requirements.html#AC-08">AC-08</a></span></div>
 <p>将一次真实求助或反例转成可复用规则，先去除客户标识并核实权限，复核后发新版本。旧项目显式选择升级并展示行为差异，保留回退快照。</p>
 <p class="pass"><strong>验收　</strong>从新项目复用新版方法，旧快照仍可回放。交接失败则先修复再复测。产品试点与实机调试分别签收。</p>
@@ -365,6 +384,7 @@ li+li{margin-top:.65em}
 </section>
 <section id="baseline">
 <h2>起点与回归清单</h2>
+<p>2026-12-14 审核整改回归通过 265 项后端定向测试、110 项前端测试及生产构建。台架升级副本重开复编 0 错误、1 条硬件组态警告，8 个信号待绑，真机交付条件未满足。未执行 PLC 或仿真器下载。详见<a href="../plc_project/docs/38-audit-remediation.md">审核整改与离线验收</a>。</p>
 <p>2026-12-14 设备内部蓝图回归通过 122 项后端定向测试、106 项前端测试及生产构建。台架 6 组输入共 610 次扫描，未选中的工具位全程空闲，握手违规为零。<a href="../plc_project/docs/37-device-analysis.md">复查步骤与命令</a> · <a href="../plc_project/docs/36-platform-verification.md">前期离线工程记录</a></p>
 <p class="small">下表保留开工时的 161 项基线，版本为 <code>feat/v3-af-core · bd9b938</code>。本轮定向回归与基线的覆盖范围不同。</p>
 <table>

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import expr, graph
+from .capture import Observation, windows
 from .spec import AlarmRef, Handler, Statement, Station, Workspace, alarm_reaction
 
 
@@ -36,6 +37,7 @@ class Scan:
     tool_on: bool = False
     condition: dict[str, Any] | None = None
     ports: dict[str, Any] = field(default_factory=dict)
+    capture: dict[str, Any] | None = None
 
 
 def _host_label(ws: Workspace) -> str:
@@ -144,6 +146,9 @@ class StationReplay:
         self.wait_elapsed_ms = 0
         self.request_id = 0
         self.trace: list[Scan] = []
+        self.windows = windows(ws, self.station)
+        self.capture: Observation | None = None
+        self.provided_ports: set[str] = set()
         # 和生成的步序一致：到了这几个步骤，之前没返回的调用全部作废
         self._landing = {self.station.initial_step}
         if graph.has_fault_step(self.station):
@@ -157,12 +162,14 @@ class StationReplay:
         if name == "StepState":
             return 2 if self.step == self.station.fault_step else 0 if self.step == self.station.initial_step else 1
         if name == "Host":
-            return self.host.get(member or "", False)
+            return self.host.get(member or "")
         if name == "Param":
             return self._value(self.params[member or ""])
         if name == "IO":
-            return self.status.get(f"IO.{member}", False)
+            return self.status.get(f"IO.{member}")
         if name == "Port":
+            if self.station.ports[member].direction == "in" and member not in self.provided_ports:
+                return None
             return self.ports[member or ""]
         if name in self.vars and member is None:
             return self.vars[name]
@@ -170,7 +177,7 @@ class StationReplay:
         key = f"{name}{suffix}.{member}" if member else name + suffix
         if key == "Req.Id":
             return self.request_id
-        return self.status.get(key, False)
+        return self.status.get(key)
 
     def _eval(self, node: tuple) -> Any:
         kind = node[0]
@@ -185,16 +192,30 @@ class StationReplay:
             return self._ref(node[1], node[2], node[3])
         if kind == "un":
             value = self._eval(node[2])
+            if value is None:
+                return None
             return not value if node[1] == "NOT" else -value
         _, op, left, right = node
         a, b = self._eval(left), self._eval(right)
+        if op == "AND" and any(x is not None and not x for x in (a, b)):
+            return False
+        if op == "OR" and any(x is not None and bool(x) for x in (a, b)):
+            return True
+        if a is None or b is None or (op == "/" and b == 0):
+            return None
         return {
-            "OR": lambda: bool(a or b), "AND": lambda: bool(a and b),
-            "=": lambda: a == b, "<>": lambda: a != b,
-            "<": lambda: a < b, "<=": lambda: a <= b,
-            ">": lambda: a > b, ">=": lambda: a >= b,
-            "+": lambda: a + b, "-": lambda: a - b,
-            "*": lambda: a * b, "/": lambda: a / b,
+            "OR": lambda: bool(a or b),
+            "AND": lambda: bool(a and b),
+            "=": lambda: a == b,
+            "<>": lambda: a != b,
+            "<": lambda: a < b,
+            "<=": lambda: a <= b,
+            ">": lambda: a > b,
+            ">=": lambda: a >= b,
+            "+": lambda: a + b,
+            "-": lambda: a - b,
+            "*": lambda: a * b,
+            "/": lambda: a / b,
         }[op]()
 
     def _value(self, value: Any) -> Any:
@@ -224,14 +245,24 @@ class StationReplay:
                     add(key)
             elif name == "Port" and member:
                 port = self.station.ports.get(member)
-                if port is not None and port.direction == "in" and member not in provided_ports:
+                if (
+                    port is not None
+                    and port.direction == "in"
+                    and (member not in provided_ports or self.ports.get(member) is None)
+                ):
                     add(f"Port.{member}")
             elif name == "Host" and member:
-                if member not in provided_host:
+                if member not in provided_host or self.host.get(member) is None:
                     add(f"Host.{member}")
             elif name == "Param" and member:
                 if member not in self.params or self.params[member] is None:
                     add(f"Param.{member}")
+            elif name in self.vars and member is None and self.vars[name] is None:
+                add(name)
+            elif (
+                name in {"Alarm", "Req"} and member and self._ref(name, index_node, member) is None
+            ):
+                add(f"{name}.{member}")
             elif name in self.station.devices and member:
                 if index_node is not None:
                     try:
@@ -255,7 +286,8 @@ class StationReplay:
     ) -> dict[str, Any]:
         missing = self._missing_refs(expression, provided_host, provided_ports)
         providers = _providers(self.ws, self.station.station, expression)
-        observed = None if missing else bool(self._value(expression))
+        value = self._value(expression)
+        observed = None if value is None else bool(value)
         return {
             "expression": expression,
             "expected": expected,
@@ -284,6 +316,10 @@ class StationReplay:
                 }
                 if statement.index is not None:
                     call["index"] = self._value(statement.index)
+                if None in call["args"] or ("index" in call and call["index"] is None):
+                    raise ValueError(
+                        f"{self.station.station} 第 {self.step} 步 {statement.call} 缺少参数或实例编号"
+                    )
                 actions.append(call)
                 if statement.call == "Req.New":
                     self.request_id += 1
@@ -311,15 +347,26 @@ class StationReplay:
         actions: list[dict[str, Any]],
         return_step: int | None = None,
     ) -> str:
+        undecided = False
         for handler in handlers:
-            if not self._value(handler.if_):
+            value = self._value(handler.if_)
+            if value is None:
+                undecided = True
+                continue
+            if not value or (undecided and handler.if_.strip().upper() == "TRUE"):
                 continue
             self._statements(handler.do, actions)
-            alarm = f"{handler.alarm.component}/{handler.alarm.problem}" if handler.alarm is not None else ""
+            alarm = (
+                f"{handler.alarm.component}/{handler.alarm.problem}"
+                if handler.alarm is not None
+                else ""
+            )
             if handler.call is not None:
                 ret = handler.return_ if handler.return_ is not None else return_step
                 if ret is None:
-                    raise ValueError(f"{self.station.station}: handler call {handler.call} missing return step")
+                    raise ValueError(
+                        f"{self.station.station}: handler call {handler.call} missing return step"
+                    )
                 if len(self.stack) >= 4:
                     raise ValueError("return stack overflow")
                 self.stack.append(ret)
@@ -343,6 +390,7 @@ class StationReplay:
             raise ValueError("dt_ms must be positive")
         self.status = dict(status or {})
         provided_ports: set[str] = set()
+        self.provided_ports = provided_ports
         for name, value in (ports or {}).items():
             if name not in self.station.ports or self.station.ports[name].direction != "in":
                 raise ValueError(f"unknown input port: {name}")
@@ -353,7 +401,9 @@ class StationReplay:
         self.host = {**levels}
         for edge in ("Start", "Cancel", "Reset"):
             high = bool(levels.get(edge, False))
-            self.host[edge] = high and not self.previous_host.get(edge, False)
+            if levels.get(edge) is not None:
+                self.host[edge] = high and not self.previous_host.get(edge, False)
+            # An omitted pulse is not held into the next scan. The contact itself remains unknown.
             self.previous_host[edge] = high
 
         if self.step in self._landing:
@@ -378,7 +428,10 @@ class StationReplay:
             for h in current.when
         ]
         guard_details = (
-            [{"if": g.if_, **self._inspect_condition(g.if_, provided_host, provided_ports)} for g in self.station.guards]
+            [
+                {"if": g.if_, **self._inspect_condition(g.if_, provided_host, provided_ports)}
+                for g in self.station.guards
+            ]
             if guarded and self.station.guards
             else []
         )
@@ -387,7 +440,11 @@ class StationReplay:
             if current.after is not None
             else []
         )
-        after_providers = _providers(self.ws, self.station.station, current.after) if current.after is not None else []
+        after_providers = (
+            _providers(self.ws, self.station.station, current.after)
+            if current.after is not None
+            else []
+        )
         stable_target = (
             self._value(current.after)
             if current.after is not None
@@ -395,6 +452,16 @@ class StationReplay:
         )
 
         actions: list[dict[str, Any]] = []
+        window = self.windows.get(current.step)
+        if entered and window:
+            self.capture = Observation(window)
+            self.vars["SampleReady"] = False
+        if (
+            entered
+            and not window
+            and any(s.set == "SampleReady" and s.value is False for s in current.do)
+        ):
+            self.capture = None
         alarm = ""
         if guarded:
             alarm = self._handlers(self.station.guards, actions)
@@ -408,15 +475,26 @@ class StationReplay:
                     self._jump(self.station.sequences[current.call])
             if self.step == current.step and current.when:
                 alarm = self._handlers(current.when, actions, current.next) or alarm
-            if self.step == current.step and current.call is None and (current.next is not None or current.return_):
+            if window and self.capture and self.step == current.step:
+                self.capture.measure(self.status, self.vars, len(self.trace) + 1)
+                if "SampleValid" in self.vars:
+                    self.vars["SampleValid"] = self.capture.valid
+            if (
+                self.step == current.step
+                and current.call is None
+                and (current.next is not None or current.return_)
+            ):
                 # Missing feedback is unknown. Negating a default False would otherwise
                 # advance the step even though its diagnostic still says "unknown".
-                ready = not after_missing
+                ready = not after_missing and stable_target is not None
                 if current.wait is not None:
-                    ready = not self._missing_refs(current.wait, provided_host, provided_ports) and bool(self._value(current.wait))
+                    ready = ready and bool(self._value(current.wait))
                 self.wait_elapsed_ms = self.wait_elapsed_ms + dt_ms if ready and not entered else 0
                 if ready and not entered and self.wait_elapsed_ms >= stable_target:
                     self._statements(current.then, actions)
+                    if window and self.capture:
+                        self.capture.complete = True
+                        self.vars["SampleReady"] = self.capture.valid
                     if current.return_:
                         if not self.stack:
                             raise ValueError("return stack underflow")
@@ -431,6 +509,11 @@ class StationReplay:
                         else:
                             self._alarm_jump(current.on_timeout.alarm)
 
+        if window and self.capture and self.step != current.step and not self.capture.complete:
+            self.capture.interrupted = True
+            self.vars["Sampling"] = self.vars["SampleReady"] = False
+            if "SampleValid" in self.vars:
+                self.vars["SampleValid"] = False
         condition: dict[str, Any] | None = None
         if wait_info is not None:
             condition = {**wait_info, "step": current.step}
@@ -441,7 +524,7 @@ class StationReplay:
             if current.timeout_ms is not None:
                 condition["timeout_ms"] = current.timeout_ms
                 condition["elapsed_ms"] = self.elapsed_ms
-            if stable_target > 0:
+            if stable_target is not None and stable_target > 0:
                 condition["stable_ms"] = stable_target
                 condition["wait_elapsed_ms"] = self.wait_elapsed_ms
         elif current.after is not None:
@@ -450,7 +533,9 @@ class StationReplay:
                 "step": current.step,
                 "expression": current.after,
                 "expected": True,
-                "observed": None if after_missing else (self.wait_elapsed_ms >= stable_target and not entered),
+                "observed": None
+                if after_missing or stable_target is None
+                else (self.wait_elapsed_ms >= stable_target and not entered),
                 "missing": after_missing,
                 "providers": after_providers,
                 "target_ms": stable_target,
@@ -475,12 +560,13 @@ class StationReplay:
                         seen_prov.add(k)
                         all_providers.append(p)
             any_true = any(item["observed"] is True for item in items)
+            any_unknown = any(item["observed"] is None for item in items)
             condition = {
                 "kind": "when" if when_details else "guards",
                 "step": current.step,
                 "expression": " OR ".join(item["if"] for item in items),
                 "expected": True,
-                "observed": None if (all_missing and not any_true) else any_true,
+                "observed": None if (any_unknown and not any_true) else any_true,
                 "missing": all_missing,
                 "providers": all_providers,
             }
@@ -493,7 +579,13 @@ class StationReplay:
                 condition["elapsed_ms"] = self.elapsed_ms
 
         tool = self.station.tool
-        step_state = 2 if self.step == self.station.fault_step else 0 if self.step == self.station.initial_step else 1
+        step_state = (
+            2
+            if self.step == self.station.fault_step
+            else 0
+            if self.step == self.station.initial_step
+            else 1
+        )
         tool_on = bool(
             tool
             and step_state == 1
@@ -513,6 +605,7 @@ class StationReplay:
                 for name, port in self.station.ports.items()
                 if port.direction == "out"
             },
+            self.capture.report() if self.capture else None,
         )
         self.trace.append(result)
         return result

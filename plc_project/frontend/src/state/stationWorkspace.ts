@@ -342,7 +342,7 @@ export interface NativeJob {
     archive_sha256?: string; source_sha256?: string; spec_hash?: string; error?: string; io_binding?: string; runtime?: string };
 }
 /** 回放/在线监控共用的“一个工站一个扫描周期”的状态。blocked 只在在线快照里有（网关按“步在跑、等待条件为假”算出）。 */
-export interface ReplayScan { step: number; name: string; state: string; alarm: string; tool_on: boolean; actions: { call: string; args: unknown[]; index?: number }[]; blocked?: boolean; observations?: Record<string,unknown>; evaluated_step?:number }
+export interface ReplayScan { capture?: import("../shell/CaptureQuality").Capture; step: number; name: string; state: string; alarm: string; tool_on: boolean; actions: { call: string; args: unknown[]; index?: number }[]; blocked?: boolean; observations?: Record<string,unknown>; evaluated_step?:number }
 export interface ReplayResult { spec_hash: string; station: string; final_step: number; vars: Record<string, unknown>; trace: ReplayScan[] }
 
 function toDiagnostic(raw: unknown): BlueprintDiagnostic | null {

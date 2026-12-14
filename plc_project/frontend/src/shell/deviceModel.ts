@@ -39,10 +39,11 @@ export function read(node: ConditionTree, values: Values): unknown {
     return Number.isFinite(+node[1]) ? +node[1] : null;
   }
   const a = read(node[2], values);
-  if (a == null) return null;
-  if (node[0] === "un") return node[1] === "NOT" ? !a : -Number(a);
+  if (node[0] === "un") return a == null ? null : node[1] === "NOT" ? !a : -Number(a);
   const b = read(node[3], values);
-  if (b == null) return null;
+  if(node[1]==="AND" && ((a!=null&&!a)||(b!=null&&!b)))return false;
+  if(node[1]==="OR" && (a||b))return true;
+  if(a==null||b==null)return null;
   switch (node[1]) {
     case "AND":
       return !!a && !!b;
@@ -181,6 +182,20 @@ export function refsAt(st: BlueprintStation, step: StationStep, v: Values = {}) 
   const expressions = [step.wait, ...(step.when ?? []).map((h) => h.if)];
   return [...new Set(expressions.flatMap((exp) => (exp ? references(st.condition_trees?.[exp], v) : [])))];
 }
+/** Stable lanes include required but completely absent channels. */
+export function traceKeys(frames:Frame[],sid:string){
+  const keys=new Set<string>();
+  for(const frame of frames){
+    const sample=frame.stations[sid];
+    for(const name of sample?.capture?.channels??[])keys.add("IO."+name);
+  }
+  for(const frame of frames){
+    const sample=frame.stations[sid];
+    for(const name of Object.keys(sample?.observations??{}))keys.add(name);
+  }
+  return [...keys]
+}
+
 export function valuesAt(frame: Frame | undefined, sid: string): Values {
   const state = frame?.stations[sid];
   if (!state) return {};

@@ -1001,7 +1001,7 @@ def resolve_nl_intent(
         "import_files", "restore", "edit_step", "insert_step", "delete_step",
         "reorder_steps", "set_step_exits", "link", "unlink", "update_link", "upsert_port",
         "delete_port", "upsert_handshake", "delete_handshake", "bind_io",
-        "add_device", "update_device", "reserve_position", "monitor_endpoint", "pin_methods", "simple_transfer", "batch",
+        "add_device", "update_device", "reserve_position", "monitor_endpoint", "pin_methods", "simple_transfer", "capture_quality", "batch",
     }
     if kind in explicit_kinds:
         return {"status": "resolved", "operation": operation, "llm_status": llm_status()}
