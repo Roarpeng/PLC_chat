@@ -123,7 +123,10 @@ def _providers(ws: Workspace, station_id: str, expression: str) -> list[dict[str
 
 
 class StationReplay:
-    def __init__(self, ws: Workspace, station_id: str) -> None:
+    def __init__(self, ws: Workspace, station_id: str, *, managed: bool = False) -> None:
+        if ws.coordination and not managed:
+            from .spec import SpecError
+            raise SpecError("存在跨设备资源互锁，请使用全单元回放，单站无法判定许可")
         self.ws = ws
         self.station: Station = ws.stations[station_id]
         self.steps = {step.step: step for step in self.station.steps}
@@ -146,6 +149,8 @@ class StationReplay:
         self.wait_elapsed_ms = 0
         self.request_id = 0
         self.trace: list[Scan] = []
+        self.denied:set[tuple[str,int]]=set()
+        self.inhibited=False
         self.windows = windows(ws, self.station)
         self.capture: Observation | None = None
         self.provided_ports: set[str] = set()
@@ -406,6 +411,9 @@ class StationReplay:
             # An omitted pulse is not held into the next scan. The contact itself remains unknown.
             self.previous_host[edge] = high
 
+        if self.inhibited:
+            self.step=self.station.fault_step
+            self.host["Reset"]=self.host["Start"]=False
         if self.step in self._landing:
             self.stack.clear()
         current = self.steps[self.step]
@@ -489,6 +497,8 @@ class StationReplay:
                 ready = not after_missing and stable_target is not None
                 if current.wait is not None:
                     ready = ready and bool(self._value(current.wait))
+                if (self.station.station,current.step) in self.denied:
+                    ready=False
                 self.wait_elapsed_ms = self.wait_elapsed_ms + dt_ms if ready and not entered else 0
                 if ready and not entered and self.wait_elapsed_ms >= stable_target:
                     self._statements(current.then, actions)
@@ -635,9 +645,11 @@ def replay_scenario(ws: Workspace, station_id: str, scans: list[dict[str, Any]])
 
 def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
     """Route outputs after each call in the actual Unit / EM execution order."""
+    from .coordination import Coordinator
+    coordination=Coordinator(ws) if ws.coordination else None
     from .scope import station_names
     names = station_names(ws)
-    runners = {sid: StationReplay(ws, sid) for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))}
+    runners = {sid: StationReplay(ws, sid, managed=True) for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))}
     status_keys = {sid: set(runner.station.devices) | {"IO", "Alarm", "Req"} for sid, runner in runners.items()}
     bus = {
         (sid, name): False if port.type == "Bool" else 0
@@ -661,6 +673,12 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
         statuses = item.get("status", {})
         host_cmd = dict(item.get("host") or {})
         dt_ms = int(item.get("dt_ms", 100))
+        control=None
+        if coordination:
+            denied,control=coordination.tick(trace[-1]["stations"] if trace else {},host_cmd,dt_ms,item.get("resource_review") or {})
+            for runner in runners.values():
+                runner.denied=denied
+                runner.inhibited=control["locked"]
         scan_violations: dict[str, list[dict[str, Any]]] = {hs_id: [] for hs_id in ws.cell.handshakes}
 
         for sid, runner in runners.items():
@@ -810,6 +828,7 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
         trace.append({
             "scan": number,
             "dt_ms": dt_ms,
+            **({"coordination":control} if control else {}),
             "stations": states,
             "links": {key: bus[tuple(link.source.split("."))] for key, link in ws.cell.links.items()},
             "host": {"cmd": host_cmd, "status": host_sts},

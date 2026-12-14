@@ -7,7 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases, resource_review
+from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases, resource_review,coordination
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
@@ -500,6 +500,12 @@ def release_details(project_id: str, spec_hash: str) -> dict:
         return _response(bp.release_scope(project_id, spec_hash))
     except SpecError as exc:
         raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/coordination/understand")
+def understand_coordination(project_id:str,body:coordination.Understand)->dict:
+    try:return _response(coordination.understand(project_id,body))
+    except SpecError as exc:raise _blueprint_error(exc) from exc
 
 
 @router.get("/projects/{project_id}/resources")

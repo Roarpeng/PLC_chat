@@ -144,6 +144,9 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
     }
     if has_device_meta:
         cells_payload["devices"] = devices_list
+    if ws.coordination:
+        from .coordination import describe
+        cells_payload["coordination"] = describe(ws)
     files["generated/cells.json"] = json.dumps(cells_payload, ensure_ascii=False, indent=2) + "\n"
     files["generated/source-map.json"] = json.dumps(
         build_source_map(ws, files), ensure_ascii=False, indent=2,
@@ -153,6 +156,7 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
     io_binding = "pending" if any(not sg.address.strip() for sg in ws.cell.signals.values()) else "bound"
     manifest = {
         "schema": "af-manifest/1",
+        **({"coordination": cells_payload["coordination"]} if ws.coordination else {}),
         "cell": ws.cell.name,
         "spec_hash": ws.spec_hash(),
         "source_sha256": _sha256(combined_scl),

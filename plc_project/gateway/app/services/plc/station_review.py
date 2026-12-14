@@ -445,7 +445,9 @@ def overview(ws: Workspace) -> dict[str, Any]:
             out[dname] = dumped
         return out
 
+    from plc_engine.af.station.coordination import describe
     return {
+        "coordination":describe(ws),
         "name": ws.cell.name,
         "title": ws.cell.title or ws.cell.name,
         "profile": ws.cell.profile,

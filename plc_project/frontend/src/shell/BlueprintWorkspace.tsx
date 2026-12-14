@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CoordinationCard,CoordinationIntake } from "./Coordination";
 import { DeviceAnalysis, WaitingPaths } from "./DeviceAnalysis";
 import type {Frame} from "./deviceModel";
 import { type Connection } from "@xyflow/react";
@@ -1246,6 +1247,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     await makeProposalFor(project, conversation, operation);
   }
 
+  function proposeCoordination(policy:Record<string,unknown>,source:string){
+    void run(()=>makeProposal({kind:"coordinate",policy,source,prompt:"核对共享互锁、释放条件与异常复核"}))
+  }
+
   function submitPrompt() {
     if (!project || !prompt.trim()) return;
     if (activeClarify?.review) return;
@@ -2010,6 +2015,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       <main className="bp-stage">
         {activeStep === "intake" && (
           <BlueprintStepIntake
+            coordinationInput={project.spec_hash?<CoordinationIntake key={project.project_id+project.spec_hash} project={project} submit={busy||proposal?undefined:proposeCoordination}/>:undefined}
             prompt={intakePrompt}
             onPromptChange={(value) => {
               sessionStorage.setItem(`bp-intake-draft-${project.project_id}`, value);
@@ -2139,6 +2145,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </div>
               </div>
 
+              {graphProject.coordination && <CoordinationCard policy={graphProject.coordination} state={trace?.coordination}
+                frames={applicableReplay?.after.trace} seek={setScanIndex} jump={openAnalysis} />}
               {graphProject.stations.length > 0 && <details className="da-tools" key={view.station||"overview"} open={!inStation}>
                 <summary>添加元件与位置管理</summary>
                 {(() => {
@@ -2585,6 +2593,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             onDrill={(sid,no)=>{openAnalysis(sid,no);setActiveStep("blueprint")}}
             anchor={resourceAnchor?.pid===project.project_id&&resourceAnchor.hash===analysisHash?resourceAnchor:undefined}
             onAnchor={setResourceAnchor}
+            onCoordinate={busy||proposal?undefined:proposeCoordination}
             onUpgrade={()=>void run(()=>makeProposal({kind:"capture_quality",prompt:"分离采集窗口结束与数据有效状态"}))}
             onPin={expected=>void run(()=>makeProposal({kind:"pin_methods",expected,prompt:"核对并锁定现有工程方法版本"}))}
             onBuild={(targetHash,confirmation) => run(() => build(targetHash,confirmation))}

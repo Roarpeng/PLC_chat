@@ -87,6 +87,7 @@ type Options = {
 export type AnalysisAnchor = Config & { pid: string; hash: string; scan: number; report: Report };
 type Props = {
   anchor?: AnalysisAnchor;
+  onCoordinate?:(policy:Record<string,unknown>,source:string)=>void;
   initialStation?: string;
   onAnchor?: (anchor: AnalysisAnchor) => void;
   project: BlueprintRecord;
@@ -268,13 +269,23 @@ export function ResourceReview({
   setReplay,
   setIndex,
   anchor,
-  onAnchor,
+  onAnchor,onCoordinate,
   initialStation,
 }: Props) {
   const { project_id: pid, spec_hash: hash } = project;
   const [options, setOptions] = useState<Options>();
   const back = !initialStation && anchor?.pid === pid && anchor.hash === hash ? anchor : null;
+  const configured=project.project?.coordination;
+  const currentScenario=():Scenario=>({
+    ...empty(),resources:(configured?.controls??[]).map(z=>({
+      name:z.name,members:z.members.map(m=>({
+        station:m.station,request:[m.request],hold:[m.hold],
+        release:Object.fromEntries(m.contacts.map(c=>[c.key,c.expected])),
+      }))
+    }))
+  })
   const [scenario, setScenario] = useState(() => {
+    if(!back&&!initialStation&&configured)return currentScenario();
     const s = empty();
     if (initialStation) s.resources[0].members[0].station = initialStation;
     return back?.scenario ?? s;
@@ -438,7 +449,11 @@ export function ResourceReview({
         <h2>共享资源与异常恢复</h2>
         <span className="rr-badge">离线分析 · {hash.slice(0, 12)}</span>
       </div>
-      <p>根据步骤和反馈复核资源占用。声明只用于分析，不改变控制程序。逻辑冲突不能证明机械碰撞。</p>
+      <p>按扫描记录复核占用和释放。修改分析条件只影响本次推演。要写入控制程序，须另行生成草案并审查。逻辑冲突不能证明机械碰撞。</p>
+      {configured&&<div className="rr-between">
+        <span>工程已配置 {configured.controls.length} 个互斥区 · 许可与复位事件见第 ② 步回放</span>
+        <button type="button" disabled={working} onClick={()=>{update(currentScenario());setCP(null)}}>载入本版工程规则</button>
+      </div>}
       {options && (
         <fieldset disabled={working}>
           {!!options.saved.length && (
@@ -721,6 +736,14 @@ export function ResourceReview({
           )}
           {report && snapshot && (
             <>
+              {!report.hypothetical&&onCoordinate&&<details className="rr-zone"><summary>将资源声明用于蓝图与 AF 工程</summary>
+                <p>按参与方列表排序。申请步需直接转到占用步，退出且全部反馈符合才释放。异常中止全单元，经人工复核回待命，不自动续作。演练事件和断点不会写入控制程序。</p>
+                <form className="rr-tools" onSubmit={e=>{e.preventDefault();const values=new FormData(e.currentTarget);onCoordinate({resources:scenario.resources,timeout_ms:Number(values.get("timeout")),priority:"listed",recovery:"review_reset"},String(values.get("basis")))}}>
+                  <label>等待与释放超时（ms）<input required name="timeout" type="number" min={1} max={86400000}/></label>
+                  <label>编排依据<input name="basis" required maxLength={500}/></label>
+                  <button>送审资源互锁草案</button>
+                </form>
+              </details>}
               <div id="resource-results" className="rr-result">
                 <strong>
                   {report.hypothetical ? "延迟释放假设" : "原始扫描"} · #{scan}

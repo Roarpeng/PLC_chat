@@ -591,6 +591,9 @@ def call_equipment_fb(em: Em) -> str:
     args += [f"i_h_{name} := {em.out.host_level(name)}" for name in HOST_LEVEL]
     args += [f"i_p_{name} := {em.out.param(name)}" for name in ws.cell.params]
     args += [f"i_port_{name} := {em.out.port(name, False)}" for name, port in st.ports.items() if port.direction == "in"]
+    if ws.coordination:
+        from .resource_scl import ports
+        args += [f"{pin} := {value}" for pin,value in ports(ws,st.station).items()]
     body += call(f'"{names.sequence_db}"', args)
     add("")
     add("// ===== 5. 手动模式：CM 的命令改由 HMI 给 =====")
@@ -639,6 +642,9 @@ def call_equipment_fb(em: Em) -> str:
     add(f"{em.report('atInitial')} := ({step} = {st.initial_step});")
     add(f"{em.report('atAbortStep')} := ({step} = {em.abort_to});")
     add(f"{em.report('alarmActive')} := " + (f'"{names.em_alarms}".o_bActive;' if em.has_alarm else "FALSE;"))
+    if ws.coordination:
+        from .resource_scl import report_release
+        body+=report_release(em)
     add(f"{em.report('stepNo')} := {step};")
     add(f"{em.report('stepState')} := {em.seq('o_iState')};")
     add(f"{em.report('jobNo')} := {em.seq('o_iJob')};")
@@ -1054,17 +1060,23 @@ def central_functions_fb(ws: Workspace, ems: list[Em], identity: str = "") -> st
             f"{diag}.iUnitMode := {em.unit('unitMode')};",
             f"{diag}.iUnitState := {em.unit('unitState')};",
         ]
+    resource_vars=[]
+    if ws.coordination:
+        from .resource_scl import D, central
+        resource_vars,operations=central(ws,ems)
+        body+=operations
     by_sid = {em.st.station: em for em in ems}
     first = by_sid[ws.cell.host.step_station or ems[0].st.station]
     fault_op = " AND " if ws.cell.host.fault_rule == "all" else " OR "
     body += [
         "",
         "// ===== 汇总 =====",
-        "#o_bFault := " + fault_op.join(f"({em.report('stepState')} = 2)" for em in ems) + ";",
+        "#o_bFault := " + (D+"bLocked OR " if ws.coordination else "") + fault_op.join(f"({em.report('stepState')} = 2)" for em in ems) + ";",
         f"#o_iStep := {first.report('stepNo')};",
     ]
     return logic_block(f'FUNCTION_BLOCK "{CENTRAL_FB}"', [
         ("VAR_OUTPUT", [decl("o_bFault", "Bool", "单元有故障"), decl("o_iStep", "Int", "当前步骤")]),
+        ("VAR", resource_vars),
     ], body, "END_FUNCTION_BLOCK")
 
 

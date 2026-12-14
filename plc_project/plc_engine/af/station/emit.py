@@ -154,6 +154,9 @@ def compile_workspace(ws: Workspace) -> CompileResult:
     relations = frame.relations_db(ws)
     if relations is not None:
         put(f"10_Global_{RELATIONS_DB}", relations, RELATIONS_DB)
+    if ws.coordination:
+        from . import resource_scl
+        put(f"10_Global_{resource_scl.DB}",resource_scl.db(ws),resource_scl.DB)
     allocation = frame.allocation_db(ws, ems)
     if allocation is not None:
         put(f"10_Global_{ALLOCATION_DB}", allocation, ALLOCATION_DB)
@@ -248,6 +251,7 @@ def compile_workspace(ws: Workspace) -> CompileResult:
         tag_table_file = f"{TAGS_DIR}/PLC_IO.xml"
         files[tag_table_file] = tag_xml
     table = monitor_map.build(ws, ems)
+    if ws.coordination:resource_scl.monitor(ws,table)
     if endpoint:
         import hashlib
         import json

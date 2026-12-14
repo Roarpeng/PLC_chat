@@ -37,6 +37,7 @@ export interface BlueprintStepDeliveryProps {
   onGoStep: (step: "intake" | "blueprint" | "binding" | "runtime") => void;
   onPin?: (expected: unknown[]) => void;
   onUpgrade?: () => void;
+  onCoordinate?:(policy:Record<string,unknown>,source:string)=>void;
   anchor?: AnalysisAnchor;
   onAnchor?: (a: AnalysisAnchor) => void;
   onDrill?: (sid: string, step: number) => void;
@@ -62,7 +63,7 @@ export function BlueprintStepDelivery({
   onGoStep,
   onError,
   onPin,
-  onUpgrade,
+  onUpgrade,onCoordinate,
   anchor,
   onAnchor,
   onDrill,
@@ -209,6 +210,7 @@ export function BlueprintStepDelivery({
               anchor={anchor}
               onAnchor={onAnchor}
               initialStation={initialStation}
+              onCoordinate={onCoordinate}
               setReplay={onReplaysChange}
               setIndex={onScanIndexChange}
             />

@@ -375,7 +375,12 @@ def restore_project(project_id: str) -> dict[str, Any]:
 def _release_blockers(preview: dict | None) -> list[str]:
     if not preview:
         return []
+    from plc_engine.af.station.coordination import unresolved
     return [
+        f"{zone['name']} · {member['name']} 的释放反馈 {signal['key']} 缺少输入接线或来源，请先核对。"
+        for zone in (preview["project"].get("coordination") or {}).get("controls", [])
+        for member in zone["members"] for signal in member["contacts"] if unresolved(signal)
+    ] + [
         f"{station['name']}（{station['station']}）第 {step['step']} 步仍为占位节拍，请确认实际完成条件或工艺延时。"
         for station in preview["project"]["stations"] for step in station["steps"]
         if step.get("placeholder")
@@ -688,6 +693,10 @@ def _compute_graph_diff(
     removed_steps: list[dict[str, Any]] = []
     modified_steps: list[dict[str, Any]] = []
     touched_stations: set[str] = set(added_stations) | set(removed_stations)
+    # The common abort changes every EM, including non-participants.
+    if old_cell.get("coordination") != new_cell.get("coordination"):
+        touched_stations.update(old_stations)
+        touched_stations.update(new_stations)
 
     for sid in sorted(set(old_stations) & set(new_stations)):
         old_steps = {s["step"]: s for s in (old_stations[sid].get("steps") or []) if isinstance(s, dict)}
@@ -785,6 +794,9 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         return operation["files"]
     if kind == "restore":
         return version(project_id, operation["spec_hash"])["files"]
+    if kind=="coordinate":
+        from .coordination import bind
+        return bind(files,operation.get("policy"),str(operation.get("source") or ""))
     if kind == "capture_quality":
         from .quality import upgrade_sampling
         return upgrade_sampling(files)
@@ -1940,6 +1952,7 @@ def release_scope(project_id: str, spec_hash: str, *, preview=None, table=None) 
         "map_digest": _map_digest(table if table is not None else map_for_files(files)),
         "drivers": {k: v for k, v in preview["manifest"]["files"].items() if "/02_lib_" in k},
         "methods": ver.get("method_lock"),
+        **({"coordination": preview["manifest"]["coordination"]} if ws.coordination else {}),
         "unbound": sorted(k for k, v in ws.cell.signals.items() if not v.address.strip()),
         "blockers": blockers,
     }
@@ -2402,6 +2415,24 @@ def generate_blueprint(
             if refreshed != intake_session.get("preview_analysis"):
                 raise SpecError("点表或工序在预览后有变化，请重新分析。")
         effective_plan = plan_override or saved_plan
+        current_cell = yaml.safe_load(_files(root).get("cell.yaml", "")) or {}
+        if current_cell.get("coordination") and not (effective_plan or {}).get("coordination"):
+            raise SpecError("当前项目有互锁规则，重新生成前请在工艺中核对并保留这些规则")
+        from .coordination import requested
+        if (
+            (intake_session.get("spec") or {}).get("coordination")
+            or requested(prompt or intake_session.get("combined_prompt", ""))
+            or (effective_plan or {}).get("coordination")
+        ):
+            if not plan_override or not plan_override.get("coordination") or plan_override != saved_plan:
+                raise SpecError("请先核对资源预览并提交完整的已确认规划")
+            if not intake_session["spec"].get("workflow"):
+                current = blueprint_intake._build_preview_analysis(
+                    intake_session["spec"], intake_session["combined_prompt"], facts, meta["name"],
+                    blueprint_synthesizer.default_registry_text(),
+                )
+                if current != intake_session.get("preview_analysis"):
+                    raise SpecError("资源、步骤或释放反馈已变化，请重新分析。")
         effective_assumptions = assumptions if assumptions is not None else (intake_session.get("assumptions") or [])
         res = blueprint_synthesizer.synthesize_blueprint(
             str(meta.get("name") or project_id),

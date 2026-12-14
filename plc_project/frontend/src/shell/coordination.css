@@ -1,0 +1,96 @@
+.cc,
+.cc-intake {
+  border: 1px solid #ccdbe4;
+  border-radius: 6px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  background: #f7fafc;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: #173449;
+}
+.cc-evidence {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid #efc79b;
+}
+.cc-intake textarea {
+  width: 100%;
+  padding: 8px;
+  margin: 8px 0;
+}
+.cc-intake > summary,
+.cc summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.cc details {
+  background: white;
+  padding: 8px;
+  border: 1px solid #dbe3e9;
+  border-radius: 4px;
+}
+.cc-line,
+.cc-lock {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.cc-lock {
+  background: #ffecd9;
+  color: #933910;
+  padding: 10px;
+}
+.cc-line b {
+  color: #164d86;
+}
+.cc-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cc-events button {
+  color: #174872;
+  border: 1px solid #a6bed0;
+  background: white;
+  border-radius: 4px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.cc-events button:hover {
+  background: #e6f1fa;
+}
+.cc-member {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(175px, 1fr) 2fr;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #dae5ee;
+  margin-top: 8px;
+  padding: 6px 0;
+}
+.bp-root .cc button {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.bp-root .cc button:disabled {
+  opacity: 1;
+  color: #23435c;
+  cursor: default;
+}
+.cc small {
+  color: #4c6373;
+  font-size: 12px;
+}
+@media (max-width: 900px) {
+  .cc-member {
+    grid-template-columns: 1fr;
+  }
+}

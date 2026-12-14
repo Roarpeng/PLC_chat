@@ -296,6 +296,10 @@ def _step_block(s: Step, sc: Scope) -> list[str]:
                 stable = scl(s.stable, sc)
             else:
                 stable = f"T#{s.stable_ms}ms"
+        if sc.ws.coordination:
+            from .resource_scl import grant
+            permit=grant(sc.ws,st.station,s.step)
+            if permit:condition=f"({condition}) AND {permit}"
         out.append(f"    #tmp_bWaitCond := {condition};")
         out.append(f"    #tmp_tWaitPt := {stable};")
         if s.next is not None or s.return_:
@@ -352,6 +356,9 @@ def sequence_fb(ws: Workspace, st: Station, devices: dict[str, DevUse], names: N
     ]
     if st.stop_step is not None:
         inputs.append(decl("i_bStop", "Bool", f"Unit 停止：步序去步骤 {st.stop_step}"))
+    if ws.coordination:
+        from .resource_scl import ports
+        inputs += [decl(pin,"Bool","资源协调") for pin in ports(ws,st.station)]
     inputs += [decl(f"i_h_{name}", "Bool", f"{HOST_LABEL[name]}，上升沿") for name in HOST_EDGE]
     inputs += [decl(f"i_h_{name}", typ, f"上位机：任务{name}") for name, typ in HOST_LEVEL.items()]
     inputs += [decl(f"i_p_{name}", ps.type, ps.label or name) for name, ps in ws.cell.params.items()]
@@ -414,6 +421,9 @@ def sequence_fb(ws: Workspace, st: Station, devices: dict[str, DevUse], names: N
         add(f"    #stat_iStep := {st.stop_step};")
         add("END_IF;")
     # 报警把步序从序列中间带走时，返回栈里留着没用掉的返回地址。到了这几个步骤，之前的调用都已经作废
+    if ws.coordination:
+        body.extend(["IF #i_bResourceLocked THEN",f"    #stat_iStep := {abort_to};",
+                     "    #tmp_h_Reset := FALSE;", "    #tmp_h_Start := FALSE;", "END_IF;"])
     landing = sorted({st.initial_step, abort_to} | ({st.stop_step} if st.stop_step is not None else set()))
     add(f"IF {' OR '.join(f'(#stat_iStep = {n})' for n in landing)} THEN")
     add("    #stat_iRetSp := 0;")

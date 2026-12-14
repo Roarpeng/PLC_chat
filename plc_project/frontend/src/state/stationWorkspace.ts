@@ -167,6 +167,7 @@ export interface BlueprintStation extends Station {
   }>;
 }
 export interface BlueprintProject extends Omit<StationProject, "stations"> {
+  coordination?:import("../shell/Coordination").Policy;
   stations: BlueprintStation[];
   device_index?: Record<string, {
     device_id: string;
@@ -309,6 +310,7 @@ export interface CellReplay {
   trace: {
     scan: number;
     dt_ms?:number;
+    coordination?:import("../shell/Coordination").ControlState;
     stations: Record<string, ReplayScan & { condition?: ConditionTrace; ports: Record<string, unknown> }>;
     links: Record<string, unknown>;
   }[];
@@ -632,6 +634,7 @@ export interface BlueprintClarification {
 }
 
 export interface BlueprintAnalysis {
+  coordination?:import("../shell/Coordination").Policy;
   routes?: {key: number | null; calls: {station: string; title: string}[]}[];
   selector?: string;
   status: string;

@@ -133,6 +133,8 @@ def inspect(project_id: str, job_id: str, target: str, options: dict) -> dict:
     if meta.get("pending_relations"):
         blockers.append("仍有未确认的关系")
     if target == "device":
+        if ws.coordination:
+            blockers.append("资源协调与复位仅完成离线验证，尚未验收实际区域和恢复接口")
         address = options.get("target_address", "")
         try:
             check_address(address)

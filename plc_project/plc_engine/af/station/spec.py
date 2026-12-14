@@ -250,6 +250,7 @@ class CellSpec(Strict):
     safety_inputs: dict[str, str] = {}
     safety_outputs: dict[str, str] = {}
     allocations: dict[str, list[str]] = {}
+    coordination: dict[str,Any] | None = None
 
     @model_validator(mode="after")
     def _populate_link_ids(self) -> CellSpec:
@@ -988,6 +989,8 @@ class Workspace:
             graph.check_graph(st, file=self.station_files[sid])
         self._check_stations_semantics()
         self._check_handshakes_behavior()
+        from .coordination import validate
+        self.coordination=validate(self,self.cell.coordination)
 
     def _check_device_ids(self) -> None:
         """Verify global uniqueness and format of every declared physical device_id."""

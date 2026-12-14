@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, workflow
+from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, workflow,coordination
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
 from plc_engine.af.station.spec import SpecError
 
@@ -108,6 +108,8 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
         merged["stations"] = copy.deepcopy(patch["stations"])
     if isinstance(patch.get("calls"), list) and patch["calls"]:
         merged["calls"] = copy.deepcopy(patch["calls"])
+    if "coordination" in patch:
+        merged["coordination"]=copy.deepcopy(patch.get("coordination"))
     if isinstance(patch.get("workflow"), dict) and patch["workflow"]:
         merged["workflow"] = copy.deepcopy(patch["workflow"])
         merged["structure"] = "process"
@@ -303,6 +305,7 @@ def _build_preview_analysis(
     }
     raw_plan = {
         "workflow": spec.get("workflow"),
+        "coordination":spec.get("coordination"),
         "project_summary": spec.get("project_summary") or prompt_text,
         "structure": structure,
         "process": spec.get("process") or {"name": "单元调度"},
@@ -321,7 +324,7 @@ def _build_preview_analysis(
         project_name or "AF_Cell",
         registry_text,
     )
-    if normalized.get("routes"):
+    if normalized.get("routes") or normalized.get("coordination"):
         files = blueprint_synthesizer._compile_plan_to_files(normalized, registry_text, project_name)
         ws, _ = blueprint_synthesizer._verify_blueprint_files(files)
         normalized["matched_io_preview"] = [
@@ -333,6 +336,7 @@ def _build_preview_analysis(
     return {
         "status": "analyzed",
         "routes": normalized.get("routes", []),
+        **({"coordination":coordination.describe(ws)} if normalized.get("coordination") else {}),
         "selector": normalized.get("selector"),
         "source": "llm",
         "project_summary": normalized["project_summary"],
@@ -456,7 +460,7 @@ def run_intake_turn(
         '  "ready_to_generate": false\n'
         "}"
     )
-    system_prompt += workflow.INSTRUCTIONS
+    system_prompt += workflow.INSTRUCTIONS + coordination.INSTRUCTIONS
     user_payload = json.dumps(
         {
             "current_spec": session.get("spec") or _default_spec(),
@@ -551,6 +555,8 @@ def run_intake_turn(
     try:
         if session["turn_count"] > 1 and merged_spec.get("workflow") and not (parsed.get("spec_patch") or {}).get("workflow"):
             raise SpecError("补充条件尚未合入现有工序，请重新核对完整流程。")
+        if coordination.requested(combined_prompt) and not merged_spec.get("coordination"):
+            raise SpecError("共享资源或恢复约束尚未落实，请明确区域、参与方、申请与占用步骤、释放反馈、优先级、时限和复位策略。")
         workflow.check_coverage(merged_spec, combined_prompt)
         preview_analysis = _build_preview_analysis(
             merged_spec, combined_prompt or clean_msg, facts, project_name, reg_text,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { intakeNames, intakeText } from "./stationLabels";
+import {CoordinationCard} from "./Coordination";
 import type {
   BlueprintAnalysis,
   DocKind,
@@ -98,6 +99,7 @@ export interface BlueprintStepIntakeProps {
   onAnalyze: () => Promise<void>;
   onGenerate: () => Promise<void>;
   onTransfer?: () => void;
+  coordinationInput?:React.ReactNode;
   onUploadDocument: (files: File[], docKind: DocKind) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
   onGoStep: (step: "blueprint" | "binding") => void;
@@ -120,7 +122,7 @@ export function BlueprintStepIntake({
   onRefreshLlm,
   onAnalyze,
   onGenerate,
-  onTransfer,
+  onTransfer,coordinationInput,
   onUploadDocument,
   onDeleteDocument,
   onGoStep,
@@ -140,6 +142,8 @@ export function BlueprintStepIntake({
   const interviewMode = Boolean(onIntakeTurn || intakeSession);
   const blockingGaps = intakeSession?.blocking_gaps ?? [];
   const assumptions = intakeSession?.assumptions ?? [];
+  const [confirmedRule,confirmRule]=useState("");
+  const activeRule=analysis?.coordination?JSON.stringify(analysis.coordination):"";
   const canGenerate = interviewMode
     ? !llmUnconfigured && !prompt.trim() && Boolean(intakeSession?.ready_to_generate) && blockingGaps.length === 0
     : !llmUnconfigured && Boolean(prompt.trim());
@@ -310,6 +314,11 @@ export function BlueprintStepIntake({
           />
         </label>
 
+        {coordinationInput}
+        {analysis?.coordination&&<>
+           <CoordinationCard policy={analysis.coordination}/>
+           <label><input type="checkbox" checked={activeRule===confirmedRule} onChange={e=>confirmRule(e.target.checked?activeRule:"")}/> 我已核对互斥区、优先级、释放条件与复核复位策略</label>
+        </>}
         {onTransfer && !hasBlueprint && !documents.length && !intakeSession?.turn_count && <details>
           <summary>只验证两站交接</summary>
           <p>例如「上料站发出就绪请求后，加工站接收并回执」。启动上升沿发起请求，收到应答后撤销，双方复位后再接单。包含设备动作或异常分支时请使用工艺分析。</p>
@@ -353,7 +362,7 @@ export function BlueprintStepIntake({
           <button
             type="button"
             className="bp-primary"
-            disabled={busy || !canGenerate}
+            disabled={busy || !canGenerate || !!activeRule&&activeRule!==confirmedRule}
             title={
               llmUnconfigured
                 ? "请先配置 LLM"

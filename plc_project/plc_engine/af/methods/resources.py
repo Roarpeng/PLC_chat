@@ -174,7 +174,7 @@ def signature(ws, scenario, devices=None):
         [
             definitions,
             scenario.model_dump(),
-            ws.cell.model_dump(mode="json", exclude={"method_lock"}),
+            ws.cell.model_dump(mode="json", exclude={"method_lock","coordination"} if not ws.cell.coordination else {"method_lock"}),
             ws.registry.model_dump(mode="json"),
         ]
     )

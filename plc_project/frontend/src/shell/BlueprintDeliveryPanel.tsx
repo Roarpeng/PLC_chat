@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { blueprintApi } from "../state/stationWorkspace";
+import { CoordinationCard, type Policy } from "./Coordination";
 
 type Scope = {
+  coordination?: Policy;
   project_id: string;
   spec_hash: string;
   head: string;
@@ -237,6 +239,7 @@ export function BlueprintDeliveryPanel({
             <h3>
               {project.name} · {buildingCurrent ? "当前版本" : "历史版本"} {short(targetHash)}
             </h3>
+            {review.coordination && <CoordinationCard policy={review.coordination} />}
             <p>
               离线构建 · {Object.values(review.target).join(" · ")} · {review.generator}
             </p>

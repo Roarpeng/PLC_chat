@@ -81,7 +81,7 @@ li+li{margin-top:.65em}
 <span class="key">2026.12.14　/　12 周　/　24 项任务</span>
 <h1>让另一位工程师独立交付</h1>
 <p class="lead">从 KUKA 多工具单元开始，把作者的判断做进蓝图、审查、交付和排障流程。保留当前西门子交付路径，第二个项目检验方法复用，第二个运行目标检验平台独立性。</p>
-<div class="metric"><span id="totals"></span><strong>本轮完成　资源与恢复离线分析</strong><p>在<a href="#next-review">同版回放</a>中核对占用、等待、冲突和异常恢复，按版本保留工程方法。现场共享资源归属、恢复许可与独立盲测仍待验。<a href="../plc_project/docs/39-resource-recovery.md">查看台架演练</a> · <a href="../plc_project/docs/38-audit-remediation.md">上轮审核整改</a></p></div>
+<div class="metric"><span id="totals"></span><strong>本轮完成　工艺约束生成 AF 互锁</strong><p>在<a href="#next-review">同版回放</a>中核对占用、等待、冲突和异常恢复，按版本保留工程方法。现场共享资源归属、恢复许可与独立盲测仍待验。<a href="../plc_project/docs/40-coordination.md">查看台架互锁验收</a> · <a href="../plc_project/docs/38-audit-remediation.md">上轮审核整改</a></p></div>
 <table aria-label="设备内部蓝图重构验收">
 <thead><tr><th>本轮交付</th><th>状态</th><th>验收结果</th></tr></thead>
 <tbody>
@@ -106,6 +106,8 @@ li+li{margin-top:.65em}
 <table aria-label="资源与恢复开发计划">
 <thead><tr><th>关联任务</th><th>验收场景</th><th>状态</th></tr></thead>
 <tbody>
+<tr id="next-coordination"><td>T07 / T09 / T14 / T17</td><td>工艺访谈与已有蓝图支持互斥区、实例优先级、许可步骤和退出反馈。全单元回放追查等待、中止与复核。<a href="../plc_project/docs/40-coordination.md">查看台架 9ab7d775b010 的离线验证</a>。</td><td>已完成 · AF 生成、V19 离线归档与复编</td></tr>
+<tr><td>后续验证</td><td>核对真实区域边界、手动模式与复位接口，补齐接线，采集控制器逐扫描时序并与回放对照。</td><td>待现场验证</td></tr>
 <tr id="next-resource"><td>T09 / T14</td><td>按工站实例和步骤声明共享资源及释放条件，区分等待、占用冲突、相互等待与证据缺失。可从记录追到元器件与信号。</td><td>已完成 · 离线占用与冲突分析</td></tr>
 <tr id="next-recovery"><td>T07 / T17</td><td>按任务、请求、实例及断点核对取消和恢复，拒绝旧回执、重复操作、失效版本及资源未释放时的续作。仅做离线演练。</td><td>已完成 · 断点复核与七类反例</td></tr>
 <tr id="next-method"><td>T03 / T16</td><td>将资源与恢复案例沉淀为版本化项目方法。新旧版本隔离，变更时复核依赖。</td><td>已完成 · 项目方法草案与版本隔离</td></tr>
@@ -384,6 +386,7 @@ li+li{margin-top:.65em}
 </section>
 <section id="baseline">
 <h2>起点与回归清单</h2>
+<p>2026-12-14 互锁生成回归通过 287 项后端定向测试、112 项前端测试和生产构建，两套回放共 262 帧重算一致。台架故障回放在第 54 次扫描排队，第 97 次中止，第 101 次拒绝旧轮次，第 103 次复核后回待命。V19 初编和重开复编均为 0 错误，分别有 11 条与 1 条警告。保留 8 个待绑信号，无真机和仿真下载。</p>
 <p>2026-12-14 资源与恢复回归通过 274 项后端定向测试、110 项前端测试和生产构建。台架 3 份分析均已在重开后复算，项目方法草案未批准。无 PLC 或仿真器下载。</p>
 <p>2026-12-14 审核整改回归通过 265 项后端定向测试、110 项前端测试及生产构建。台架升级副本重开复编 0 错误、1 条硬件组态警告，8 个信号待绑，真机交付条件未满足。未执行 PLC 或仿真器下载。详见<a href="../plc_project/docs/38-audit-remediation.md">审核整改与离线验收</a>。</p>
 <p>2026-12-14 设备内部蓝图回归通过 122 项后端定向测试、106 项前端测试及生产构建。台架 6 组输入共 610 次扫描，未选中的工具位全程空闲，握手违规为零。<a href="../plc_project/docs/37-device-analysis.md">复查步骤与命令</a> · <a href="../plc_project/docs/36-platform-verification.md">前期离线工程记录</a></p>

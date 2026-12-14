@@ -1859,6 +1859,11 @@ def _build_process_plan_from_raw(
 
 
 def _normalize_llm_plan(raw_plan: dict[str, Any], prompt: str, facts: dict[str, Any] | None, answers: dict[str, Any] | None, project_name: str, registry_text: str) -> dict[str, Any]:
+    from .coordination import attach
+    return attach(_normalize_base_plan(raw_plan,prompt,facts,answers,project_name,registry_text),raw_plan,prompt)
+
+
+def _normalize_base_plan(raw_plan, prompt, facts, answers, project_name, registry_text):
     if isinstance(raw_plan, dict) and raw_plan.get("workflow"):
         from .workflow import plan_for
 
@@ -1965,6 +1970,8 @@ def _try_llm_analyze(
         '"shared": false, "stop_step": null, "devices": [{"id": "FeedCyl", "driver": "actuator_2pos", "label": "上料气缸"}]}], '
         '"safety": {"inputs": {"EStopOk": "Bool"}, "outputs": {"PlcSafeReady": "Bool"}}}'
     )
+    from .coordination import INSTRUCTIONS
+    sys_prompt+=INSTRUCTIONS+"此处 coordination 在返回对象顶层。"
     user_payload = json.dumps(
         {
             "craft_prompt": prompt,
@@ -2004,7 +2011,8 @@ def analyze_craft_requirements(
         plan = _normalize_llm_plan(llm_raw, prompt, facts, answers, project_name, reg_text)
         source = "llm"
     else:
-        plan = _deterministic_craft_plan(prompt, facts, answers, project_name=project_name, registry_text=reg_text)
+        from .coordination import attach
+        plan = attach(_deterministic_craft_plan(prompt, facts, answers, project_name=project_name, registry_text=reg_text),{},prompt)
 
     return {
         "status": "analyzed",
@@ -2258,7 +2266,13 @@ def _compile_process_plan_to_files(
     }
 
 
-def _compile_plan_to_files(
+def _compile_plan_to_files(plan,registry_text,project_name,config=None):
+    from .coordination import from_plan
+    files=_compile_base_files(plan,registry_text,project_name,config)
+    return from_plan(plan,files)
+
+
+def _compile_base_files(
     plan: dict[str, Any],
     registry_text: str,
     project_name: str,
@@ -2559,6 +2573,11 @@ def synthesize_blueprint(
         )
     )
     plan = analysis["plan"]
+    from .coordination import requested
+    if requested(prompt) and not plan.get("coordination"):
+        raise SpecError("需求包含资源或恢复约束，须先完成互锁工艺核对")
+    if plan.get("coordination") and candidate_files_override is not None:
+        raise SpecError("含资源约束的工程须从确认后的规划生成，不能以替代文件跳过校验")
     repair_log: list[str] = []
     repair_rounds = 0
     fallback_used: str | None = None
@@ -2579,7 +2598,7 @@ def synthesize_blueprint(
             ws, compiled = _verify_blueprint_files(files)
             break
         except Exception as exc:
-            if plan.get("routes"):
+            if plan.get("routes") or plan.get("coordination"):
                 raise SpecError(f"已确认工序校验失败，未替换为默认流程：{exc}", code="workflow_invalid") from exc
             repair_log.append(str(exc))
             if repair_rounds >= max_repair_rounds:
