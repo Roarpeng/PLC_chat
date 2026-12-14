@@ -81,7 +81,7 @@ li+li{margin-top:.65em}
 <span class="key">2026.12.14　/　12 周　/　24 项任务</span>
 <h1>让另一位工程师独立交付</h1>
 <p class="lead">从 KUKA 多工具单元开始，把作者的判断做进蓝图、审查、交付和排障流程。保留当前西门子交付路径，第二个项目检验方法复用，第二个运行目标检验平台独立性。</p>
-<div class="metric"><span id="totals"></span><strong>本轮完成　采集质量、缺测判断与交付预检</strong><p><a href="#audit-priorities">三项 P0</a> 已通过离线回归。设备能力与项目私有方法已接入工作台。下一步安排共享资源占用核验、独立盲测和方法复核。<a href="../plc_project/docs/38-audit-remediation.md">审查本轮验证记录</a></p></div>
+<div class="metric"><span id="totals"></span><strong>本轮完成　资源与恢复离线分析</strong><p>在<a href="#next-review">同版回放</a>中核对占用、等待、冲突和异常恢复，按版本保留工程方法。现场共享资源归属、恢复许可与独立盲测仍待验。<a href="../plc_project/docs/39-resource-recovery.md">查看台架演练</a> · <a href="../plc_project/docs/38-audit-remediation.md">上轮审核整改</a></p></div>
 <table aria-label="设备内部蓝图重构验收">
 <thead><tr><th>本轮交付</th><th>状态</th><th>验收结果</th></tr></thead>
 <tbody>
@@ -102,13 +102,13 @@ li+li{margin-top:.65em}
 <tr id="audit-capability"><td>P1</td><td>设备能力模型 · T09 / T19</td><td>从驱动声明读取动作、参数、反馈及实例接线，在生成和核对中复用。</td><td>首版完成 · 声明驱动的单元件调用</td></tr>
 <tr id="audit-method"><td>P1</td><td>工程方法库 · T03 / T16</td><td>按版本核对适用性、反例和结果，工程判断可转为项目私有方法，未经批准不共享。</td><td>首版完成 · 项目双路反例与显式锁定</td></tr>
 </tbody></table>
-<h2 id="next-review">下一阶段 · 设备能力、共享资源与恢复</h2>
+<h2 id="next-review">设备能力、共享资源与恢复 · 离线进度</h2>
 <table aria-label="资源与恢复开发计划">
 <thead><tr><th>关联任务</th><th>验收场景</th><th>状态</th></tr></thead>
 <tbody>
-<tr id="next-resource"><td>T09 / T14</td><td>按工站实例和步骤声明共享资源及释放条件，区分等待、占用冲突、相互等待与证据缺失。可从记录追到元器件与信号。</td><td>待开发</td></tr>
-<tr id="next-recovery"><td>T07 / T17</td><td>按任务、请求、实例及断点核对取消和恢复，拒绝旧回执、重复操作、失效版本及资源未释放时的续作。仅做离线演练。</td><td>待开发</td></tr>
-<tr id="next-method"><td>T03 / T16</td><td>将资源与恢复案例沉淀为版本化项目方法。新旧版本隔离，变更时复核依赖。</td><td>待开发</td></tr>
+<tr id="next-resource"><td>T09 / T14</td><td>按工站实例和步骤声明共享资源及释放条件，区分等待、占用冲突、相互等待与证据缺失。可从记录追到元器件与信号。</td><td>已完成 · 离线占用与冲突分析</td></tr>
+<tr id="next-recovery"><td>T07 / T17</td><td>按任务、请求、实例及断点核对取消和恢复，拒绝旧回执、重复操作、失效版本及资源未释放时的续作。仅做离线演练。</td><td>已完成 · 断点复核与七类反例</td></tr>
+<tr id="next-method"><td>T03 / T16</td><td>将资源与恢复案例沉淀为版本化项目方法。新旧版本隔离，变更时复核依赖。</td><td>已完成 · 项目方法草案与版本隔离</td></tr>
 </tbody></table>
 <div class="gates">
 <a href="#m1"><b class="key">M1　·　第 4 周</b><strong>三条工程方法可复现</strong><span>同事能独立解释反例，关键决策可追溯到步骤和信号。</span></a>
@@ -255,7 +255,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T14">
 <h4><span class="key">T14</span>　追踪跨设备等待和首出故障<span class="state partial">进行中</span></h4>
-<p class="progress"><strong>已完成　</strong>总图等待链可跳到设备、步骤、元器件和点表。台架回放从调度第 106 步定位到 B 位第 26 步及第二路检测。区分本步读取与扫描结束值，旧记录缺测显示未知。只读监控保留最近 200 帧，首出报警有环回测试。<br><strong>待验　</strong>AC-12 仍需匹配版本的 PLC 记录，确认同一区域争用时的占用方、未释放条件与释放后状态。</p>
+<p class="progress"><strong>已完成　</strong>总图等待链可跳到设备、步骤、元器件和点表。台架回放从调度第 106 步定位到 B 位第 26 步及第二路检测。区分本步读取与扫描结束值，旧记录缺测显示未知。只读监控保留最近 200 帧，首出报警有环回测试。<br>台架副本的交接区假设支持对比原始回放和延迟释放，第 53 次等待、第 55 次逻辑冲突均可追到设备与反馈。<br><strong>待验　</strong>AC-12 仍需匹配版本的 PLC 记录，确认同一区域争用时的占用方、未释放条件与释放后状态。</p>
 <div class="meta"><span>前端 / 网关</span><span>依赖 <a href="#T09">T09</a>、<a href="#T13">T13</a></span><span><a href="af_plc_blueprint_requirements.html#AC-04">AC-04</a>、<a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>记录带时间、来源和质量的步骤变化、占用方、命令、反馈与首出报警。沿折叠总图跳到对方步骤、实例位置和信号，区分计时推断、实测与未知。</p>
 <p class="pass"><strong>验收　</strong>双站争用时能指出持有者和未释放条件。断线、缺测、丢失瞬态不推断故障。环回复现并记录时间线，现场验收另列。</p>
@@ -273,7 +273,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T16">
 <h4><span class="key">T16</span>　发布方法改进并锁定旧版<span class="state partial">进行中</span></h4>
-<p class="progress">项目私有双路反例支持保存草案、复核批准、显式锁定和判据漂移检查。可比较新旧方法字段，升级时保留旧版。测试库已验证 v1 到 v2 的隔离和回放，正式案例发布仍需真实求助记录及复核。</p>
+<p class="progress">项目私有双路反例与资源恢复案例支持保存草案、复核批准、显式锁定和判据漂移检查。可比较新旧方法字段，升级时保留旧版。测试库已验证 v1 到 v2 的隔离和回放，正式案例发布仍需真实求助记录及复核。</p>
 <div class="meta"><span>工艺 / 网关</span><span>依赖 <a href="#T15">T15</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-02">AC-02</a>、<a href="af_plc_blueprint_requirements.html#AC-08">AC-08</a></span></div>
 <p>将一次真实求助或反例转成可复用规则，先去除客户标识并核实权限，复核后发新版本。旧项目显式选择升级并展示行为差异，保留回退快照。</p>
 <p class="pass"><strong>验收　</strong>从新项目复用新版方法，旧快照仍可回放。交接失败则先修复再复测。产品试点与实机调试分别签收。</p>
@@ -284,7 +284,7 @@ li+li{margin-top:.65em}
 <details id="w9"><summary><span class="key">W09</span><span><strong>在第二个项目检验复用</strong><span class="small">换成上料站与加工站，分清通用方法和 KUKA 专属逻辑。</span></span></summary>
 <article class="item" id="T17">
 <h4><span class="key">T17</span>　从一句话建立双站项目<span class="state partial">进行中</span></h4>
-<p class="progress">从一句话建立双站项目，两个启动周期通过。延迟、撤销、旧回执与争用已做协议反例核对，未推定设备超时和异常恢复策略。</p>
+<p class="progress">从一句话建立双站项目，两个启动周期通过。延迟、撤销、旧回执与争用已做协议反例核对，恢复核对已关联任务、请求轮次、实例与声明断点，支持取消、迟到、重复和身份错位反例。现场超时和恢复动作仍需按项目确认。</p>
 <div class="meta"><span>工艺 / 前端</span><span>依赖 <a href="#T16">T16</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>用“上料就绪后加工站接单并回执”建立独立工程。确认请求保持、复位、重入、超时及资源释放。复用至少一条已发布规则，并展示不适用规则的排除原因。</p>
 <p class="pass"><strong>验收　</strong>持续请求只启动一次，复位后能接收下一单。重放延迟、取消、旧回执和资源争用。项目中没有 KUKA 专用名称、地址或任务默认值。</p>
@@ -384,6 +384,7 @@ li+li{margin-top:.65em}
 </section>
 <section id="baseline">
 <h2>起点与回归清单</h2>
+<p>2026-12-14 资源与恢复回归通过 274 项后端定向测试、110 项前端测试和生产构建。台架 3 份分析均已在重开后复算，项目方法草案未批准。无 PLC 或仿真器下载。</p>
 <p>2026-12-14 审核整改回归通过 265 项后端定向测试、110 项前端测试及生产构建。台架升级副本重开复编 0 错误、1 条硬件组态警告，8 个信号待绑，真机交付条件未满足。未执行 PLC 或仿真器下载。详见<a href="../plc_project/docs/38-audit-remediation.md">审核整改与离线验收</a>。</p>
 <p>2026-12-14 设备内部蓝图回归通过 122 项后端定向测试、106 项前端测试及生产构建。台架 6 组输入共 610 次扫描，未选中的工具位全程空闲，握手违规为零。<a href="../plc_project/docs/37-device-analysis.md">复查步骤与命令</a> · <a href="../plc_project/docs/36-platform-verification.md">前期离线工程记录</a></p>
 <p class="small">下表保留开工时的 161 项基线，版本为 <code>feat/v3-af-core · bd9b938</code>。本轮定向回归与基线的覆盖范围不同。</p>

@@ -42,10 +42,27 @@ def applicable(checks, item):
 
 def blockers(ws, methods):
     bound = [m for m in methods if m["definition"].get("binding")]
+    from plc_engine.af.methods.resources import ResourceCase, signature
+
+    problems = []
+    for item in methods:
+        definition = item["definition"]
+        if definition["check"] != "resource_recovery/1":
+            continue
+        for raw in definition["cases"]:
+            case = ResourceCase.model_validate(raw)
+            try:
+                matches = signature(ws, case.scenario) == case.fingerprint
+            except SpecError:
+                matches = False
+            if not matches:
+                problems.append(
+                    f"资源方法 {definition['title']} 的设备、接口或步骤已有变化，请重新复核"
+                )
     if not bound:
-        return []
+        return problems
     checks = feedback.targets(ws)
-    return [
+    return problems + [
         f"工程方法 {item['definition']['title']} 的步骤、接线或判据已变化，请重新审查"
         for item in bound
         if not applicable(checks, item)
@@ -132,6 +149,25 @@ def approve(pid, body: Approval):
             or bp._read(root / "head.json")["spec_hash"] != body.spec_hash
         ):
             raise SpecError("方法或项目版本已变化，请重新生成草案")
+        if rule.check == "resource_recovery/1":
+            from .resource_review import Review, analyze
+
+            for case in rule.cases:
+                current = analyze(
+                    pid,
+                    Review(
+                        spec_hash=body.spec_hash,
+                        replay_id=case.replay_id,
+                        scenario=case.scenario,
+                        checkpoint=case.checkpoint,
+                        expected_digest=saved["outcome"]["digest"],
+                    ),
+                )
+                if (
+                    current["evidence_hash"] != case.evidence_hash
+                    or current["fingerprint"] != case.fingerprint
+                ):
+                    raise SpecError("原始证据或设备能力已变化，请重新分析")
         dest = root / "methods" / f"{rule.id}.v{rule.version}.json"
         if dest.exists() or not dest.resolve().is_relative_to(root.resolve()):
             raise SpecError("该版本已存在或目录无效")

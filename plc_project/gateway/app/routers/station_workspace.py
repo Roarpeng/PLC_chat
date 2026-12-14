@@ -7,7 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases
+from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases, resource_review
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import station_workspace as svc
@@ -498,6 +498,38 @@ def copy_blueprint(project_id: str, body: NativeIn) -> dict:
 def release_details(project_id: str, spec_hash: str) -> dict:
     try:
         return _response(bp.release_scope(project_id, spec_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/resources")
+def resource_options(project_id: str, spec_hash: str) -> dict:
+    try:
+        return _response(resource_review.options(project_id, spec_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/resources/analyze")
+def resource_analysis(project_id: str, body: resource_review.Review) -> dict:
+    try:
+        return _response(resource_review.analyze(project_id, body))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/resources/save")
+def save_resource_analysis(project_id: str, body: resource_review.Review) -> dict:
+    try:
+        return _response(resource_review.save(project_id, body))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/resources/drafts")
+def resource_draft(project_id: str, body: resource_review.SaveMethod) -> dict:
+    try:
+        return _response(resource_review.save(project_id, body, method=True))
     except SpecError as exc:
         raise _blueprint_error(exc) from exc
 

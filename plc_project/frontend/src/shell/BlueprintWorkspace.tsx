@@ -497,6 +497,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [versions, setVersions] = useState<Version[]>([]);
   const [jobs, setJobs] = useState<ExtendedNativeJob[]>([]);
   const [replays, setReplays] = useState<ReplayComparePayload | null>(null);
+  const [resourceAnchor,setResourceAnchor]=useState<import("./ResourceReview").AnalysisAnchor>();
   const [scanIndex, setScanIndex] = useState(0);
   const [relayoutSignal, setRelayoutSignal] = useState(0);
   const [fitSignal, setFitSignal] = useState(0);
@@ -706,6 +707,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setRebasedFrom(null);
     setRebaseReviewed(false);
     setReplays(null);
+    setResourceAnchor(undefined);
     setScanIndex(0);
     setDiagnostics([]);
     setSelectedInterface(null);
@@ -2217,6 +2219,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
               {currentStation && <BlueprintInstanceEditor key={project.project_id+project.spec_hash+currentStation.station+(proposal?.candidate_hash||"")} station={currentStation} busy={busy||!!proposal||!conversation} submit={op=>void run(()=>makeProposal(op))}/>}
               </details>}
+              {resourceAnchor&&resourceAnchor.pid===project.project_id&&resourceAnchor.hash===analysisHash&&
+                <div className="bp-card__actions"><button type="button" onClick={()=>setActiveStep("delivery")}>← 返回资源分析 · #{resourceAnchor.scan}</button>
+                  <span>当前为原始回放。假设条件仅在资源分析页生效。</span>
+                  <button type="button" onClick={()=>setResourceAnchor(undefined)}>结束追踪</button>
+                </div>}
               {!inStation&&<WaitingPaths project={graphProject} frame={trace||liveScan} live={!!liveScan&&!trace} onOpen={(sid,no)=>{openAnalysis(sid,no);if(liveScan&&!trace)setActiveStep("runtime")}}/>}
               {inStation&&!analyze&&<p className="bp-hint-line">选择步骤编辑条件，或将顺序出口拖到目标步骤。改动先进入审查。</p>}
               {graphProject.stations.length ? (
@@ -2575,6 +2582,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             busy={busy}
             onScanIndexChange={setScanIndex}
             onReplaysChange={(res) => setReplays(res)}
+            onDrill={(sid,no)=>{openAnalysis(sid,no);setActiveStep("blueprint")}}
+            anchor={resourceAnchor?.pid===project.project_id&&resourceAnchor.hash===analysisHash?resourceAnchor:undefined}
+            onAnchor={setResourceAnchor}
             onUpgrade={()=>void run(()=>makeProposal({kind:"capture_quality",prompt:"分离采集窗口结束与数据有效状态"}))}
             onPin={expected=>void run(()=>makeProposal({kind:"pin_methods",expected,prompt:"核对并锁定现有工程方法版本"}))}
             onBuild={(targetHash,confirmation) => run(() => build(targetHash,confirmation))}

@@ -397,5 +397,7 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     expect(html.match(/4\/4 已绑定/g)).toHaveLength(2);
     expect(html).not.toContain("逻辑 IO 待绑定");
     expect(html).toContain("生成博途 V19 工程 (.zap19)");
+    expect(html).toContain("资源与恢复");
+    expect(html).toContain("设备能力");
   });
 });

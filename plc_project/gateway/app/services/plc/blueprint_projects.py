@@ -465,6 +465,9 @@ def method_review(
     checks = feedback.targets(ws)
     for item in methods:
         kind = item["definition"]["check"]
+        if kind=="resource_recovery/1":
+            item["resources"]=item["definition"]["cases"]
+            continue
         if kind == "instance_identity/1":
             item["instances"] = service.instance_rows(ws)
             continue

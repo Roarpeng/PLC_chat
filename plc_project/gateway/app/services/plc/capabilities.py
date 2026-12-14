@@ -65,11 +65,32 @@ def validate(op, driver, cap):
 
 
 def describe(ws):
+    from .station_review import _scan_references
+
+    references = _scan_references(ws)
     result = []
     for sid, station in ws.stations.items():
         for name, spec in station.devices.items():
             device = ws.plans[sid][name]
             cap = declarations(device.driver.model_dump())
+            uses = []
+            for key, entry in references.items():
+                if entry["kind"] != "Device" or entry["provider"] != sid + "." + name:
+                    continue
+                member = key.split(".")[-1]
+                for use in entry["uses"]:
+                    steps = [s for s in station.steps if s.step == use["step"]]
+                    uses.append(
+                        {
+                            "ref": member,
+                            "kind": "command" if member in cap["commands"] else "feedback",
+                            "field": use["field"],
+                            "step": use["step"],
+                            "label": steps[0].name if steps else "常驻监视",
+                            "wait": steps[0].wait if steps else None,
+                            "timeout_ms": steps[0].timeout_ms if steps else None,
+                        }
+                    )
             for i, pins in enumerate(device.io):
                 result.append(
                     {
@@ -81,6 +102,8 @@ def describe(ws):
                         "id": device.device_ids[i],
                         "location": device.locations[i],
                         "reserved": station.reserved,
+                        "uses": uses,
+                        "array": device.is_array,
                         **cap,
                         "io": [
                             {

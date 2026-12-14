@@ -25,6 +25,14 @@ type Decision = {
   events: unknown[];
 };
 type Evidence = {
+  resource_reviews?: {
+    id: string;
+    conflict: number | null;
+    waiting: number | null;
+    hypothetical: boolean;
+    recovery?: { eligible: boolean } | null;
+    scenario: { resources: { name: string }[] };
+  }[];
   trials: Trial[];
   replays: { scenario_sha256: string; scenario_name?: string; replay_id: string }[];
   changes: { id: string; fields: Record<string, unknown> }[];
@@ -141,6 +149,16 @@ export function BlueprintEvidence({
         份续作判断
       </p>
       <p>另行验收　{data.pending.join("、")}</p>
+      <details>
+        <summary>资源与恢复记录 · {data.resource_reviews?.length || 0} 份</summary>
+        {data.resource_reviews?.map((r) => (
+          <p key={r.id}>
+            {r.scenario.resources.map((s) => s.name).join("、")} · {r.hypothetical ? "释放假设" : "原始记录"}{" "}
+            · 首次等待 {r.waiting ?? "未见"} · 首次冲突 {r.conflict ?? "未见"} ·{" "}
+            {r.recovery ? (r.recovery.eligible ? "待工程师复核" : "恢复核对未通过") : "仅占用分析"}
+          </p>
+        ))}
+      </details>
       <a
         download={"evidence-" + hash.slice(0, 12) + ".json"}
         href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(data, null, 2))}

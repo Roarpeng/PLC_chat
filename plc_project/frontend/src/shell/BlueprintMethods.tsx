@@ -396,7 +396,7 @@ export function BlueprintMethods({
       )}
       {report && item && (
         <>
-          {item.instances ? (
+          {item.definition.check==="resource_recovery/1"? <p>资源与恢复方法已锁定。可在「资源与恢复」中选择本版回放，按原声明复核。</p> : item.instances ? (
             <div className="bp-table-wrap">
               <table className="bp-data-table">
                 <thead>
@@ -483,6 +483,7 @@ export function BlueprintMethods({
                 samples={inputs}
                 history={(report.drafts ?? []).filter((x) => {
                   const b = x.definition.binding;
+                  if(!b)return false;
                   return (
                     b.station === selected.station &&
                     b.step === selected.step &&

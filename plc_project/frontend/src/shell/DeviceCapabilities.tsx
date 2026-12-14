@@ -9,6 +9,16 @@ type Part = {
   label: string;
   location: string;
   reserved: boolean;
+  array?: boolean;
+  uses?: {
+    ref: string;
+    kind: string;
+    field: string;
+    step: number | null;
+    label: string;
+    wait: string | null;
+    timeout_ms: number | null;
+  }[];
   commands: Record<string, { params: Record<string, string>; outputs: string[]; pulses: string[] }>;
   feedback: Record<string, string>;
   io: { pin: string; signal: string; address: string | null; kind: string }[];
@@ -31,9 +41,11 @@ export function DeviceCapabilities({
   project,
   upgrade,
   locate,
+  onResource,
 }: {
   project: BlueprintRecord;
   upgrade?: () => void;
+  onResource?: (sid: string) => void;
   locate: (station: string, n: number) => void;
 }) {
   const [data, set] = useState<Report>(),
@@ -99,6 +111,15 @@ export function DeviceCapabilities({
           </select>
         </label>
       )}
+      {onResource &&
+        sid &&
+        data.capabilities.some(
+          (d) => d.station === sid && !d.reserved && Object.values(d.feedback).includes("Bool"),
+        ) && (
+          <button type="button" onClick={() => onResource(sid)}>
+            用本工站分析共享资源
+          </button>
+        )}
       {data.capabilities
         .filter((d) => d.station === sid)
         .map((d, i) => (
@@ -107,12 +128,32 @@ export function DeviceCapabilities({
               <strong>
                 {d.label} · {d.id || "未编号"}
               </strong>
-              　{Object.keys(d.commands).length} 个动作 · {Object.keys(d.feedback).length} 项反馈
+              {" · "}{Object.keys(d.commands).length} 个动作 · {Object.keys(d.feedback).length} 项反馈
               {d.reserved ? " · 预留" : ""}
             </summary>
             <p>
               {d.location} · <code>{d.driver}</code>
             </p>
+            {d.uses && d.uses.length > 0 && (
+              <details>
+                <summary>动作与反馈引用 · {d.uses.length} 处</summary>
+                {d.array && <p>此处列出数组的引用，具体元素以运行下标为准。</p>}
+                {d.uses.map((u, n) => (
+                  <p key={n}>
+                    {u.step != null ? (
+                      <button type="button" onClick={() => locate(d.station, u.step!)}>
+                        第 {u.step} 步 · {u.label} ↗
+                      </button>
+                    ) : (
+                      u.label
+                    )}
+                    　{u.kind === "command" ? "动作" : "反馈"} · {u.ref}
+                    {u.kind === "command" && u.wait && <code>　等待 {u.wait}</code>}
+                    {u.timeout_ms != null && <small>　超时 {u.timeout_ms} ms</small>}
+                  </p>
+                ))}
+              </details>
+            )}
             {Object.entries(d.commands).map(([name, c]) => (
               <p key={name}>
                 <code>

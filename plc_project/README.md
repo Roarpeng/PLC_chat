@@ -10,6 +10,12 @@
 
 [工艺访谈与自动生成验收](docs/34-workflow-generation.md)记录任务选位、设备操作、采集与点表匹配的适用范围及从新建开始的两次 V19 离线验证。
 
+## 共享资源与恢复核对 · 2026-12-14
+
+第 ④ 步「设备能力」可查看动作对应的步骤、反馈与超时。「资源与恢复」按同版回放分析占用、等待、冲突、相互等待和缺测，支持返回原始设备步骤并对照延迟释放的假设。恢复核对关联任务、请求轮次、实例、断点和释放记录，不发送复位或续作命令。详见[台架操作和验收记录](docs/39-resource-recovery.md)。
+
+本轮已完成离线资源分析、七类异常反例与项目方法草案。真实机械干涉、现场资源归属和恢复许可仍需现场证据。
+
 ## 审核整改 · 2026-12-14
 
 [开发计划中的审核整改](../docs/industrial_platform_development_plan.html#audit-priorities)已完成 3 项 P0 和 2 项 P1 首版。以下结果均为离线证据。
@@ -43,7 +49,7 @@
 
 ## 开发进度 · 2026-12-14
 
-[12 周开发计划](../docs/industrial_platform_development_plan.html#weeks)共 24 项，15 项完成、5 项进行中、4 项待独立验收。整改项计入原任务。下一阶段围绕 T14 的共享资源等待与干涉分析、T16 的方法复用、T17 的异常恢复推进。现场核验与独立签认单列。
+[12 周开发计划](../docs/industrial_platform_development_plan.html#weeks)共 24 项，15 项完成、5 项进行中、4 项待独立验收。整改项计入原任务。T14、T16、T17 已有离线分析和案例复用，现场核验与独立签认仍单列。
 
 - 从项目页创建验证副本，保留已保存的蓝图和接线。原始资料、会话和构建记录留在原项目。展开“添加元件与位置管理”中的“位置与设备编号”，可单改实例，也可新增尚未分配任务和地址的预留位置。
 - 在第 ④ 步导入 JSON 扫描记录，核对等待步骤、观测值和回放末态。“需求与交接”可追溯原句、提交方法升级、记录中断续作判断和独立交接演练。
@@ -88,7 +94,7 @@ plc_project/
 ├── industrial/tia_openness_cli/  # C# .NET Openness CLI 与常驻桥接(标签表/AF 分组导入、PLCSIM 实例、下载)
 ├── DESIGN.md           # 前端工业制图设计系统与 5 步工作台交互规范
 ├── tests/              # 后端单测、契约测试与前端 Vitest
-└── docs/               # 当前工作台文档 29–38 及历史技术记录
+└── docs/               # 当前工作台文档 29–39 及历史技术记录
 ```
 
 > 历史副本 `plc_gateway/` 已弃用,权威网关为 `gateway/app`。
@@ -165,3 +171,4 @@ python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> 
 | 36 | [台架与双站离线验证](docs/36-platform-verification.md) |
 | 37 | [设备分析、时序对照与跨站排障](docs/37-device-analysis.md) |
 | 38 | [审核整改与离线验收](docs/38-audit-remediation.md) |
+| 39 | [共享资源、占用冲突与异常恢复](docs/39-resource-recovery.md) |

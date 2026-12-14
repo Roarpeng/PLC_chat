@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from ..station.spec import SpecError
 from .service import InstanceCheck, Trace
+from .resources import ResourceCase
 
 
 class Case(BaseModel):
@@ -41,11 +42,11 @@ class Method(BaseModel):
     source: str
     scope: str
     question: str
-    check: Literal["dual_feedback/1", "instance_identity/1", "task_resume/1"]
+    check: Literal["dual_feedback/1", "instance_identity/1", "task_resume/1", "resource_recovery/1"]
     diagnosis: str
     approval: Literal["approved", "draft"]
     binding: Binding | None = None
-    cases: list[Case | InstanceCheck | Trace] = Field(min_length=1, max_length=64)
+    cases: list[Case | InstanceCheck | Trace | ResourceCase] = Field(min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def validate_examples(self):
@@ -53,6 +54,7 @@ class Method(BaseModel):
             "dual_feedback/1": Case,
             "instance_identity/1": InstanceCheck,
             "task_resume/1": Trace,
+            "resource_recovery/1": ResourceCase,
         }[self.check]
         if not all(isinstance(case, model) for case in self.cases):
             raise ValueError("案例与方法类型不一致")

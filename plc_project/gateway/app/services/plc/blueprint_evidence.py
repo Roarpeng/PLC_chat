@@ -177,6 +177,7 @@ def evidence(pid, spec):
                     ],
                 }
             )
+    from .resource_review import records as resource_records
     pins = ver.get("method_lock")
     available = library.lock(root)
     builds = [
@@ -246,6 +247,7 @@ def evidence(pid, spec):
     return {
         "project_id": pid,
         "trials": trials,
+        "resource_reviews":resource_records(root,spec),
         "replays": replay_index,
         "changes": changes,
         "spec_hash": spec,

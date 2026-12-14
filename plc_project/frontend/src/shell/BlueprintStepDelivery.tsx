@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { BlueprintMethods } from "./BlueprintMethods";
 import { DeviceCapabilities } from "./DeviceCapabilities";
+import { ResourceReview, type AnalysisAnchor } from "./ResourceReview";
 import { BlueprintTargetProbe } from "./BlueprintTargetProbe";
 import { BlueprintEvidence } from "./BlueprintEvidence";
 import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
@@ -36,6 +37,9 @@ export interface BlueprintStepDeliveryProps {
   onGoStep: (step: "intake" | "blueprint" | "binding" | "runtime") => void;
   onPin?: (expected: unknown[]) => void;
   onUpgrade?: () => void;
+  anchor?: AnalysisAnchor;
+  onAnchor?: (a: AnalysisAnchor) => void;
+  onDrill?: (sid: string, step: number) => void;
   onError: (message: string) => void;
 }
 
@@ -59,11 +63,15 @@ export function BlueprintStepDelivery({
   onError,
   onPin,
   onUpgrade,
+  anchor,
+  onAnchor,
+  onDrill,
 }: BlueprintStepDeliveryProps) {
   const [subTab, setSubTab] = useState<
-    "native" | "replay" | "methods" | "probe" | "records" | "capabilities"
-  >("native");
+    "native" | "replay" | "methods" | "probe" | "records" | "capabilities" | "resources"
+  >(anchor ? "resources" : "native");
   const [showScl, setShowScl] = useState(false);
+  const [initialStation, selectStation] = useState("");
 
   if (!project.spec_hash) {
     return (
@@ -176,6 +184,9 @@ export function BlueprintStepDelivery({
           >
             设备能力
           </button>
+          <button type="button" aria-current={subTab === "resources"} onClick={() => setSubTab("resources")}>
+            资源与恢复
+          </button>
           <button type="button" aria-current={subTab === "methods"} onClick={() => setSubTab("methods")}>
             工程方法核对
           </button>
@@ -187,12 +198,35 @@ export function BlueprintStepDelivery({
           </button>
         </div>
 
-        {subTab === "capabilities" ? (
+        {subTab === "resources" ? (
+          proposal ? (
+            <p>当前有蓝图草案，请先应用或关闭，再选择已保存版本的回放。</p>
+          ) : (
+            <ResourceReview
+              key={project.project_id + project.spec_hash}
+              project={project}
+              locate={onDrill || onLocateStep}
+              anchor={anchor}
+              onAnchor={onAnchor}
+              initialStation={initialStation}
+              setReplay={onReplaysChange}
+              setIndex={onScanIndexChange}
+            />
+          )
+        ) : subTab === "capabilities" ? (
           <DeviceCapabilities
             key={project.project_id + project.spec_hash}
             project={project}
             locate={onLocateStep}
             upgrade={busy || proposal ? undefined : onUpgrade}
+            onResource={
+              busy || proposal
+                ? undefined
+                : (sid) => {
+                    selectStation(sid);
+                    setSubTab("resources");
+                  }
+            }
           />
         ) : subTab === "records" ? (
           <BlueprintEvidence
