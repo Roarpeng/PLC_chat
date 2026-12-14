@@ -551,6 +551,22 @@ def replay_compare_blueprint(project_id: str, body: ReplayCompareIn) -> dict[str
         raise _blueprint_error(exc, 422) from exc
 
 
+@router.get("/projects/{project_id}/analysis/replays")
+def analysis_history(project_id: str, spec_hash: str) -> dict:
+    try:
+        return _response(bp.analysis_history(project_id, spec_hash))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/analysis/replays/{replay_id}")
+def analysis_trace(project_id: str, spec_hash: str, replay_id: str) -> dict:
+    try:
+        return _response(bp.analysis_trace(project_id, spec_hash, replay_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
 @router.get("/projects/{project_id}/replays")
 def list_blueprint_replays(project_id: str) -> dict[str, Any]:
     try:

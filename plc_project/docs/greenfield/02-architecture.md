@@ -1225,40 +1225,7 @@ stateDiagram-v2
 
 ---
 
-## 7. 任务列表（有序 · 含依赖 · 供工程师寇豆码直接执行）
-
-> **分组原则**：按层次/功能模块分组，不按单文件拆分；共 **5 个任务**（硬上限）；T01 为「Greenfield 通道基础设施」（配置 + 入口 + 依赖声明 + 领域内核，全部放一个任务）；T02/T03/T04 尽量只依赖 T01，可并行；T05 收口集成。
-
-| 任务 | 名称 | 优先级 | 依赖 | 目标文件（相对 `plc_project/`） | 验收点 |
-|---|---|---|---|---|---|
-| **T01** | **Greenfield 通道基础设施 + 强类型 IR 内核** | **P0** | — | **新增**：`plc_engine/af/greenfield_ir.py`、`plc_engine/af/greenfield_edges.py`、`plc_engine/af/greenfield_ports.py`、`docs/greenfield/class-diagram.mermaid`、`tests/unit/test_greenfield_ir.py`；**附产物**：`docs/greenfield/02-architecture.md`（本文档基线） | ① `GreenfieldIR.to_dict/from_dict` 往返无损、`canonical_json()` 同内容同哈希；② `to_af_project()` 产出的 `AfProject` 可直接喂 `af_generator.generate_af_project_blocks`（构造成功，不调用）；③ `EdgeKind` 12 类 / `NodeKind` / `PACKML_TRANSITIONS` / `PLCOPEN_SIGNALS` / `NAMESPACE_RULES` 常量齐备；④ ID 命名空间规则单测通过；⑤ `DeliveryPort` 为 **Protocol 空定义**，无任何实现体、零 import 回写链；⑥ `test_greenfield_ir` 断言新模块零 import 存量重构链 |
-| **T02** | **只读冻结契约 + 上传解析 fail-closed** | **P0** | T01 | **新增**：`plc_engine/af/greenfield_contract.py`、`gateway/app/services/plc/greenfield_upload.py`、`tests/unit/test_greenfield_upload.py`、`tests/fixtures/greenfield/{PLCTags_sample.xlsx,PLCTags_sample.csv,DB_sample.scl,PLCTags_bad.csv}` | ① 正常夹具解析出 `IoEntry` / `DbStruct`（嵌套点路径 / Array 上下界 / 初值 / 注释 / `scl_body` 原样）；② 坏夹具**整批拒绝**（`items_accepted=0`）+ 每条失败含 `{file,row,column,code,message}`；③ 白名单/编码/大小/条目/嵌套上限逐项断言；④ 底层 `io_import.py` / `db_import.py` **零 diff**（只调用公开函数）；⑤ `contract_sha256` 稳定、`assert_immutable()` 拦截六类物理不可变写入；⑥ 回执未确认前契约不冻结 |
-| **T03** | **三视图投影 + 连线白名单实时校验** | **P0** | T01 | **新增**：`plc_engine/af/greenfield_views.py`、`plc_engine/af/greenfield_validator.py`、`tests/unit/test_greenfield_views.py`、`tests/unit/test_greenfield_edges.py`；**输入**：`docs/greenfield/03-first-mermaid.md` 首版文本作为投影基准夹具 | ① 三视图 Mermaid 文本语法正确、可被 mermaid@12 渲染（前端 smoke 或解析断言）；② 三视图共享同一节点/边 ID，`assert_roundtrip()` 结构一致；③ 12 类合法边全部放行；④ 10 类非法边（I1–I10）**100% 拦截**，错误码 + `view` + `node_id` 定位准确；⑤ 非法 patch 原子拒绝（IR 哈希前后相同）；⑥ `ir_only_fields()` 清单覆盖 §3.6.4 十项且可在面板数据结构中表达；⑦ 外部 Mermaid 只作建议输入，不会反向覆盖 IR |
-| **T04** | **门禁前工作台前端（三视图编辑 + 校验面板 + 确认门禁）** | **P0** | T01（可用 mock 并行） | **新增**：`frontend/src/state/greenfield.ts`、`frontend/src/shell/GreenfieldChannel.tsx`、`frontend/src/shell/GreenfieldPanel.tsx`、`frontend/src/shell/GreenfieldLinkPanel.tsx`、`frontend/src/shell/GreenfieldGateBar.tsx`、`frontend/src/shell/greenfield.css`、`frontend/src/state/greenfield.test.ts`；**产出**：`docs/greenfield/03-first-mermaid.md` | ① 三视图 Tab + @xyflow 拖拽连线（增/删/改向）→ `IRPatch` → 三视图联动刷新；② 右侧白名单 / 属性（含 `ir_only` 表单）/ 实时 ✔✘ + 原因定位 / 只读契约灰锁清单 / 待确认问题；③ 顶栏阶段徽章 + 版本 + 哈希短码 + 锁定态，底栏「确认图中架构与功能」校验全通过前禁用；④ 越阶段操作给解释性提示而非静默失败；⑤ **零新增 npm 依赖**；⑥ `greenfield.test.ts` mock 断言「确认前零 ops / 零写盘 / 零回写 / 零生成」（AC-4）；⑦ R7 业务化文案 + 工程视角可切换，切换态不进请求与哈希；⑧ 首版 Mermaid 与冻结 spec 可导出留痕（AC-7） |
-| **T05** | **网关编排、冻结 spec、集成与零 diff 回归收口** | **P0** | T02, T03, T04 | **新增**：`plc_engine/af/greenfield_spec.py`、`gateway/app/services/plc/greenfield_session.py`、`gateway/app/services/plc/greenfield_service.py`、`gateway/app/routers/greenfield.py`、`docs/greenfield/sequence-diagram.mermaid`、`tests/unit/test_greenfield_gate.py`、`tests/unit/test_greenfield_legacy_guard.py`、`tests/fixtures/greenfield/legacy_baseline.json`；**修改（最小侵入）**：`gateway/app/main.py`（+2 行）、`frontend/src/App.tsx`（+1 状态 +1 分支）、`frontend/src/shell/ProjectLaunchScreen.tsx`（+1 入口 +1 prop） | ① §3.8 A1–A11 端点全通、`ApiResponse[T]` 信封一致、错误码映射 400/409/422；② AC-4：确认前 `ops/disk_writes/writebacks` 三计数恒 0（前后端双向 mock 断言），确认不可由系统代劳 / 超时推进；③ AC-5：冻结 spec 含版本号 + `spec_hash` + 三视图快照 + 契约引用 + 时间戳，**同哈希可复现**，冻结后编辑生成 `vN+1` 草稿且旧版字节不变；④ AC-1/2/3/6/7 全绿；⑤ **R8/AC-6**：`test_greenfield_legacy_guard.py` 三项断言（冻结文件 sha256 基线 / import 闭包 / 存量端点零触发）通过；⑥ 既有全量测试绿（后端 957+ / 前端 219+）、`tsc -b` 0 错；⑦ Phase 2 `DeliveryPort` 接口位完好、回写链零 diff |
-
-### 7.1 任务依赖图
-
-```mermaid
-graph TD
-    T01["T01 · 通道基础设施 + 强类型 IR 内核<br/>greenfield_ir / edges / ports<br/>P0 · 无依赖"] --> T02
-    T01 --> T03
-    T01 --> T04
-    T02["T02 · 只读冻结契约 + 上传 fail-closed<br/>greenfield_contract / upload<br/>P0"] --> T05
-    T03["T03 · 三视图投影 + 连线白名单校验<br/>greenfield_views / validator<br/>P0"] --> T05
-    T04["T04 · 门禁前工作台前端<br/>GreenfieldChannel / Panel / LinkPanel / GateBar<br/>P0 · 可 mock 并行"] --> T05
-    T05["T05 · 网关编排 + 冻结 spec + 集成收口<br/>greenfield_spec / session / service / router<br/>P0"] --> EXIT["Phase 1 出口<br/>AC-1 ~ AC-7 全绿"]
-    T02 -.->|可并行| T03
-    T03 -.->|可并行| T04
-
-    style T01 fill:#1e3a5f,color:#fff
-    style T05 fill:#1e3a5f,color:#fff
-    style EXIT fill:#2e7d32,color:#fff
-```
-
----
-
-## 8. 共享知识（跨文件约定，工程师必读）
+## 8. 旧通道跨文件约定
 
 | 约定 | 规则 |
 |---|---|
@@ -1276,7 +1243,6 @@ graph TD
 | **确认硬门禁** | 确认前 **零 ops / 零写盘 / 零写回 / 零生成（含预览式）**；草稿 IR 纯内存；`explicit=true` 只由用户点击产生；确认动作是唯一合法副作用（写 `greenfield/specs/vN.json`，非 TIA 工程目录） |
 | **测试夹具位置** | `tests/fixtures/greenfield/`（含 `legacy_baseline.json` 零 diff 基线）；后端测试 `tests/unit/test_greenfield_*.py`；前端 `frontend/src/state/greenfield.test.ts` |
 | **测试口径** | 后端 `.venv/Scripts/python.exe -m pytest tests/unit -q`；前端 `npx vitest run` + `tsc -b`；既有全量必须绿 |
-| **禁止事项** | 禁改 §2.3 清单文件；禁删任何代码；禁 git 破坏性操作；禁服务重启（收口统一）；禁 PLC 下载 / 自动写回；禁在确认前调用 `confirm-writeback` / `compile-jobs` / `generate-from-*` / `refactor*`；禁 HMI（P1）；禁 LAD/FBD 混编（全 SCL） |
 
 ---
 
@@ -1370,14 +1336,3 @@ P2-1…P2-9；并线前必须挂 PCEC 账本（事务/基线/V0-V3），
 ```
 
 ---
-
-## 10. 交付与回传
-
-| 交付物 | 路径 | 说明 |
-|---|---|---|
-| 架构设计 + 任务分解 | `docs/greenfield/02-architecture.md` | 本文档 |
-| **首版三视图 Mermaid 全文** | `docs/greenfield/03-first-mermaid.md` | **直接交用户手动连线确认**；含建议边标注 / 留白位 / IR-only 清单 |
-| 类图提取 | `docs/greenfield/class-diagram.mermaid` | §3.3 |
-| 时序图提取 | `docs/greenfield/sequence-diagram.mermaid` | §4.1 |
-
-> 本设计为增量架构基线，供工程师（寇豆码）执行 T01–T05、测试（严过关）据此编写 AC-1~AC-7 断言。所有「待明确事项」（§5 Q1–Q11）需主理人 / 用户拍板后收敛，**架构不静默假设**。

@@ -2,7 +2,7 @@
 
 范围：2026-11-03 用户实测反馈驱动的六项前端修复/特性（`4791e99` → `f40cdcc`），
 终态为 LongTaskCenter——长任务期间自由对话、页面级"进行中"指示、任务进度。
-关联：`docs/26-v3_0-progress-audit.md`（审计）、`docs/25-gemini-refactor-contract.md`（P 线契约）。
+旧版对话工作台的历史验证记录。项目与会话的数据结构见[存储说明](25-project-conversation-store.md)，当前工程入口见[工作台说明](30-blueprint-workbench.md)。
 
 ## 0. 需求与决策点（用户确认）
 

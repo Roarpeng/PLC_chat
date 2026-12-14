@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { DeviceAnalysis, WaitingPaths } from "./DeviceAnalysis";
+import type {Frame} from "./deviceModel";
 import { type Connection } from "@xyflow/react";
 import { GATEWAY_BASE, GatewayError, requestPlc } from "../lib/plcGateway";
 import type { CanvasStateData } from "../canvas/types";
@@ -446,7 +448,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [drawerMode, setDrawerMode] = useState<DrawerMode>("closed");
   const [showRelations, setShowRelations] = useState(false);
   // 站内选中一步就打开步骤编辑器；用户收起后，换一步也不再自动弹出
-  const [stepEditorCollapsed, setStepEditorCollapsed] = useState(false);
+  const [stepEditorCollapsed, setStepEditorCollapsed] = useState(true);
   const [showSource, setShowSource] = useState(false);
 
   // Step 1 Intake + Documents state
@@ -519,12 +521,26 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const stationNames = new Map(graphProject.stations.map(st => [st.station.toUpperCase(), stationText(st.station)]));
   const explain = (text: string) => explainStations(text, stationNames);
   const currentStep = currentStation?.steps.find((item) => item.step === view.selected_step);
-  const trace = replays?.after.trace[scanIndex] || null;
+  const analysisHash=proposal?.candidate_hash||project?.spec_hash||"";
+  const applicableReplay=replays?.after.spec_hash===analysisHash&&(!replays.after.project_id||replays.after.project_id===project?.project_id)?replays:null;
+  const trace = applicableReplay?.after.trace[scanIndex] || null;
   // 调试运行：会话连着时画布显示实时状态；第 ④ 步拖回放进度条时回放证据优先。
   const runtime = useRuntimeDebug(project?.project_id, graphProject.stations.length ? graphProject : null,
     activeStep === "runtime" && Boolean(project?.spec_hash), proposal ? "" : project?.spec_hash);
-  const showLive = runtime.connected && runtime.liveScan !== null && !(activeStep === "delivery" && trace);
+  const showLive = runtime.connected && runtime.liveScan !== null;
   const liveScan = showLive ? runtime.liveScan : null;
+  const [liveBuffer,buffer]=useState<{owner:string;frames:Frame[]}>({owner:"",frames:[]});
+  const streamOwner=liveScan&&runtime.snapshot?.verification?.verified?
+     [project?.project_id,analysisHash,runtime.snapshot.verification.build?.job_id,runtime.snapshot.session?.endpoint].join("/"):"";
+  const liveFrames=streamOwner&&streamOwner===liveBuffer.owner?liveBuffer.frames:[];
+  useEffect(()=>{
+    if(!streamOwner||!liveScan){buffer(prev=>prev.frames.length?{owner:"",frames:[]}:prev);return}
+    buffer(prev=>{
+      if(prev.owner!==streamOwner)return {owner:streamOwner,frames:[liveScan]};
+      if(prev.frames.at(-1)?.scan===liveScan.scan)return prev;
+      return {owner:streamOwner,frames:[...prev.frames.slice(-199),liveScan]};
+    });
+  },[streamOwner,liveScan]);
   const activeJob = jobs.find((item) => item.state === "running");
   const activeCandidates = conversation ? candidatesByChat[conversation.id] || [] : [];
   const activeClarify = conversation ? clarifyByChat[conversation.id] || null : null;
@@ -626,11 +642,12 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }
 
   async function open(projectId: string, preferredStep?: StepId) {
-    const [loaded, chats, history, builds] = await Promise.all([
+    const [loaded, chats, history, builds, intakeRes] = await Promise.all([
       blueprintApi<ExtendedBlueprintRecord>(projectId),
       blueprintApi<{ conversations: ExtendedBlueprintConversation[] }>(projectId, "/conversations"),
       blueprintApi<{ versions: Version[] }>(projectId, "/versions"),
       blueprintApi<{ jobs: ExtendedNativeJob[] }>(projectId, "/jobs"),
+      getIntakeSession(projectId).catch(() => null),
     ]);
     let allChats = chats.conversations;
     if (!allChats.length) {
@@ -645,6 +662,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     if (loaded.llm_status) setLlmStatus(loaded.llm_status);
     // Set the entry view once. Finishing background loads must not undo a user's tab change.
     setActiveStep(preferredStep || (loaded.spec_hash ? "blueprint" : "intake"));
+    if(project?.project_id!==projectId){
+      setStepEditorCollapsed(true);
+      setShowRelations(false);
+      setShowSource(false);
+      setBindingView(null);
+      setDocuments([]);
+      setDrawerMode("closed");
+    }
     setProject(loaded);
     setConversations(allChats);
     setVersions(history.versions);
@@ -657,7 +682,6 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setIntakeAnswers({});
     setProjectFilter("");
     setConfirmPlanByChat({});
-    const intakeRes = await getIntakeSession(projectId).catch(() => null);
     if (intakeRes) {
       setIntakeSession(intakeRes.session);
       setLlmStatus(intakeRes.llm_status);
@@ -765,6 +789,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }, [project, importModalOpen, view, viewHistory]);
 
   function enter(station: string) {
+    setStepEditorCollapsed(true);
     setViewHistory((previous) => [...previous, view]);
     if (view.level === "project") setSavedProjectView(view);
     setSelectedInterface(null);
@@ -774,11 +799,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       station,
       selected_station: station,
       selected_step: undefined,
+      analysisMode: view.analysisMode==="wiring"?"process":view.analysisMode,
       viewport: undefined,
     });
   }
 
   function openStep(station: string, step: number) {
+    setStepEditorCollapsed(false);
     setViewHistory((previous) => [...previous, view]);
     if (view.level === "project") setSavedProjectView(view);
     setSelectedInterface(null);
@@ -793,6 +820,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       station,
       selected_station: station,
       selected_step: step,
+      analysisMode: view.analysisMode==="wiring"?"process":view.analysisMode,
       collapsed: nextCollapsed,
       viewport: undefined,
     });
@@ -1781,14 +1809,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     baseProject: proposal ? project.project : undefined,
     view,
     proposal,
-    scan: liveScan || trace,
-    replayMeta: liveScan
+    scan: trace || liveScan,
+    replayMeta: liveScan && !trace
       ? { live: true, scenarioName: runtime.snapshot?.session?.endpoint || "" }
-      : replays
+      : applicableReplay
       ? {
-          scenarioName: replays.scenario_name || "",
+          scenarioName: applicableReplay.scenario_name || "",
           scanIndex,
-          firstDiffScan: replays.first_diff_scan ?? -1,
+          firstDiffScan: applicableReplay.first_diff_scan ?? -1,
         }
       : undefined,
     objectStates: [...objectStateSummary.restored, ...objectStateSummary.pending.filter(item =>
@@ -1796,7 +1824,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     diagnostics: reviewDiagnostics,
     onView: (nextView: BlueprintView) => setView(nextView as ExtendedBlueprintView),
     onEnter: enter,
-    onStep: (step: number) => setView((previous) => ({ ...previous, selected_step: step })),
+    onStep: (step: number) => {setStepEditorCollapsed(false);setView((previous) => ({ ...previous, selected_step: step }))},
     onSelectStation: (stationId: string) => {
       setSelectedInterface(null);
       setView((previous) => ({ ...previous, selected_station: stationId, selected_link: undefined }));
@@ -1811,6 +1839,24 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     refitSignal,
   };
   const enterStation = enterableStation(view, graphProject);
+  const inStation=view.level==="station"&&!!currentStation;
+  const analyze=inStation&&view.analysisMode!=="wiring";
+  const openAnalysis=(sid:string,n:number)=>{
+    openStep(sid,n);
+    setStepEditorCollapsed(true);
+    setView(prev=>({...prev,analysisMode:"logic"}));
+  };
+  const deviceView=(monitor:boolean)=>currentStation&&<DeviceAnalysis
+    key={project.project_id+analysisHash+(monitor?"monitor":"design")}
+    project={graphProject} station={currentStation} view={view} pid={project.project_id}
+    candidate={!!proposal} hash={analysisHash} replay={applicableReplay} index={scanIndex}
+    liveFrames={liveFrames} live={monitor} onIndex={setScanIndex}
+    selectReplay={(value,i)=>{setReplays(value);setScanIndex(i);setStepEditorCollapsed(true)}}
+    onView={changes=>{if("selected_step" in changes)setStepEditorCollapsed(true);setView(v=>({...v,...changes}))}}
+    onJump={(station,step)=>{openStep(station,step);setStepEditorCollapsed(true)}}
+    onBack={viewHistory.length?backView:undefined}
+    onEdit={monitor?undefined:step=>{setView(v=>({...v,selected_step:step}));setStepEditorCollapsed(false)}}
+    />;
 
   const ioSummary = bindingView?.summary;
   const stepItems: { id: StepId; num: string; title: string; badge?: string }[] = [
@@ -1834,6 +1880,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
           disabled={busy}
           onClick={() => {
             setProject(null);
+            setReplays(null);
+            setProposal(null);
+            setView({level:"project"});
+            setStepEditorCollapsed(true);
             localStorage.removeItem(LAST_PROJECT);
           }}
         >
@@ -1844,7 +1894,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             <span className="bp-pill bp-pill--accent">AF V3.0</span>
             <small>{sourceLabel(project.source)}</small>
           </div>
-          <h1>{project.name}</h1>
+          <h1 title={project.name}>{project.name}</h1>
         </div>
         <div className="bp-header__actions">
           {project.spec_hash&&<button type="button" disabled={busy||!!proposal} title="复制当前保存规格与 IO 绑定，原始资料、会话和构建记录保留在原项目" onClick={()=>void run(copyProject)}>创建验证副本</button>}
@@ -2047,12 +2097,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       进入{stationText(enterStation)} →
                     </button>
                   )}
-                  {view.level === "station" && (
-                    <button type="button" onClick={backView}>
-                      返回总图
-                    </button>
-                  )}
-                  <button
+                  {inStation && <button type="button" onClick={()=>{
+                    setView(v=>({...v,analysisMode:analyze?"wiring":"process"}));setStepEditorCollapsed(true)
+                  }}>{analyze?"连线编辑":"返回设备分析"}</button>}
+                  {!analyze&&<><button
                     type="button"
                     onClick={() => {
                       setRelayoutSignal((n) => n + 1);
@@ -2063,11 +2111,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                   </button>
                   <button type="button" onClick={() => setFitSignal((n) => n + 1)}>
                     适配视图
-                  </button>
+                  </button></>}
                   <button type="button" onClick={() => setShowRelations((v) => !v)}>
                     {showRelations ? "收起关系表" : "关系表"}
                   </button>
-                  {view.level === "station" && currentStep && (
+                  {!analyze && view.level === "station" && currentStep && (
                     <button
                       type="button"
                       className={stepEditorOpen ? "" : "bp-primary"}
@@ -2089,7 +2137,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </div>
               </div>
 
-              {graphProject.stations.length > 0 && (() => {
+              {graphProject.stations.length > 0 && <details className="da-tools" key={view.station||"overview"} open={!inStation}>
+                <summary>添加元件与位置管理</summary>
+                {(() => {
                 const { physicalStations, inProcessStation, resolvedTarget, duplicateId, trimmedId } = resolveQuickAddState(
                   graphProject.stations,
                   view,
@@ -2165,18 +2215,15 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 );
               })()}
 
-              {view.level === "station" && !currentStep && graphProject.stations.length > 0 && (
-                <p className="bp-hint-line">
-                  点击一个步骤节点即可编辑它的等待条件、动作和跳转；从「顺序出口」拖到另一个步骤可以改接下一步。
-                </p>
-              )}
-
               {currentStation && <BlueprintInstanceEditor key={project.project_id+project.spec_hash+currentStation.station+(proposal?.candidate_hash||"")} station={currentStation} busy={busy||!!proposal||!conversation} submit={op=>void run(()=>makeProposal(op))}/>}
+              </details>}
+              {!inStation&&<WaitingPaths project={graphProject} frame={trace||liveScan} live={!!liveScan&&!trace} onOpen={(sid,no)=>{openAnalysis(sid,no);if(liveScan&&!trace)setActiveStep("runtime")}}/>}
+              {inStation&&!analyze&&<p className="bp-hint-line">选择步骤编辑条件，或将顺序出口拖到目标步骤。改动先进入审查。</p>}
               {graphProject.stations.length ? (
                 <div className={stepEditorOpen ? "bp-blueprint-body is-split" : "bp-blueprint-body"}>
-                  <BlueprintCanvas
+                  {analyze?deviceView(false):<BlueprintCanvas
                     {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
-                  />
+                  />}
                   {stepEditorOpen && currentStation && currentStep && (
                     <BlueprintStepEditor
                       key={`${project.project_id}:${currentStation.station}:${currentStep.step}:${proposal?.candidate_hash ?? project.spec_hash}`}
@@ -2521,7 +2568,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             versions={versions}
             jobs={jobs}
             bindingView={bindingView}
-            replays={replays}
+            replays={applicableReplay}
             scanIndex={scanIndex}
             busy={busy}
             onScanIndexChange={setScanIndex}
@@ -2597,8 +2644,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     </button>
                   </div>
                 </div>
+                {!inStation&&<WaitingPaths project={graphProject} frame={liveScan} live onOpen={openAnalysis}/>}
                 {graphProject.stations.length ? (
-                  <BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} />
+                  inStation?deviceView(true):<BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} scan={liveScan} replayMeta={liveScan?{live:true}:null} />
                 ) : (
                   <div className="bp-empty">
                     当前项目尚未生成可执行工站，请先在「① 需求与资料」生成蓝图并在第 ④ 步生成博途工程。

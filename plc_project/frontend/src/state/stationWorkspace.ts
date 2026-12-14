@@ -132,7 +132,7 @@ export interface ConditionTrace {
 }
 export interface StationProject {
   name: string; title: string; profile: Record<string, string>; signal_count: number;
-  signals: Record<string, { dir: string; type: string; label: string; station?: number; component?: string }>; stations: Station[];
+  signals: Record<string, { dir: string; type: string; label: string; station?: number; component?: string; address?:string; tag_name?:string; source_file?:string; source_row?:number }>; stations: Station[];
   locations?: Record<string, string>; links?: Record<string, StationLink>;
   handshakes?: Record<string, { relation: string; request: string; ack: string; request_hold: string; request_reset: string; ack_reset: string; next_accept: string }>;
   references?: Record<string, ReferenceEntry>;
@@ -143,7 +143,10 @@ export interface StationProject {
     status?: Record<string, { type?: string; value?: string; label?: string }>;
   };
 }
+export type ConditionTree = ["lit",string] | ["ref", string,ConditionTree|null,string|null] | ["un",string,ConditionTree] | ["bin",string,ConditionTree,ConditionTree];
 export interface BlueprintStation extends Station {
+  stop_step?:number|null;
+  condition_trees?:Record<string,ConditionTree>;
   reserved?: boolean;
   number: number;
   region?: string;
@@ -154,6 +157,7 @@ export interface BlueprintStation extends Station {
   /** 工站自己的变量（名 → 类型）和执行元件（名 → 驱动），步骤编辑器拿来当输入提示。 */
   vars?: Record<string, string>;
   devices?: Record<string, {
+    io?:Record<string,string>|Record<string,string>[];
     driver: string;
     label?: string;
     count?: number | null;
@@ -271,6 +275,7 @@ export interface BlueprintRecord {
 }
 export interface BlueprintView {
   level?: "project" | "station"; station?: string; selected_step?: number;
+  analysisMode?:"process"|"logic"|"timing"|"wiring";
   selected_station?: string; selected_port?: string; selected_link?: string;
   expanded_relations?: string[]; auto_folded_initialized?: boolean;
   viewport?: { x: number; y: number; zoom: number }; positions?: Record<string, { x: number; y: number }>;
@@ -303,6 +308,7 @@ export interface CellReplay {
   spec_hash: string; project_id: string;
   trace: {
     scan: number;
+    dt_ms?:number;
     stations: Record<string, ReplayScan & { condition?: ConditionTrace; ports: Record<string, unknown> }>;
     links: Record<string, unknown>;
   }[];
@@ -336,7 +342,7 @@ export interface NativeJob {
     archive_sha256?: string; source_sha256?: string; spec_hash?: string; error?: string; io_binding?: string; runtime?: string };
 }
 /** 回放/在线监控共用的“一个工站一个扫描周期”的状态。blocked 只在在线快照里有（网关按“步在跑、等待条件为假”算出）。 */
-export interface ReplayScan { step: number; name: string; state: string; alarm: string; tool_on: boolean; actions: { call: string; args: unknown[]; index?: number }[]; blocked?: boolean }
+export interface ReplayScan { step: number; name: string; state: string; alarm: string; tool_on: boolean; actions: { call: string; args: unknown[]; index?: number }[]; blocked?: boolean; observations?: Record<string,unknown>; evaluated_step?:number }
 export interface ReplayResult { spec_hash: string; station: string; final_step: number; vars: Record<string, unknown>; trace: ReplayScan[] }
 
 function toDiagnostic(raw: unknown): BlueprintDiagnostic | null {

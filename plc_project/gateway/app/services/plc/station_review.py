@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 from yaml.nodes import MappingNode, SequenceNode
 
+from plc_engine.af.station import expr
 from plc_engine.af.station.spec import SpecError, Workspace
 
 EDITABLE = {"name", "wait", "stable_ms", "timeout_ms", "next"}
@@ -420,6 +421,15 @@ def overview(ws: Workspace) -> dict[str, Any]:
                     "location": loc or ws.cell.stations.get(st_obj.number, st_obj.name or sid),
                 }
 
+    def condition_trees(station: Station) -> dict[str, tuple]:
+        # Share the compiler's operator precedence with the read-only analysis views.
+        texts = {h.if_ for h in station.guards}
+        for step in station.steps:
+            texts.update(h.if_ for h in step.when)
+            if step.wait:
+                texts.add(step.wait)
+        return {text: expr.parse(text) for text in sorted(texts) if text}
+
     def _station_devices_payload(sid: str, station: Station) -> dict[str, Any]:
         st_plan = ws.plans.get(sid, {})
         out: dict[str, Any] = {}
@@ -456,6 +466,7 @@ def overview(ws: Workspace) -> dict[str, Any]:
             {
                 **station.model_dump(by_alias=True),
                 "devices": _station_devices_payload(sid, station),
+                "condition_trees": condition_trees(station),
                 "file": str(paths[sid][0].relative_to(ws.root)).replace("\\", "/"),
                 "subflows": subflows_by_station[sid],
                 "guards": guards_by_station[sid],

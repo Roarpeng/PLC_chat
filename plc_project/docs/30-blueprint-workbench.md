@@ -10,23 +10,23 @@
 | 项目与蓝图服务 | `gateway/app/services/plc/blueprint_projects.py`, `station_review.py`, `blueprint_nl.py`, `blueprint_docs.py`, `blueprint_io_binder.py`, `blueprint_synthesizer.py` | 多格式工程资料（Excel IO / 博途 PDF / 上位机通信表 / DB 源）解析与溯源；两阶段 NL-to-Blueprint 合成（`/blueprint/analyze`、`/blueprint/generate`、3 轮自愈 + 确定性回退）；1 对 1 物理 IO 绑定与防捏造校验；多对话 3-way `rebase` |
 | 网关 API | `gateway/app/routers/station_workspace.py` | `/api/v1/plc/af-workspace/projects*` 全套端点（含 `/documents*`、`/io-bindings*`、`/host-comm/apply`、`/blueprint/analyze`、`/blueprint/generate`、回放对比与 V19 原生交付） |
 | 设计规范与前端入口 | `DESIGN.md`, `frontend/src/App.tsx`, `frontend/src/state/stationWorkspace.ts` | 工业制图设计系统 Token、响应式断点与 P2/P3 全套类型安全 API 客户端 |
-| 5 步引导式工作台 | `frontend/src/shell/BlueprintWorkspace.tsx`, `BlueprintStepIntake.tsx`, `BlueprintStepBinding.tsx`, `BlueprintStepDelivery.tsx`, `BlueprintRuntimePanel.tsx`, `BlueprintCanvas.tsx`, `BlueprintStepEditor.tsx`（表单与模型互转的纯函数在同目录 `stepEditor.ts`）, `BlueprintImportModal.tsx`, `BlueprintReplayPanel.tsx`, `BlueprintDeliveryPanel.tsx` | ① 需求与资料 → ② 逻辑蓝图（全宽画布 + `+ 添加元件` + 选中步骤的步骤编辑器 + 一句话修改）→ ③ 实体 IO 与 `DB_Host` 绑定（IO 表解析完即自动绑定）→ ④ AF V3.0 合规体检、回放与 V19 归档 → ⑤ 调试运行（PLCSIM 仿真、下载、OPC UA 只读监控、蓝图亮灯），配合右侧滑出式变更审查与历史抽屉 |
+| 5 步工作台 | `frontend/src/shell/BlueprintWorkspace.tsx`、`BlueprintCanvas.tsx`、`DeviceAnalysis.tsx`、`deviceModel.ts`、`BlueprintStepEditor.tsx` | 项目总图、设备分析、连线与步骤编辑、草案审查及历史记录 |
 
 ## 1.5 五步引导式工程工作流
 
 1. **① 需求与资料 (`BlueprintStepIntake`)**：输入工艺自然语言或选用工程模板，左侧进行 Stage 1 结构解析（工位、`Unit/EM`、标准 CM、可点击工程策略澄清与匹配预览）；右侧拖拽上传 `.xlsx/.xlsm/.csv/.pdf/.scl/.db` 并展示提取统计。传 IO 表时解析完就自动绑定一轮，提示里写明绑了几个、还剩几个。
-2. **② 逻辑蓝图 (`BlueprintWorkspace` + `BlueprintCanvas` + `BlueprintStepEditor`)**：全宽两层 React Flow 蓝图（总图协作 + 站内扫描步序）、快捷 `+ 添加元件`；在工站里点一步，画布右侧出现步骤编辑器（等待 / 超时 / 周期检查 / 进入离开动作 / 跳转，以及上移下移、插入、删除，见下文）；按需展开的关系表 / YAML 源码，以及右侧滑出式变更审查与对话/版本抽屉。
+2. **② 逻辑蓝图**　项目总图展示工站和接口。进入设备后在[工艺、逻辑和时序视图](37-device-analysis.md)间切换。「连线编辑」保留拖线修改与节点编辑。
 3. **③ 实体 IO 与通信绑定 (`BlueprintStepBinding`)**：拿得准的点位已经自动绑好，每条标出依据（符号名匹配还是 AI 语义）；拿不准的留作「推荐待确认」，由人定；手工改绑时下拉里没绑过的点位在前、已绑给别的信号的在底部。另有来源行号溯源、防捏造地址约束（含显式 `allow_manual` 开关），以及上位机 `DB_Host` 通信字段勾选同步。
-4. **④ 验证与生成博途 (`BlueprintStepDelivery`)**：展示 `AF V3.0 [uu][ee][t]` 与结构检查结果，集成循环扫描仿真回放与 TIA Portal V19 一键离线构建与校验归档。
-5. **⑤ 调试运行 (`BlueprintRuntimePanel` + 画布实时态)**：把第 ④ 步的构建下载到 PLCSIM 仿真实例或真机，经 OPC UA 只读监控变量，左侧同一张蓝图实时点亮当前步、标出故障与阻塞（见 §1.6）。
+4. **④ 验证与生成博途**　核对 AF 结构、回放、方法和交接记录。选择保存快照，检查目标、依赖和待绑 IO，确认后再启动 V19 离线构建。
+5. **⑤ 调试运行**　单独确认下载目标。OPC UA 只读监控按构建核验身份，核验通过后显示步骤、反馈和故障。
 
 **单一入口（2026-12-07）**　新建和导入均进入项目蓝图工作台。旧版画布、Greenfield 和单站编译页已退出前端。旧后端接口的保留范围见[验证记录](32-target-architecture-audit.md)。
 
-**进入工站与步序图的打开方式（2026-12-07）**：用户反馈「进不了站内节点」。复现出三个原因，都已修：① 保存下来的视口按原样恢复，窗口变矮或节点变高之后工站节点被顶出画布顶边，标题和「进入步序」一起被裁掉（点到的其实是画布上方的「+ 添加元件」输入框）；② 进入工站后整张步序图「整体适配」，ST60 的 41 个步节点被缩到 20%，看不清也点不中；③ 画布上的滚轮默认是缩放，滚动页面会把图缩成一团。现在的行为：恢复保存的视口时只要工站节点露不全就整体适配；工站步序图最低按 80% 打开并对齐到入口步（定位到某一步时居中到那一步），已保存的低于 60% 的缩放不再沿用；滚轮在工站里上下浏览、在总图上交给页面滚动，缩放走 Ctrl/⌘ + 滚轮和左下角的按钮；工具栏新增「适配视图」，选中工站后出现「进入工站 →」，工站节点的标题栏整条可单击进入。视口修正一律即时生效，并按节点范围自己计算（`getViewportForBounds`），不走库的 `fitView()`：它要等内部的测量队列，队列在节点量完之前被消费时会按残缺范围适配（直接顶到最大缩放）；动画过渡在动画帧被节流时也不会推进。单测见 `BlueprintWorkspace.test.tsx`（`enterableStation`、`stationBoxesInside`、`readableViewport`）。
+**设备内导航**　通过总图标题或工站标签进入设备。选中功能或步号查看顺序、分支和返回出口。总图等待链可直达提供方，跟随步骤可随游标更新焦点。「重新布局」与「适配视图」用于总图或连线编辑。
 
-**站内步骤编辑与 IO 自动绑定（2026-12-07）**：用户接着提了两件事——站内的运行逻辑怎么改，以及 IO 列表文档要能自动解析并自动做 AI 绑定、人工修改时优选没绑过的 IO（绑过的放底部）。
+**站内步骤编辑与 IO 自动绑定**
 
-- **步骤编辑器（`BlueprintStepEditor.tsx`；表单与步序模型互转、算改动、规划挪动的纯函数在 `stepEditor.ts`）**：在工站里点一步，画布右侧出现编辑器，画布相应收窄，被选中的步骤即时居中；窗口窄于 980px 时编辑器落到画布下面，工具栏可以收起。表单分几块：名称；等待（等条件 + 连续确认时间 / 等一段时间 / 不等待）；超时处理（超时时间与报警必须成对）；跳转与调用（下一步、子流程、序列的返回步骤、`tool_on`、`no_guard`）；周期检查 `when`；进入动作 `do` 与离开动作 `then`（置位 / 调用 / 条件三种行，条件行下面可以挂子动作）。点「生成改动草案」仍走原来的 草案 → 审查抽屉看差异 → 应用，应用的是经过 AF V3.0 校验的版本。提交的只有真正改动的字段；清掉的项发 `null`，网关把那一行从源码里摘掉，不往源码里写默认值。规则上肯定过不了的搭配（调用步带等待 / 超时 / 周期检查、返回步骤又接了下一步、没有等待却设超时、超时缺报警等）直接在表单下面提示，不生成草案。表单里显示的如果是还没应用的草案，会说明新草案以已应用的版本为基础。
+- **步骤编辑器**　在设备分析页选中步骤，点「编辑步骤」修改名称、等待、超时、跳转、周期检查、进入和满足后动作。表单与模型转换见 `stepEditor.ts`。确认应用前检查受影响实例和源码差异。
 - **增删步与调顺序**：「在后面插入一步」取前一步和它的下一步之间的空号，挤不进去就往后找，并避开别的子流程的步号段（画布按步号归组子流程）；前一步改指向新步骤，新步骤接原来那一步，应用后自动选中它接着编辑。「删除这一步」把指向它的顺序出口接到它的下一步，初始 / 故障 / 子流程入口步骤不能删。「上移 / 下移」和相邻一步交换位置，涉及的 2–3 个顺序出口用 `set_step_exits` 一次改完（逐个改会经过「有步骤走不到」的中间状态而被校验拦下）。有 `goto` 或子流程返回直接指向这一段、这一步是汇合点、再往前是入口步骤时，按钮置灰并在悬停提示里说明原因，让人改用「下一步」逐个调整。
 - **源码只动被改的地方（`gateway/app/services/plc/station_review.py`）**：改步、插入、删除都按文本位置改写，不整体重排 YAML，KUKA `ST60.yaml` 的 36 行注释一行不丢。`do` / `then` / `when` 列表按条目比较，只重写变掉的那一段，其余条目和它们之间的注释原样保留；新加的字段紧跟在这一步最后一个字段后面，新插入的步骤紧跟在前一步后面。被改写的值沿用源文件的行内写法（`{ if: "NOT Robot.CanAccept", alarm: { component: 机器人本体, … } }`），写不准的退回 JSON，而且重新解析必须等于原值。已知边界：整栏清空时这一栏内部的注释随之去掉；写成多行块式的条目被改写时，紧跟它的那一行注释会丢（KUKA 示例的列表条目都是行内写法，不受影响）；报警的 `reaction` 只原样带着，不在表单里改。
 - **IO 自动绑定（`blueprint_projects.auto_bind_io_to_project`）**：IO 表上传解析完就自动绑定一轮；蓝图生成时先按规则绑一轮，再让 AI 语义补一轮；第 ③ 步的「自动绑定剩余信号」和 `POST /projects/{id}/io-bindings/auto` 可以随时再跑。只绑拿得准的：规则里符号名对得上的高置信匹配，以及 AI 语义推荐；一律一对一、方向和数据类型兼容，已经绑过的不动。只是关键词沾边的、一对多对不上的不自动绑，留在第 ③ 步标「推荐待确认」。生成时的那一轮规则绑定原先连 30% 的关键词匹配都会直接写进去，现在和上传用的是同一把尺子。每条自动绑定的依据记在项目 `meta.json` 的 `io_auto_binding` 里，绑定页据此标「已绑定 · 规则匹配」或「已绑定 · AI 语义」，并显示原因和分数；人工改绑后这个标记自动去掉。手工选地址的下拉分两组：没绑过的点位在前，已绑给别的信号的在底部并注明绑给了谁；本信号自己当前的地址仍算在前一组，免得一打开下拉就跳走。
@@ -46,14 +46,14 @@
 
 ## 1.6 调试运行：仿真 → 下载 → OPC UA 只读监控 → 蓝图亮灯
 
-工作台提供下载和只读监控入口。[在线验收要求](../../docs/af_plc_blueprint_requirements.html#delivery)同时要求确认运行版本。当前 `runtime_debug.download` 通过 `job_id` 选择构建，`monitor_map(project_id)` 则读取项目当前文件。若工作区已更新，需另行核实 PLC、监控映射与蓝图版本的一致性。下述环回测试没有证明这一点。
+[在线验收要求](../../docs/af_plc_blueprint_requirements.html#delivery)要求核对实际运行版本。构建时保存监控映射，调试时按 `job_id` 读取并校验。未指定构建时只读当前规格映射，不能据此点亮实时步骤。新工程可设置预期地址以生成程序指纹和心跳。目标不符、刚重连、心跳过期或缺少标识时，界面说明原因并关闭实时步骤。
 
 | 层 | 核心文件 | 职责 |
 |---|---|---|
-| 生成器 | `plc_engine/af/station/monitor_map.py`（`emit.compile_workspace().monitor_map`） | 蓝图元素 ↔ 运行时变量的确定性对应表：每步的等待条件（AST）、动作/命令输出、Unit 模式/状态、首出故障。所有生成的 DB 默认对 OPC UA 开放，不改 PLC 代码；不进 `files`，存量链输出逐字节不变 |
+| 生成器 | `plc_engine/af/station/monitor_map.py`、`emit.py` | 生成变量、条件、设备、报警与跨站提供方映射。配置监控目标后，程序同时生成运行标识与心跳。 |
 | 桥接（C#） | `industrial/tia_openness_cli/src/TiaOpenness.Server/{PlcSimRuntime,OnlineService,SessionServer,OfflineProjectBuild}.cs` | PLCSIM Advanced 实例的启动/RUN/STOP/关机、环境自检（Softbus 无 OPC UA、虚拟交换机多网卡绑定）；新实例放进 PLCSIM 虚拟网卡子网；「编译块时支持仿真」检查；CPU 地址、OPC UA 服务器开关、硬件编译；Openness 下载（`DownloadProvider`，回调答案预置），失败时直接连实例给出连接诊断 |
 | 网关 | `gateway/app/services/plc/{runtime_debug,opcua_monitor,runtime_expressions}.py`, `gateway/app/routers/runtime_debug.py` | `/api/v1/plc/af-runtime/*`：按需拉起常驻桥接；唯一的 OPC UA 会话（`asyncua`，订阅优先、轮询兜底、断线重连，只读）；每秒快照把实时值代入条件求值，算出当前步、阻塞变量、故障 |
-| 前端 | `frontend/src/state/{runtimeDebug,useRuntimeDebug}.ts`, `frontend/src/shell/BlueprintRuntimePanel.tsx`, `BlueprintCanvas.tsx` | 仿真器/下载/连接三段式面板、变量监视表（按类别与文本过滤）、工站状态卡片；快照翻成与回放同形的 `scan`，画布共用一套渲染：当前步高亮、`⏸ 阻塞等待`/`⚠ 故障` 告警、「追查」跳到提供者 |
+| 前端 | `frontend/src/state/{runtimeDebug,useRuntimeDebug}.ts`、`BlueprintRuntimePanel.tsx`、`DeviceAnalysis.tsx` | 区分离线回放和只读采样。按端口追踪等待关系，提供步骤、信号和时间线。 |
 
 **两条硬约束**
 
@@ -93,7 +93,8 @@
   - **外部接口 / 物理工位**（`InterfaceNode`，如 KUKA `工具休息工位 1-3`、`换电位`）：自己没有步序；节点上写明由哪个工站的哪些步骤控制（`interfaceLogicSummary`，连续步号压成区间），单击展示信号列表与 `IO 待绑定` 状态，并在画布下方列出控制它的步骤，点一步即进入编辑器；双击直接进入控制它的第一步（§1.5）。**上位机**（`HostNode`）：无独立执行步序，单击或双击展示引用与详情面板。
   - **待确认导入对象**（`ImportedNode`）：对尚未还原为可执行 YAML 规格的 TIA 对象标明只读与待确认状态。
   - **收线与布局**：多区域自动折叠且故障/阻塞告警穿透显示；同 `relation` 连线按业务关系归并收线并可点击展开；视口与坐标写入独立 `view.json`，不改变 `spec_hash` 或 `source_sha256`。
-- **站内图**：展示 `guards` 常驻监视范围，分离执行流（`next`/`when`/`call`/`return`/`timeout_ms`）与数据引用（`Port.*`/`IO.*`/`Host.*`/`Param.*`），支持子流程 `SubflowNode` 折叠与回放阻塞条件溯源。单击步骤节点选中它并打开右侧的步骤编辑器（§1.5）；从步骤的顺序出口拖线到另一步的入口即改接下一步，同样先成草案。
+- **站内图**　`deviceModel.ts` 使用规格中的条件树和端口关系组织设备功能。`DeviceAnalysis.tsx` 展示工艺、逻辑、时序和跨站等待链。常驻监视独立展示。切换至「连线编辑」后可从步骤顺序出口拖到目标步骤，改动进入草案。
+- **同版分析**　`GET /api/v1/plc/af-workspace/projects/{id}/analysis/replays?spec_hash=…` 返回匹配版本的整机记录摘要。读取单次记录用 `/analysis/replays/{replay_id}?spec_hash=…`。旧回放仅显示已保存的观测。回放输入与实际端子读数分开解释。
 
 ## 3. 已验证测试基线（2026-12-02）
 

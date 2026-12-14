@@ -545,6 +545,7 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
     from .scope import station_names
     names = station_names(ws)
     runners = {sid: StationReplay(ws, sid) for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))}
+    status_keys = {sid: set(runner.station.devices) | {"IO", "Alarm", "Req"} for sid, runner in runners.items()}
     bus = {
         (sid, name): False if port.type == "Bool" else 0
         for sid, station in ws.stations.items()
@@ -583,13 +584,37 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
                     station_status = statuses
                 else:
                     station_status = {
-                        k: v for k, v in statuses.items()
+                        k: v
+                        for k, v in statuses.items()
                         if k not in runners and not isinstance(v, dict)
                     }
             else:
                 station_status = {}
+            evaluated_step = runner.step
+            local_before = dict(runner.vars)
             result = runner.scan(host=host_cmd, status=station_status, ports=inputs, dt_ms=dt_ms)
-            states[sid] = asdict(result)
+            # Inputs read by this EM, not the end-of-scan bus (another EM may write later).
+            # Missing variables must remain absent. Never fill in a missing contact with False.
+            observations = {
+                **{
+                    key: value
+                    for key, value in station_status.items()
+                    if isinstance(value, (int, float, bool))
+                    and key.partition("[")[0].partition(".")[0] in status_keys[sid]
+                },
+                **local_before,
+                **{
+                    f"Host.{key}": runner.host[key] for key in host_cmd if host_cmd[key] is not None
+                },
+                **{f"Port.{key}": value for key, value in inputs.items()},
+                **{f"Port.{key}": value for key, value in result.ports.items()},
+                "Step": evaluated_step,
+            }
+            states[sid] = {
+                **asdict(result),
+                "observations": observations,
+                "evaluated_step": evaluated_step,
+            }
             for name, value in result.ports.items():
                 bus[sid, name] = value
 
@@ -691,6 +716,7 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
         }
         trace.append({
             "scan": number,
+            "dt_ms": dt_ms,
             "stations": states,
             "links": {key: bus[tuple(link.source.split("."))] for key, link in ws.cell.links.items()},
             "host": {"cmd": host_cmd, "status": host_sts},

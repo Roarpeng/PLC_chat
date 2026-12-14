@@ -140,6 +140,9 @@ export interface MonitorMap {
     location?: string;
     unit: string;
     sequenceDb?: string;
+    ports?:Record<string,string>;
+    variables?:Record<string,string>;
+    devices?:Record<string,{instances:Array<{index:number|null;status:Record<string,string>;commands:Record<string,string>}>}>;
     initialStep?: number;
     faultStep?: number;
     stopStep?: number;
@@ -599,7 +602,30 @@ export function toLiveScan(
     const blockedBy = state.blockedBy || [];
     const fault = state.fault === true || state.step?.state === 2;
     const atInitial = typeof number === "number" && station !== undefined && station.initial_step === number;
+    const metadata=map?.stations?.find(st=>st.id===state.id);
+    const observations: Record<string,unknown>={Step:number};
+    function bind(prefix:string, entries?:Record<string,string>){
+      for(const [key,path] of Object.entries(entries||{})){
+        const raw=snapshot.values?.[path];
+        if(raw!=null)observations[prefix+key]=raw;
+      }
+    }
+    bind("Port.",metadata?.ports);
+    bind("",metadata?.variables);
+    bind("Host.",map?.host?.commands);
+    bind("Host.",map?.host?.task);
+    bind("Param.",map?.host?.params);
+    for(const [name,device] of Object.entries(metadata?.devices??{})){
+      for(const instance of device.instances){
+        const prefix=name+(instance.index==null?"":"["+instance.index+"]")+".";
+        bind(prefix,instance.status);bind(prefix+"commands.",instance.commands);
+      }
+    }
+    for(const [key,signal] of Object.entries(map?.signals??{})){
+      if(snapshot.values?.[signal.variable]!=null) observations["IO."+key]=snapshot.values[signal.variable];
+    }
     stations[state.id] = {
+      observations,
       step: typeof number === "number" ? number : -1,
       name: state.step?.name || step?.name || "",
       state: fault ? "fault" : atInitial ? "idle" : "running",

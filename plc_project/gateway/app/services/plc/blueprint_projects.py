@@ -1510,7 +1510,63 @@ def _persist_replay(root: Path, record: dict[str, Any]) -> dict[str, Any]:
         **record,
     }
     _write(root / "replays" / f"{replay_id}.json", saved)
+    summary = _replay_summary(saved)
+    if summary:
+        _write(root / "replay-index" / f"{replay_id}.json", summary)
     return saved
+
+
+def _replay_summary(row: dict) -> dict | None:
+    """Only whole-cell traces of a saved version can be selected as evidence."""
+    if row.get("station") or row.get("proposal_id"):
+        return None
+    result = row.get("base") if row.get("kind") == "compare" else row
+    if not result or result.get("schema") != "af-cell-replay/1" or not result.get("trace"):
+        return None
+    trace = result["trace"]
+    last = trace[-1]["stations"]
+    return {
+        "replay_id": row["replay_id"],
+        "spec_hash": result["spec_hash"],
+        "created_at": row["created_at"],
+        "name": row.get("scenario_name") or "",
+        "hash": row.get("scenario_sha256", ""),
+        "length": len(trace),
+        "sampled": any("observations" in state for state in last.values()),
+        "end": {sid: s["step"] for sid, s in last.items() if s.get("state") != "idle"},
+    }
+
+
+def analysis_history(project_id: str, spec_hash: str) -> list[dict]:
+    version(project_id, spec_hash)
+    root = _root(project_id)
+    summaries = []
+    for path in (root / "replays").glob("*.json"):
+        if not re.fullmatch("[0-9a-f]{32}", path.stem):
+            continue
+        summary = _read(root / "replay-index" / path.name)
+        if summary is None:
+            summary = _replay_summary(_read(path))
+        if summary and summary["spec_hash"] == spec_hash:
+            summaries.append(summary)
+    return sorted(summaries, key=lambda s: s["created_at"], reverse=True)
+
+
+def analysis_trace(project_id: str, spec_hash: str, replay_id: str) -> dict:
+    version(project_id, spec_hash)
+    if not re.fullmatch("[0-9a-f]{32}", replay_id):
+        raise SpecError("回放编号无效")
+    row = _read(_root(project_id) / "replays" / (replay_id + ".json"), {})
+    summary = _replay_summary(row)
+    if (
+        not summary
+        or row.get("project_id") != project_id
+        or summary["spec_hash"] != spec_hash
+        or summary["replay_id"] != replay_id
+    ):
+        raise SpecError("没有此版本的完整工站回放")
+    result = row["base"] if row.get("kind") == "compare" else row
+    return {**result, "project_id": project_id, "summary": summary}
 
 
 def replay(

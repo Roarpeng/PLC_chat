@@ -1,0 +1,693 @@
+.bp-root .da {
+  --da-green: #006858;
+  --da-night: #162f43;
+  --da-muted: #536779;
+  --da-line: #d8e2e9;
+  container-type: inline-size;
+  min-width: 0;
+  color: var(--da-night);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.bp-root .da * {
+  min-width: 0;
+}
+.bp-root .da-tools {
+  margin: 8px 0;
+  border-bottom: 1px solid var(--bp-line);
+  padding: 0 0 7px;
+}
+.bp-root .da-tools > summary,
+.bp-root .da summary {
+  color: #52667b;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.bp-root .da-tools[open] > .bp-quick-add {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.bp-root .da h4,
+.bp-root .da p {
+  margin: 0;
+}
+.bp-root .da h4 {
+  font-weight: 650;
+  font-size: 14px;
+}
+.bp-root .da small,
+.bp-root .da .da-note {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--da-muted);
+}
+.bp-root .da code {
+  font:
+    12px/1.55 Consolas,
+    "Microsoft YaHei",
+    monospace;
+  display: block;
+  color: #47627a;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bp-root .da button,
+.bp-root .da .da-import {
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 6px 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: white;
+  border: 1px solid var(--da-line);
+  color: var(--da-night);
+  border-radius: 5px;
+}
+.bp-root .da button:hover:not(:disabled),
+.bp-root .da .da-import:hover {
+  border-color: #5899a4;
+  background: #f2f9fa;
+  color: #065e6e;
+}
+.bp-root .da button[aria-pressed="true"],
+.bp-root .da button.chosen {
+  color: #104d99;
+  border-color: #5f94cf;
+  background: #eff6ff;
+}
+.bp-root .da button:disabled {
+  opacity: 0.47;
+  cursor: default;
+}
+.bp-root .da input,
+.bp-root .da select {
+  padding: 6px 8px;
+  font-size: 13px;
+  min-height: 30px;
+  border: 1px solid var(--da-line);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--da-night);
+  width: 100%;
+}
+.bp-root .da :focus-visible,
+.bp-root .da .da-import:focus-within {
+  outline: 2px solid #286fb9;
+  outline-offset: 2px;
+}
+.da-import {
+  position: relative;
+  overflow: hidden;
+}
+.da-import input {
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
+.da-bar,
+.da-title,
+.da-between,
+.da-player,
+.da-path,
+.da-events,
+.da-modes {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.da-bar {
+  padding: 4px 0 11px;
+}
+.da-bar .da-modes {
+  background: #eaf0f4;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 7px;
+  margin-right: auto;
+}
+.bp-root .da .da-modes button {
+  border: none;
+  padding: 7px 18px;
+  font-size: 14px;
+  background: transparent;
+  font-weight: 600;
+}
+.bp-root .da .da-modes button[aria-pressed="true"] {
+  background: white;
+  color: #184e93;
+  box-shadow: 0 1px 4px #18384e24;
+}
+.bp-root .da .da-history {
+  width: clamp(145px, 29%, 320px);
+  text-overflow: ellipsis;
+}
+.da-player,
+.da-path {
+  padding: 7px 10px;
+  background: #f5f8fa;
+  border: 1px solid var(--da-line);
+  border-bottom: 0;
+}
+.bp-root .da .da-player button,
+.bp-root .da .da-path button,
+.bp-root .da .da-events button {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.bp-root .da .da-player input {
+  accent-color: #185d9d;
+  flex: 1;
+  min-width: 74px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+}
+.bp-root .da .da-path {
+  background: #fff8ed;
+  border-color: #ecd7b8;
+}
+.bp-root .da .da-path button {
+  background: transparent;
+  border: 0;
+  color: #823e0c;
+  font-weight: 600;
+}
+.da-title {
+  background: #17334a;
+  color: #fff;
+  padding: 11px 14px;
+  min-height: 50px;
+  border-radius: 6px 6px 0 0;
+  font-size: 15px;
+}
+.da-title strong span {
+  color: #afccdf;
+  font:
+    13px Consolas,
+    "Microsoft YaHei",
+    sans-serif;
+}
+.bp-root .da .da-title button {
+  margin-left: auto;
+  padding: 4px 10px;
+  color: white;
+  border-color: #8da6b9;
+  background: transparent;
+}
+.da-tag {
+  font-size: 12px;
+  color: #475e72;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #ecf1f6;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.da-reason {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 14px;
+  background: #fff8ee;
+  border: 1px solid #efd6b2;
+  color: #874609;
+}
+.da-reason span {
+  font-family: Consolas, monospace;
+}
+.bp-root .da .da-reason button {
+  margin-left: auto;
+  padding: 3px 8px;
+  color: #784208;
+  border-color: #dbbf9a;
+}
+.da-tag.pass {
+  background: #daf5eb;
+  color: #06705c;
+}
+.da-tag.hold,
+.bp-root .da .da-warn {
+  background: #ffeed1;
+  color: #924609;
+}
+.da-tag.alarm {
+  color: #a1282a;
+  background: #ffe4e4;
+}
+.bp-root:has(.da) .bp-stage {
+  padding: 10px 16px 24px;
+}
+.bp-root .bp-card:has(> .bp-blueprint-body .da) {
+  padding: 12px;
+  gap: 7px;
+}
+.bp-root .bp-card:has(.da) .bp-blueprint-topbar {
+  gap: 6px;
+}
+.bp-root .bp-card:has(.da) .bp-card__actions > button {
+  font-size: 12px;
+  padding: 4px 9px;
+}
+.bp-root .bp-card:has(.da) .da-tools {
+  margin: 0 0 2px;
+  padding: 0;
+}
+.bp-root:has(.da) .bp-header h1 {
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bp-root:has(.da) .bp-step-pill {
+  flex: 1 0 auto;
+}
+.bp-root .da .da-point {
+  background: #eff6fb;
+  padding: 7px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  font-family: Consolas, "Microsoft YaHei", monospace;
+}
+.bp-root .da .da-point button {
+  padding: 2px 6px;
+  color: #144d85;
+}
+.bp-root .da .da-ticks > div {
+  display: flex;
+  justify-content: space-between;
+}
+.bp-root .da .da-ticks button {
+  font:
+    12px Consolas,
+    monospace;
+  padding: 2px 0;
+  border: 0;
+  color: #52667b;
+}
+.da-track.da-ticks {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fafcfd;
+}
+.bp-root .da .da-step small {
+  overflow-wrap: anywhere;
+}
+.bp-root .da .da-warn {
+  padding: 5px 8px;
+  border-radius: 3px;
+}
+.bp-root .da .da-link .da-warn {
+  color: #90400b;
+}
+.da-box .da-compare-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.bp-root .da .da-compare-row select {
+  width: auto;
+  max-width: 285px;
+}
+.bp-root .da .da-compare-row .da-diff {
+  border-color: #e4b57d;
+  color: #934300;
+  background: #fff5e7;
+}
+.bp-root .da .da-bars {
+  display: flex;
+  gap: 4px;
+  margin-block: 6px;
+  flex-wrap: wrap;
+}
+.bp-root .da .da-bars button {
+  padding: 3px 7px;
+  font-size: 12px;
+}
+.bp-root .da .da-no-match {
+  padding: 10px;
+  color: #687d91;
+}
+@media (max-width: 1100px) {
+  .bp-root:has(.da) .bp-header {
+    padding: 6px 16px;
+    gap: 10px;
+  }
+  .bp-root:has(.da) .bp-stepper {
+    padding: 6px 16px;
+  }
+  .bp-root:has(.da) .bp-step-pill {
+    padding: 6px 9px;
+  }
+  .bp-root:has(.da) .bp-header__actions {
+    gap: 4px;
+  }
+  .bp-root:has(.da) .bp-header__actions button {
+    padding: 5px 8px;
+  }
+  .bp-root .bp-runtime-layout:has(.da) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bp-root .bp-runtime-canvas-card:has(.da) {
+    position: static;
+  }
+}
+.da-grid {
+  display: grid;
+  grid-template-columns: clamp(166px, 21%, 245px) minmax(0, 1fr) minmax(340px, 40%);
+  border: 1px solid var(--da-line);
+  align-items: stretch;
+}
+.da-grid.logic {
+  grid-template-columns: clamp(154px, 19%, 228px) minmax(345px, 1fr) minmax(255px, 30%);
+}
+.da-grid.split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.da-grid > div,
+.da-grid > aside {
+  max-height: clamp(420px, 58vh, 780px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #b9c8d5 transparent;
+}
+.da-functions {
+  padding: 13px 10px;
+  border-right: 1px solid var(--da-line);
+  background: #f8fafc;
+}
+.da-between {
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+.da-list {
+  display: grid;
+  gap: 3px;
+  padding-top: 8px;
+}
+.bp-root .da .da-list button {
+  background: transparent;
+  text-align: left;
+  border: 1px solid transparent;
+  display: grid;
+  padding: 8px;
+  gap: 2px;
+}
+.bp-root .da .da-list button[aria-pressed="true"] {
+  background: #e6effc;
+  border-color: #c6daf4;
+  box-shadow: inset 3px 0 #2158a3;
+}
+.da-list button span {
+  font-weight: 600;
+}
+.da-list small {
+  font-variant-numeric: tabular-nums;
+}
+.da-flow {
+  padding: 16px;
+  background-color: #f5f8fb;
+  background-image: radial-gradient(#d2dce5 0.8px, transparent 0.8px);
+  background-size: 14px 14px;
+}
+.da-entry {
+  width: fit-content;
+  padding: 6px 12px;
+  margin: 12px auto 18px;
+  background: white;
+  border: 1px solid #a9becf;
+  border-radius: 6px;
+  text-align: center;
+  position: relative;
+}
+.da-entry:after,
+.da-rule:after,
+.da-rule:before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  height: 17px;
+  background: #7090a7;
+  top: 100%;
+}
+.bp-root .da .da-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px;
+  text-align: left;
+  box-shadow: 0 2px 4px #112e4410;
+}
+.bp-root .da .da-step.executing {
+  border-color: #087e6a;
+  box-shadow: inset 4px 0 #087e6a;
+}
+.da-step .da-num {
+  font:
+    600 14px Consolas,
+    monospace;
+  color: #345874;
+  border: 1px solid #c0cfdd;
+  padding: 4px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  background: white;
+}
+.da-step small,
+.da-step strong {
+  display: block;
+}
+.da-step .da-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.da-rule {
+  margin: 16px auto;
+  position: relative;
+  text-align: center;
+  line-height: 1.5;
+}
+.da-rule:before {
+  top: auto;
+  bottom: 100%;
+}
+.da-rule span {
+  display: inline-block;
+  border-block: 2px solid #648297;
+  background: white;
+  color: #35526a;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.bp-root .da button.da-exit {
+  display: block;
+  margin: 5px auto;
+  width: 96%;
+  border-style: dashed;
+  color: #375874;
+  text-align: left;
+}
+.da-box,
+.da-links {
+  padding: 13px;
+  border-bottom: 1px solid var(--da-line);
+  background: white;
+}
+.bp-root .da .da-detail {
+  border-left: 1px solid var(--da-line);
+}
+.da-group {
+  padding: 9px 0 2px 10px;
+  border-left: 2px solid #b4c9df;
+  margin: 7px 0;
+}
+.bp-root .da .da-leaf {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 7px;
+  margin: 6px 0;
+  flex-wrap: wrap;
+}
+.da-leaf span:nth-child(2) {
+  font-size: 12px;
+  color: #3a5066;
+}
+.da-compare {
+  padding: 7px 0;
+}
+.da-actions,
+.da-branch {
+  padding: 8px 0;
+  border-top: 1px solid #e6edf2;
+  margin-top: 7px;
+}
+.bp-root .da .da-link {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  width: 100%;
+  margin-top: 7px;
+  padding: 9px;
+  position: relative;
+}
+.da-link span {
+  font-weight: 600;
+}
+.da-wire {
+  margin: 12px 3px 2px;
+  padding-left: 10px;
+  border-left: 2px solid #8aaecb;
+}
+.da-wire > div {
+  margin: 6px 0;
+}
+.da-wire b {
+  font:
+    600 14px Consolas,
+    monospace;
+  color: #114e96;
+}
+.da-empty {
+  padding: 50px 20px;
+  text-align: center;
+  background: #f5f8fb;
+}
+.da-timing {
+  border: 1px solid var(--da-line);
+}
+.da-axis {
+  max-height: 45vh;
+  overflow: auto;
+  margin: 10px 0;
+}
+.da-track {
+  display: grid;
+  grid-template-columns: minmax(108px, 21%) 62px 1fr;
+  align-items: center;
+  min-height: 34px;
+  border-bottom: 1px solid #e5edf4;
+  gap: 6px;
+}
+.da-track > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.da-track > code {
+  max-height: 35px;
+  overflow: auto;
+}
+.da-chart {
+  position: relative;
+  background: repeating-linear-gradient(90deg, #dce4ec 0 1px, transparent 1px 10%);
+  cursor: crosshair;
+}
+.da-chart svg {
+  display: block;
+  width: 100%;
+  height: 30px;
+}
+.da-chart i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #1857bc;
+}
+.da-events {
+  margin: 7px 0;
+  max-height: 130px;
+  overflow: auto;
+}
+@container (max-width:800px) {
+  .da-grid,
+  .da-grid.logic {
+    grid-template-columns: minmax(0, 1fr) minmax(310px, 48%);
+  }
+  .da-functions {
+    grid-column: 1/-1;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid var(--da-line);
+  }
+  .da-functions .da-between {
+    display: none;
+  }
+  .bp-root .da .da-functions input {
+    width: 95px;
+    flex-shrink: 0;
+  }
+  .da-list {
+    display: flex;
+    overflow-x: auto;
+    padding: 0;
+  }
+  .bp-root .da .da-list button {
+    flex-shrink: 0;
+    padding: 4px 7px;
+  }
+  .da-list small {
+    display: none;
+  }
+}
+@container (max-width:620px) {
+  .da-grid,
+  .da-grid.logic,
+  .da-grid.split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .da-grid > div {
+    max-height: none;
+  }
+  .bp-root .da .da-flow {
+    max-height: 370px;
+  }
+  .bp-root .da .da-modes button {
+    padding: 6px 14px;
+  }
+  .da-bar .da-modes {
+    width: 100%;
+  }
+  .da-player input {
+    order: 5;
+    flex-basis: 100%;
+  }
+  .da-title {
+    font-size: 14px;
+  }
+  .da-track {
+    grid-template-columns: 100px 38px 1fr;
+  }
+}
+@media (max-width: 850px) {
+  .bp-root .bp-blueprint-body.is-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bp-root .bp-blueprint-body.is-split .bp-step-editor {
+    grid-row: 1;
+  }
+  .bp-root .bp-stage {
+    padding: 10px;
+  }
+  .bp-root .bp-header {
+    padding: 7px 12px;
+  }
+}

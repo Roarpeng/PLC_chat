@@ -78,10 +78,19 @@ li+li{margin-top:.65em}
 <header><strong>PLC_chat　/　开发计划　·　执行中</strong><nav><a href="industrial_platform_roadmap.html">路线图</a><a href="af_plc_blueprint_requirements.html">需求规范</a><a href="#weeks">周计划</a><a href="#checks">验收索引</a></nav></header>
 <main>
 <section id="overview">
-<span class="key">2026.12.13　/　12 周　/　24 项任务</span>
+<span class="key">2026.12.14　/　12 周　/　24 项任务</span>
 <h1>让另一位工程师独立交付</h1>
 <p class="lead">从 KUKA 多工具单元开始，把作者的判断做进蓝图、审查、交付和排障流程。保留当前西门子交付路径，第二个项目检验方法复用，第二个运行目标检验平台独立性。</p>
-<div class="metric"><span id="totals"></span><strong>当前重点　独立交接和运行证据</strong><p>已验证 <a href="#T10">实例隔离</a>、<a href="#T11">离线构建</a> 和 <a href="#T22">两类 ST 试验</a>。下一步安排 <a href="#T08">反例交接</a> 和 <a href="#T15">试点盲测</a>。<a href="../plc_project/docs/36-platform-verification.md">查看本轮验证报告</a>。</p></div>
+<div class="metric"><span id="totals"></span><strong>本轮完成　设备内部蓝图重构</strong><p><a href="#T09">工艺、逻辑、时序三视图</a>已接入工作台。<a href="#T14">跨设备追踪</a>和<a href="#T18">同版本时序对照</a>在台架回放中通过。下一步核对共享资源占用、签认预期轨迹并开展<a href="#T15">独立盲测</a>。<a href="../plc_project/docs/37-device-analysis.md">查看设备分析验收记录</a></p></div>
+<table aria-label="设备内部蓝图重构验收">
+<thead><tr><th>本轮交付</th><th>状态</th><th>验收结果</th></tr></thead>
+<tbody>
+<tr><td><a href="#T09">工艺视图</a></td><td>已完成</td><td>按功能展开步序，长流程定位到当前步，拖线编辑仍走草案审查。</td></tr>
+<tr><td><a href="#T09">逻辑视图</a></td><td>已完成</td><td>展开组合条件，逐项核对预期、观测、设备编号和点表来源。</td></tr>
+<tr><td><a href="#T18">时序视图</a></td><td>已完成</td><td>按扫描查看波形及步骤切换，同版回放可跳转至首次可比差异。</td></tr>
+<tr><td><a href="#T14">跨设备等待追踪</a></td><td>已完成</td><td>从总图经请求和回执定位提供端，区分本步读取与扫描结束值。</td></tr>
+</tbody></table>
+<p class="small">以上是本轮功能验收，计入原有任务。共享资源争用实测与两种目标的时序签认仍单独跟踪。</p>
 <div class="gates">
 <a href="#m1"><b class="key">M1　·　第 4 周</b><strong>三条工程方法可复现</strong><span>同事能独立解释反例，关键决策可追溯到步骤和信号。</span></a>
 <a href="#m2"><b class="key">M2　·　第 8 周</b><strong>首个项目可交接</strong><span>同事完成需求变更、V19 离线交付与诊断演练，留下可复核的证据。</span></a>
@@ -183,11 +192,11 @@ li+li{margin-top:.65em}
 <details id="w5"><summary><span class="key">W05</span><span><strong>完成可以交接的设备蓝图</strong><span class="small">工程师能够从总图进入功能、步骤和具体实物。</span></span></summary>
 <article class="item" id="T09">
 <h4><span class="key">T09</span>　明确设备、功能与调用方<span class="state done">已完成</span></h4>
-<p class="progress">保留 ST60 导入方式，工位可独立展开。24 站跨区定位、布局恢复和调度隔离有契约与单元测试。</p>
+<p class="progress"><strong>已完成　</strong>设备内按功能分组，工艺视图展开动作、条件和返回出口，逻辑视图追查判据与接线，时序视图按扫描定位。保留连线编辑与草案审查。独立双站验证了跨设备往返，台架副本验证了同型实例的修改范围。原 ST60 导入、24 站跨区定位与调度隔离仍有测试覆盖。</p>
 <div class="meta"><span>前端 / 引擎</span><span>依赖 <a href="#T08">T08</a></span><span><a href="af_plc_blueprint_requirements.html#AC-04">AC-04</a>、<a href="af_plc_blueprint_requirements.html#AC-05">AC-05</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-07">AC-07</a></span></div>
 <p>补齐可执行设备、纯位置、外部接口和调度的展示。设备功能列出请求、许可、忙、成功、失败、复位。点击功能进入相关步序，点击等待条件追到提供方。</p>
 <p class="pass"><strong>验收　</strong>导入 ST60 保持原有结构。新建独立设备时各自有步序。24 站样例仅展开相关区域，往返保留视口与折叠，调度不能直写现场 IO。</p>
-<div class="links">现有落点　<a href="../plc_project/frontend/src/shell/BlueprintCanvas.tsx" title="frontend/src/shell/BlueprintCanvas.tsx">BlueprintCanvas.tsx</a> <a href="../plc_project/frontend/src/shell/BlueprintStepEditor.tsx" title="frontend/src/shell/BlueprintStepEditor.tsx">BlueprintStepEditor.tsx</a> <a href="../plc_project/plc_engine/af/station/spec.py" title="plc_engine/af/station/spec.py">spec.py</a></div>
+<div class="links">现有落点　<a href="../plc_project/frontend/src/shell/BlueprintCanvas.tsx" title="frontend/src/shell/BlueprintCanvas.tsx">BlueprintCanvas.tsx</a> <a href="../plc_project/frontend/src/shell/BlueprintStepEditor.tsx" title="frontend/src/shell/BlueprintStepEditor.tsx">BlueprintStepEditor.tsx</a> <a href="../plc_project/plc_engine/af/station/spec.py" title="plc_engine/af/station/spec.py">spec.py</a> <a href="../plc_project/frontend/src/shell/DeviceAnalysis.tsx">DeviceAnalysis.tsx</a> <a href="../plc_project/frontend/src/shell/deviceModel.ts">deviceModel.ts</a> <a href="../plc_project/docs/37-device-analysis.md">37-device-analysis.md</a></div>
 </article>
 <article class="item" id="T10">
 <h4><span class="key">T10</span>　区分修改模板与修改单台实例<span class="state done">已完成</span></h4>
@@ -227,11 +236,11 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T14">
 <h4><span class="key">T14</span>　追踪跨设备等待和首出故障<span class="state partial">进行中</span></h4>
-<p class="progress">监控时间线已保存最近 200 条观测变化，显示跨站反馈方、等待值、命令、报警和采样缺口。待验证共享资源的现场占用归属。</p>
+<p class="progress"><strong>已完成　</strong>总图等待链可跳到设备、步骤、元器件和点表。台架回放从调度第 106 步定位到 B 位第 26 步及第二路检测。区分本步读取与扫描结束值，旧记录缺测显示未知。只读监控保留最近 200 帧，首出报警有环回测试。<br><strong>待验　</strong>AC-12 仍需匹配版本的 PLC 记录，确认同一区域争用时的占用方、未释放条件与释放后状态。</p>
 <div class="meta"><span>前端 / 网关</span><span>依赖 <a href="#T09">T09</a>、<a href="#T13">T13</a></span><span><a href="af_plc_blueprint_requirements.html#AC-04">AC-04</a>、<a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>记录带时间、来源和质量的步骤变化、占用方、命令、反馈与首出报警。沿折叠总图跳到对方步骤、实例位置和信号，区分计时推断、实测与未知。</p>
 <p class="pass"><strong>验收　</strong>双站争用时能指出持有者和未释放条件。断线、缺测、丢失瞬态不推断故障。环回复现并记录时间线，现场验收另列。</p>
-<div class="links">现有落点　<a href="../plc_project/gateway/app/services/plc/runtime_expressions.py" title="gateway/app/services/plc/runtime_expressions.py">runtime_expressions.py</a> <a href="../plc_project/frontend/src/shell/BlueprintRuntimePanel.tsx" title="frontend/src/shell/BlueprintRuntimePanel.tsx">BlueprintRuntimePanel.tsx</a> <a href="../plc_project/tests/unit/test_opcua_loopback_e2e.py" title="tests/unit/test_opcua_loopback_e2e.py">test_opcua_loopback_e2e.py</a></div>
+<div class="links">现有落点　<a href="../plc_project/gateway/app/services/plc/runtime_expressions.py" title="gateway/app/services/plc/runtime_expressions.py">runtime_expressions.py</a> <a href="../plc_project/frontend/src/shell/BlueprintRuntimePanel.tsx" title="frontend/src/shell/BlueprintRuntimePanel.tsx">BlueprintRuntimePanel.tsx</a> <a href="../plc_project/tests/unit/test_opcua_loopback_e2e.py" title="tests/unit/test_opcua_loopback_e2e.py">test_opcua_loopback_e2e.py</a> <a href="../plc_project/frontend/src/shell/deviceModel.test.ts">deviceModel.test.ts</a> <a href="../plc_project/tests/contracts/test_device_analysis.py">test_device_analysis.py</a> <a href="../plc_project/gateway/app/services/plc/runtime_evidence.py">runtime_evidence.py</a></div>
 </article>
 </details>
 <details id="w8"><summary><span class="key">W08</span><span><strong>交给另一名工程师独立使用</strong><span class="small">第一次产品试点，以接手人的实际表现验收。</span></span></summary>
@@ -264,11 +273,11 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T18">
 <h4><span class="key">T18</span>　写出两种目标共用的预期轨迹<span class="state partial">进行中</span></h4>
-<p class="progress">双站与双路判据可逐扫描比较。已验证 EM 次序与站号相反时，首次影响出现在第二次扫描。待工程师签认时序预期。</p>
+<p class="progress"><strong>已完成　</strong>同版两份回放按扫描序号和间隔对齐，比较已知值并定位首次差异。B 位取走反例与正常记录在第 54 次扫描首次分歧。正常记录第 56 次扫描中，调度读取 0，提供方随后写出 1，界面提示本次扫描已更新。反向 EM 次序样例在第 2 次扫描出现差异。<br><strong>待验　</strong>工程师签认两种目标共用的时序预期。西门子实际运行轨迹归入 T23。</p>
 <div class="meta"><span>引擎 / 测试</span><span>依赖 <a href="#T17">T17</a></span><span><a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>为双站握手与双传感器判定规定输入采样、任务顺序、计时、复位和观察点。增加站名排序与 EM 顺序相反的样例。由工程师先给预期，再对照回放与目标程序。</p>
 <p class="pass"><strong>验收　</strong>每个场景包含时间轴、步骤、输出、应答和报警。顺序差异可定位到首次产生影响的扫描。回放不支持的模式明确标出。</p>
-<div class="links">现有落点　<a href="../plc_project/plc_engine/af/station/replay.py" title="plc_engine/af/station/replay.py">replay.py</a> <a href="../plc_project/plc_engine/af/station/scope.py" title="plc_engine/af/station/scope.py">scope.py</a> <a href="../plc_project/plc_engine/af/station/frame.py" title="plc_engine/af/station/frame.py">frame.py</a></div>
+<div class="links">现有落点　<a href="../plc_project/plc_engine/af/station/replay.py" title="plc_engine/af/station/replay.py">replay.py</a> <a href="../plc_project/plc_engine/af/station/scope.py" title="plc_engine/af/station/scope.py">scope.py</a> <a href="../plc_project/plc_engine/af/station/frame.py" title="plc_engine/af/station/frame.py">frame.py</a> <a href="../plc_project/frontend/src/shell/deviceModel.test.ts">deviceModel.test.ts</a> <a href="../plc_project/tests/contracts/test_platform_delivery.py">test_platform_delivery.py</a></div>
 </article>
 </details>
 <details id="w10"><summary><span class="key">W10</span><span><strong>抽离最小的通用执行模型</strong><span class="small">保留现有工作台和存储，先把厂商限制移出通用语义。</span></span></summary>
@@ -356,7 +365,8 @@ li+li{margin-top:.65em}
 </section>
 <section id="baseline">
 <h2>起点与回归清单</h2>
-<p>初始基线为 <code>feat/v3-af-core · bd9b938</code>，下表记录开工前的 161 项测试。2026-12-13 新增工序与点表检查后，已验证 242 项后端定向测试和 95 项前端测试。单项进度见对应周次。</p>
+<p>2026-12-14 设备内部蓝图回归通过 122 项后端定向测试、106 项前端测试及生产构建。台架 6 组输入共 610 次扫描，未选中的工具位全程空闲，握手违规为零。<a href="../plc_project/docs/37-device-analysis.md">复查步骤与命令</a> · <a href="../plc_project/docs/36-platform-verification.md">前期离线工程记录</a></p>
+<p class="small">下表保留开工时的 161 项基线，版本为 <code>feat/v3-af-core · bd9b938</code>。本轮定向回归与基线的覆盖范围不同。</p>
 <table>
 <thead><tr><th>本次实测</th><th>覆盖范围和复测位置</th></tr></thead>
 <tbody>

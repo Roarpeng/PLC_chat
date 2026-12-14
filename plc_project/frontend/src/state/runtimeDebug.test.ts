@@ -121,6 +121,18 @@ function snapshot(stations: Record<string, unknown>[], values: Record<string, un
 }
 
 describe("live snapshot → blueprint scan state", () => {
+  it("resolves driver contacts and commands through the build map without inventing a missing port",()=>{
+    const table:MonitorMap = {...map,stations:[{
+      id:"S1",name:"上料",unit:"Line",steps:[],ports:{Ready:READY},
+      devices:{Dock:{instances:[
+        {index:1,status:{Opened:OPENED},commands:{}},
+        {index:2,status:{},commands:{Open:DOCK2}}
+      ]}}
+    }],signals:{Part:{dir:"I",type:"Bool",label:"有料",tag:"P",variable:PART}}};
+    const scan=toLiveScan(snapshot([station()],{[PART]:false,[OPENED]:true,[DOCK2]:false}),project,table,9)!;
+    expect(scan.stations.S1.observations).toMatchObject({"IO.Part":false,"Dock[1].Opened":true,"Dock[2].commands.Open":false});
+    expect(scan.stations.S1.observations["Port.Ready"]).toBeUndefined();
+  });
   it("marks the running step, the gateway's blocked verdict and the false/unknown variables", () => {
     const scan = toLiveScan(snapshot([station()]), project, map, 7);
     expect(scan).not.toBeNull();
