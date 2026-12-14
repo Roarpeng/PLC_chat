@@ -508,6 +508,14 @@ def understand_coordination(project_id:str,body:coordination.Understand)->dict:
     except SpecError as exc:raise _blueprint_error(exc) from exc
 
 
+@router.post("/projects/{project_id}/resources/modes")
+def inspect_mode(project_id: str, body: resource_review.mode_analysis.Inspect) -> dict:
+    try:
+        return _response(resource_review.mode_analysis.inspect(project_id, body))
+    except SpecError as exc:
+        raise _blueprint_error(exc) from exc
+
+
 @router.get("/projects/{project_id}/resources")
 def resource_options(project_id: str, spec_hash: str) -> dict:
     try:

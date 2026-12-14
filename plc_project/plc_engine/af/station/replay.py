@@ -646,21 +646,34 @@ def replay_scenario(ws: Workspace, station_id: str, scans: list[dict[str, Any]])
 def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
     """Route outputs after each call in the actual Unit / EM execution order."""
     from .coordination import Coordinator
-    coordination=Coordinator(ws) if ws.coordination else None
-    from .scope import station_names
-    names = station_names(ws)
-    runners = {sid: StationReplay(ws, sid, managed=True) for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))}
-    status_keys = {sid: set(runner.station.devices) | {"IO", "Alarm", "Req"} for sid, runner in runners.items()}
-    bus = {
-        (sid, name): False if port.type == "Bool" else 0
-        for sid, station in ws.stations.items()
-        for name, port in station.ports.items()
-        if port.direction == "out"
-    }
-    hs_tracker: dict[str, dict[str, Any]] = {
-        hs_id: {"state": "idle", "req": False, "ack": False, "transactions": 0}
-        for hs_id in ws.cell.handshakes
-    }
+    from .spec import SpecError
+
+    def boot():
+        coordination = Coordinator(ws) if ws.coordination else None
+        from .scope import station_names
+
+        names = station_names(ws)
+        runners = {
+            sid: StationReplay(ws, sid, managed=True)
+            for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))
+        }
+        status_keys = {
+            sid: set(runner.station.devices) | {"IO", "Alarm", "Req"}
+            for sid, runner in runners.items()
+        }
+        bus = {
+            (sid, name): False if port.type == "Bool" else 0
+            for sid, station in ws.stations.items()
+            for name, port in station.ports.items()
+            if port.direction == "out"
+        }
+        hs_tracker: dict[str, dict[str, Any]] = {
+            hs_id: {"state": "idle", "req": False, "ack": False, "transactions": 0}
+            for hs_id in ws.cell.handshakes
+        }
+        return coordination, runners, status_keys, bus, hs_tracker
+
+    coordination, runners, status_keys, bus, hs_tracker = boot()
     all_violations: list[dict[str, Any]] = []
     default_host_owner = ws.cell.host.owner_station or min(runners)
     step_station = ws.cell.host.step_station or min(runners)
@@ -673,11 +686,36 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
         statuses = item.get("status", {})
         host_cmd = dict(item.get("host") or {})
         dt_ms = int(item.get("dt_ms", 100))
-        control=None
+        control = None
+        cycle = item.get("power_cycle", False)
+        if type(cycle) is not bool or (cycle and not coordination):
+            raise SpecError("掉电事件需要已声明的资源复核规则及布尔标记")
+        previous = trace[-1] if trace else {}
+        if cycle:
+            coordination, runners, status_keys, bus, hs_tracker = boot()
+            coordination.cold_start()
         if coordination:
-            denied,control=coordination.tick(trace[-1]["stations"] if trace else {},host_cmd,dt_ms,item.get("resource_review") or {})
+            denied, control = coordination.tick(
+                {} if cycle else previous.get("stations", {}),
+                host_cmd,
+                dt_ms,
+                item.get("resource_review") or {},
+            )
+            if cycle:
+                control["blackout"] = {
+                    "last_scan": previous.get("scan"),
+                    "task": previous.get("host", {}).get("cmd", {}).get("TaskNo"),
+                    "steps": {
+                        sid: state["step"] for sid, state in previous.get("stations", {}).items()
+                    },
+                    "claims": [
+                        {key: z[key] for key in ("name", "owner", "ticket", "waiting")}
+                        for z in previous.get("coordination", {}).get("zones", [])
+                        if z["owner"] or z["waiting"]
+                    ],
+                }
             for runner in runners.values():
-                runner.denied=denied
+                runner.denied = denied
                 runner.inhibited=control["locked"]
         scan_violations: dict[str, list[dict[str, Any]]] = {hs_id: [] for hs_id in ws.cell.handshakes}
 

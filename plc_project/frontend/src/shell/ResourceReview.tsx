@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { blueprintApi, type BlueprintRecord, type CellReplay } from "../state/stationWorkspace";
 import type { ReplayComparePayload } from "./BlueprintReplayPanel";
+import {ModeReview,type ActionOption} from "./ModeReview";
 import "./resource-review.css";
 
 type Contact = {
@@ -78,6 +79,7 @@ type Draft = {
   definition: { title: string; diagnosis: string; author: string; cases: Config[] };
 };
 type Options = {
+  commands?:ActionOption[];
   devices: Catalog;
   replays: { replay_id: string; length: number; name: string; sampled: boolean }[];
   saved: (Config & { id: string; created_at: string })[];
@@ -279,7 +281,7 @@ export function ResourceReview({
   const currentScenario=():Scenario=>({
     ...empty(),resources:(configured?.controls??[]).map(z=>({
       name:z.name,members:z.members.map(m=>({
-        station:m.station,request:[m.request],hold:[m.hold],
+        station:m.station,request:[m.request],hold:m.path??[m.hold],
         release:Object.fromEntries(m.contacts.map(c=>[c.key,c.expected])),
       }))
     }))
@@ -514,6 +516,12 @@ export function ResourceReview({
               ))}
             </select>
           </label>
+          {configured&&record&&<ModeReview key={pid+hash+id} pid={pid} hash={hash} record={record} options={options.commands??[]} restart={!!configured.restart} name={stationName} jump={jump} created={r=>{
+            rerun(x=>x+1);reset();setId(r.replay_id);setCP(null);
+            setReplay({before:r,after:r,scenario_name:"掉电演练",first_diff_scan:-1});setIndex(0)
+            const station=Object.keys(r.trace[0].coordination?.blackout?.steps??{}).find(s=>configured.controls.some(z=>z.members.some(m=>m.station===s)))??configured.controls[0].members[0].station
+            locate(station,r.trace[0].stations[station].step)
+          }}/>}
           {!options.replays.some((r) => r.sampled) && (
             <p>请在第 ② 步进入设备导入扫描 JSON，或从「循环扫描仿真回放」运行本版场景。</p>
           )}
@@ -738,7 +746,8 @@ export function ResourceReview({
             <>
               {!report.hypothetical&&onCoordinate&&<details className="rr-zone"><summary>将资源声明用于蓝图与 AF 工程</summary>
                 <p>按参与方列表排序。申请步需直接转到占用步，退出且全部反馈符合才释放。异常中止全单元，经人工复核回待命，不自动续作。演练事件和断点不会写入控制程序。</p>
-                <form className="rr-tools" onSubmit={e=>{e.preventDefault();const values=new FormData(e.currentTarget);onCoordinate({resources:scenario.resources,timeout_ms:Number(values.get("timeout")),priority:"listed",recovery:"review_reset"},String(values.get("basis")))}}>
+                <form className="rr-tools" onSubmit={e=>{e.preventDefault();const values=new FormData(e.currentTarget);const restart=values.has("restart");onCoordinate({resources:scenario.resources,timeout_ms:Number(values.get("timeout")),priority:"listed",recovery:"review_reset",...(restart?{restart:"review_idle"}:{})},String(values.get("basis"))+(restart?"。掉电后全部退出反馈复核，显式复位至待命。":""))}}>
+                  <label><input type="checkbox" name="restart" defaultChecked={!!configured?.restart}/> 掉电后锁定，核对全部退出反馈并复位回待命</label>
                   <label>等待与释放超时（ms）<input required name="timeout" type="number" min={1} max={86400000}/></label>
                   <label>编排依据<input name="basis" required maxLength={500}/></label>
                   <button>送审资源互锁草案</button>

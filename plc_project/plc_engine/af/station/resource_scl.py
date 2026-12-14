@@ -1,7 +1,7 @@
 """Siemens AF target for confirmed shared-resource contracts. Only generated identifiers enter SCL."""
 
 from ..methods.resources import catalog
-from .coordination import describe, unresolved
+from .coordination import descendants, describe, unresolved
 from .scope import HOST_DB, decl, global_db, scl
 
 DB = "DB_AF_Resources"
@@ -62,7 +62,8 @@ def db(ws):
 
 
 def monitor(ws, table):
-    table["coordination"] = {**describe(ws), "db": DB, "reasons": REASONS}
+    reasons = {**REASONS, "restart": 9} if ws.coordination.restart else REASONS
+    table["coordination"] = {**describe(ws), "db": DB, "reasons": reasons}
     for key, typ in fields(ws).items():
         if key.startswith(("bLast", "diReview", "iReview", "bReview")):
             continue
@@ -112,6 +113,29 @@ def grant(ws, sid, step):
     return ""
 
 
+def startup(ws):
+    if not ws or not ws.coordination or not ws.coordination.restart:
+        return []
+    lines = [
+        f"{D}{key} := {value};"
+        for key, value in {
+            "bLocked": "TRUE",
+            "iReason": 9,
+            "iTripZone": 0,
+            "diTripTask": 0,
+            "iTripStation": -1,
+            "iTripStep": -1,
+            "diEpoch": 1,
+            "bLastReset": "TRUE",
+            "bLastReview": "TRUE",
+        }.items()
+    ]
+    for i, r in enumerate(ws.coordination.resources, 1):
+        for j, _ in enumerate(r.members, 1):
+            lines.append(f"{D}z{i}_m{j}_bCheckExit := TRUE;")
+    return lines
+
+
 def central(ws, ems):
     statics = []
     lines = []
@@ -157,7 +181,21 @@ def central(ws, ems):
             em = ems[m.station]
             p = z + f"m{j}_b"
             emit(f"{p}Request := {em.report('stepNo')} = {m.request[0]};")
-            emit(f"{p}Inside := {em.report('stepNo')} = {m.hold[0]};")
+            step_tag = em.report("stepNo")
+            condition = (
+                " OR ".join(f"({step_tag} = {n})" for n in m.hold)
+                if len(m.hold) > 1
+                else f"{step_tag} = {m.hold[0]}"
+            )
+            emit(f"{p}Inside := {condition};")
+            release = (
+                p
+                + "Release"
+                + "".join(
+                    f" AND ({D}z{k}_iOwner <> {ordinal})"
+                    for k, ordinal in descendants(ws.coordination, i, m)
+                )
+            )
             emit(f"IF NOT {D}bLocked THEN {p}CheckExit := FALSE; END_IF;")
             emit(f"IF {p}Inside OR ({owner} = {j}) THEN {p}CheckExit := TRUE; END_IF;")
             ready.extend(
@@ -174,7 +212,7 @@ def central(ws, ems):
                     f"IF {owner} = {j} THEN",
                     f"    IF {p}Inside THEN {z}bEntered := TRUE; END_IF;",
                     f"    IF NOT {p}Request AND NOT {p}Inside THEN",
-                    f"        IF {p}Release THEN",
+                    f"        IF {release} THEN",
                     f"            {owner} := 0;",
                     f"            {z}bEntered := FALSE;",
                     "        ELSE",

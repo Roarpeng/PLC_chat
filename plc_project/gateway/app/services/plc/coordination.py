@@ -15,15 +15,15 @@ from plc_engine.af.station.spec import SpecError, Workspace
 INSTRUCTIONS = """
 对明确要求共享互斥区域、资源占用或防干涉的工艺，必须在 spec_patch 顶层给出 coordination。
 结构为 {"resources":[{"name":"区域名","members":[{"station":"实例ID","request":["申请步名"],"hold":["占用步名"],"release":{"元件.布尔状态":false}}]}],"timeout_ms":整数,"priority":"listed","recovery":"review_reset"}。
-每区至少两个不同实例。按用户声明的优先顺序列出。每个申请步无进入动作，直接转到紧邻的占用步。每项只有一个步号或唯一的完整步名。释放要求退出占用步且列出的反馈全部符合。只取用户明确说明的反馈极性、顺序、时限。
-执行范围是自动步序，异常全单元中止，人工复核任务与断点后显式复位，只回待命，不自动续作。不能把互斥当作安全功能。条件缺失、需要自动重发动作、或不支持的恢复策略，必须放入 blocking_gaps，不能猜测。没有此类要求则省略 coordination。禁止生成代码或自定义表达式。
+每区至少两个不同实例。按用户声明的优先顺序列出。每个成员只有一个无进入动作的申请步，hold 是按执行顺序列出的一个或多个连续占用步，从申请步的下一步开始。嵌套时 resources 从外向内列出，内层的申请与占用必须全部包含在同一设备的外层 hold 中。每一步只用整数步号或唯一完整步名。释放要求退出占用步且列出的反馈全部符合。只取用户明确说明的反馈极性、顺序、时限。
+用户明确要求掉电或重新上电后锁定、复核全部释放反馈并显式复位回待命时，在 coordination 内增加 restart 字段，值为 review_idle。未要求掉电策略则省略该字段。手动干涉仅支持离线推演。执行范围是自动步序，异常全单元中止，人工复核任务与断点后显式复位，只回待命，不自动续作。不能把互斥当作安全功能。条件缺失、需要自动重发动作、或不支持的恢复策略，必须放入 blocking_gaps，不能猜测。没有此类要求则省略 coordination。禁止生成代码或自定义表达式。
 """
 
 
 def requested(text):
     return bool(
         re.search(
-            r"共享(?:区|空间|资源|机构|工装)|独占(?:区|资源)|互斥|资源(?:占用|争用|仲裁|锁)|防干涉|干涉区|异常恢复策略|共用.{0,12}(?:区域|空间|工装|夹具)|exclusive zone|shared resource",
+            r"共享(?:区|空间|资源|机构|工装)|独占(?:区|资源)|互斥|资源(?:占用|争用|仲裁|锁)|防干涉|干涉区|异常恢复策略|共用.{0,12}(?:区域|空间|工装|夹具)|掉电|断电恢复|重新上电|exclusive zone|shared resource",
             text or "",
             re.IGNORECASE,
         )
@@ -35,6 +35,12 @@ def bind(files, raw, source):
         raise SpecError("请明确共享区域的参与实例、申请步、占用步和释放条件")
     policy = json.loads(json.dumps(raw, ensure_ascii=False))
     policy["source"] = source.strip()
+    if re.search("掉电|断电恢复|重新上电", source) and not policy.get("restart"):
+        raise SpecError("请核对掉电策略，重新启动必须锁定、复核全部退出反馈并显式复位回待命")
+    if policy.get("restart") and not re.search(
+        "掉电|断电恢复|重新上电|cold start|power cycle", source, re.IGNORECASE
+    ):
+        raise SpecError("请在工艺依据中明确掉电后复核策略")
     if len(policy["source"]) > 4000:
         raise SpecError("请将资源原句控制在 4000 字内")
     ws = Workspace.from_files(files)
@@ -155,6 +161,6 @@ def understand(pid, body):
     return {
         "questions": [],
         "spec_hash": body.spec_hash,
-        "policy": parsed.coordination.model_dump(),
+        "policy": parsed.coordination.model_dump(exclude_none=True),
         "summary": describe(parsed),
     }

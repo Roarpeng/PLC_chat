@@ -956,11 +956,14 @@ def safety_dbs(ws: Workspace) -> dict[str, str]:
     return out
 
 
-def central_init_fc(unit_groups: list[UnitGroup]) -> str:
+def central_init_fc(unit_groups: list[UnitGroup], ws=None) -> str:
     body = [
         f'"{DATA_DB}".unitCount := {len(unit_groups)};',
         f'"{DATA_DB}".startupDone := TRUE;',
     ]
+    if ws and ws.coordination and ws.coordination.restart:
+        from .resource_scl import startup
+        body.extend(startup(ws))
     return logic_block(f'FUNCTION "{CENTRAL_INIT_FC}" : Void', [], body, "END_FUNCTION", version="0.1")
 
 

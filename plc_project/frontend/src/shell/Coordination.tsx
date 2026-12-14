@@ -13,6 +13,7 @@ type Contact = {
 export type Policy = {
   source: string;
   timeout_ms: number;
+  restart?: "review_idle";
   controls: {
     index: number;
     name: string;
@@ -22,6 +23,8 @@ export type Policy = {
       name: string;
       request: number;
       hold: number;
+      path?: number[];
+      children?: string[];
       contacts: Contact[];
     }[];
   }[];
@@ -35,6 +38,18 @@ type Result = {
 export type ControlState = {
   locked: boolean;
   reviewed: boolean;
+  pending_exit?: { zone: number; station: string }[];
+  blackout?: {
+    last_scan?: number;
+    task?: number;
+    steps: Record<string, number>;
+    claims: {
+      name: string;
+      owner?: string;
+      ticket: number;
+      waiting: string[];
+    }[];
+  };
   refusal?: string;
   checkpoint?: {
     reason: string;
@@ -57,6 +72,7 @@ export type ControlState = {
   }[];
 };
 const reasons: Record<string, string> = {
+  restart: "重新上电 · 等待复核",
   task_changed: "任务变更",
   cancel: "取消",
   release_timeout: "释放超时",
@@ -69,7 +85,10 @@ const reasons: Record<string, string> = {
 type Frame = {
   scan: number;
   coordination?: ControlState;
-  stations?: Record<string, { observations?: Record<string, unknown> }>;
+  stations?: Record<
+    string,
+    { step?: number; observations?: Record<string, unknown> }
+  >;
 };
 export function releaseEvidence(
   frames: Frame[],
@@ -82,9 +101,14 @@ export function releaseEvidence(
     (x) => x.station === checkpoint.station,
   );
   if (!m) return;
-  const tripIndex = frames.findIndex(
-    (f) => f.coordination?.checkpoint?.epoch === checkpoint.epoch,
-  );
+  let tripIndex = frames.findIndex((f) => f.coordination === state);
+  if (tripIndex < 0) return;
+  while (
+    tripIndex > 0 &&
+    !frames[tripIndex].coordination?.blackout &&
+    frames[tripIndex - 1].coordination?.checkpoint?.epoch === checkpoint.epoch
+  )
+    tripIndex--;
   const sample = frames[tripIndex - 1];
   const observations = sample?.stations?.[m.station]?.observations;
   let last = -1;
@@ -96,8 +120,14 @@ export function releaseEvidence(
       break;
     }
   }
+  const observed = frames[last]?.stations?.[m.station]?.step;
+  const step =
+    observed != null && (m.path ?? [m.hold]).includes(observed)
+      ? observed
+      : m.hold;
   return {
     m,
+    step,
     last,
     sample: sample?.scan,
     contacts: m.contacts
@@ -110,10 +140,29 @@ export function releaseEvidence(
       .filter((c) => c.actual !== Number(c.expected)),
   };
 }
-export function milestones(frames: Frame[]) {
+export function milestones(frames: Frame[], policy?: Policy) {
   const entries: [string, (s: ControlState) => boolean][] = [
+    ["重新上电", (s) => !!s.blackout],
+    [
+      "嵌套占用",
+      (s) =>
+        s.zones.some(
+          (z, i) =>
+            !!z.owner &&
+            s.zones
+              .slice(0, i)
+              .some(
+                (prev, j) =>
+                  prev.owner === z.owner &&
+                  policy?.controls[j]?.members.some(
+                    (m) =>
+                      m.station === z.owner && m.children?.includes(z.name),
+                  ),
+              ),
+        ),
+    ],
     ["首次排队", (s) => s.zones.some((z) => z.waiting.length > 0)],
-    ["首次中止", (s) => s.locked],
+    ["首次中止", (s) => s.locked && s.checkpoint?.reason !== "restart"],
     ["复位被拒", (s) => !!s.refusal],
     ["复核通过", (s) => s.reviewed],
   ];
@@ -139,7 +188,14 @@ export function CoordinationCard({
   frames?: Frame[];
   seek?: (index: number) => void;
 }) {
-  const events = frames ? milestones(frames) : [];
+  const events = frames ? milestones(frames, policy) : [];
+  const cut =
+    state?.checkpoint?.reason === "restart"
+      ? frames
+          ?.slice(0, frames.findIndex((x) => x.coordination === state) + 1)
+          .reverse()
+          .find((f) => f.coordination?.blackout)?.coordination?.blackout
+      : undefined;
   const cause = frames && state && releaseEvidence(frames, state, policy);
   const name = (id: string) =>
     policy.controls.flatMap((z) => z.members).find((m) => m.station === id)
@@ -157,6 +213,11 @@ export function CoordinationCard({
               : "离线工程"}
         </b>
       </div>
+      {policy.restart && (
+        <small>
+          重新上电后清空任务与许可，全部区域退出反馈复核通过后，显式复位回待命。
+        </small>
+      )}
       {seek && events.length > 0 && (
         <div className="cc-events">
           {events.map((e) => (
@@ -172,15 +233,47 @@ export function CoordinationCard({
             {reasons[state.checkpoint.reason] || state.checkpoint.reason} ·
             禁止新动作
           </strong>
-          <span>
-            任务 {state.checkpoint.task} · 第 {state.checkpoint.epoch} 轮 ·{" "}
-            {name(state.checkpoint.station)} · 中止前第 {state.checkpoint.step}{" "}
-            步
-          </span>
+          {state.checkpoint.reason === "restart" ? (
+            <>
+              <span>已撤销原许可 · 禁止自动重发</span>
+              {cut && (
+                <div className="cc-evidence">
+                  <strong>
+                    断电前记录 {cut.last_scan ? "#" + cut.last_scan : "未知"} ·
+                    原任务 {cut.task ?? "未知"}
+                  </strong>
+                  {cut.claims.map((z) => (
+                    <span key={z.name}>
+                      {z.name} ·{" "}
+                      {z.owner
+                        ? name(z.owner) + " 第 " + cut.steps[z.owner] + " 步"
+                        : "无持有者"}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="cc-evidence">
+                {state.pending_exit?.length
+                  ? state.pending_exit.map((p) => (
+                      <span key={p.zone + p.station}>
+                        待核对 · {policy.controls[p.zone - 1]?.name} /{" "}
+                        {name(p.station)}
+                      </span>
+                    ))
+                  : "退出反馈已满足，仍需核对故障、握手、任务清零与复位条件"}
+              </div>
+            </>
+          ) : (
+            <span>
+              任务 {state.checkpoint.task} · 第 {state.checkpoint.epoch} 轮 ·{" "}
+              {name(state.checkpoint.station)} · 中止前第{" "}
+              {state.checkpoint.step} 步
+            </span>
+          )}
           {cause && (
             <div className="cc-evidence">
               <strong>
-                追溯占用步 {cause.m.hold} · 锁定依据
+                追溯占用步 {cause.step} · 锁定依据
                 {cause.sample ? " #" + cause.sample : "缺测"}
               </strong>
               {cause.contacts.map((c) => (
@@ -195,7 +288,7 @@ export function CoordinationCard({
                 <button
                   type="button"
                   onClick={() => {
-                    jump?.(cause.m.station, cause.m.hold);
+                    jump?.(cause.m.station, cause.step);
                     seek(cause.last);
                   }}
                 >
@@ -240,13 +333,19 @@ export function CoordinationCard({
                     申请 {m.request}
                   </button>{" "}
                   →{" "}
-                  <button
-                    type="button"
-                    disabled={!jump}
-                    onClick={() => jump?.(m.station, m.hold)}
-                  >
-                    占用 {m.hold}
-                  </button>
+                  {(m.path ?? [m.hold]).map((n) => (
+                    <button
+                      type="button"
+                      key={n}
+                      disabled={!jump}
+                      onClick={() => jump?.(m.station, n)}
+                    >
+                      占用 {n}
+                    </button>
+                  ))}
+                  {!!m.children?.length && (
+                    <small>包含 {m.children.join("、")}</small>
+                  )}
                 </span>
                 <span>
                   退出后全部满足　
@@ -276,7 +375,7 @@ export function CoordinationCard({
         );
       })}
       <small>
-        仅用于标准自动步序。取消、超时或冲突中止全单元。资源释放并核对原任务与断点后人工复位，回到待命，不自动续作。不替代现场安全功能。
+        自动步序执行互锁，手动动作仅做离线推演。取消、超时或冲突中止全单元。资源释放并核对原任务与断点后人工复位，回到待命，不自动续作。不替代现场安全功能。
       </small>
     </section>
   );
@@ -314,12 +413,17 @@ export function CoordinationIntake({
   return (
     <details className="cc-intake">
       <summary>为已有蓝图补充资源与恢复规则</summary>
-      {project.project?.coordination&&<>
-        <p>当前版本包含 {project.project.coordination.controls.length} 个互斥区。草案会整体替换规则，请写全需要保留的区域。</p>
-        <CoordinationCard policy={project.project.coordination}/>
-      </>}
+      {project.project?.coordination && (
+        <>
+          <p>
+            当前版本包含 {project.project.coordination.controls.length}{" "}
+            个互斥区。草案会整体替换规则，请写全需要保留的区域。
+          </p>
+          <CoordinationCard policy={project.project.coordination} />
+        </>
+      )}
       <p>
-        写明区域名、参与设备的先后顺序、申请和占用步号、释放反馈及超时。当前支持异常全单元中止、人工复核复位。AI
+        写明区域名、参与设备的先后顺序、申请步、连续占用步骤、释放反馈及超时。嵌套区按从外到内列出。可声明重新上电后锁定并经人工复核回待命。AI
         只读取这段文字、设备名、步骤与反馈目录。
       </p>
       <textarea

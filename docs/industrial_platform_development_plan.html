@@ -81,7 +81,7 @@ li+li{margin-top:.65em}
 <span class="key">2026.12.14　/　12 周　/　24 项任务</span>
 <h1>让另一位工程师独立交付</h1>
 <p class="lead">从 KUKA 多工具单元开始，把作者的判断做进蓝图、审查、交付和排障流程。保留当前西门子交付路径，第二个项目检验方法复用，第二个运行目标检验平台独立性。</p>
-<div class="metric"><span id="totals"></span><strong>本轮完成　工艺约束生成 AF 互锁</strong><p>在<a href="#next-review">同版回放</a>中核对占用、等待、冲突和异常恢复，按版本保留工程方法。现场共享资源归属、恢复许可与独立盲测仍待验。<a href="../plc_project/docs/40-coordination.md">查看台架互锁验收</a> · <a href="../plc_project/docs/38-audit-remediation.md">上轮审核整改</a></p></div>
+<div class="metric"><span id="totals"></span><strong>本轮完成　嵌套互锁与重启演练</strong><p>在<a href="#next-review">同版回放</a>中核对占用、等待、冲突和异常恢复，按版本保留工程方法。现场共享资源归属、恢复许可与独立盲测仍待验。<a href="../plc_project/docs/41-nested-recovery.md">查看台架重启演练</a> · <a href="../plc_project/docs/38-audit-remediation.md">上轮审核整改</a></p></div>
 <table aria-label="设备内部蓝图重构验收">
 <thead><tr><th>本轮交付</th><th>状态</th><th>验收结果</th></tr></thead>
 <tbody>
@@ -107,7 +107,10 @@ li+li{margin-top:.65em}
 <thead><tr><th>关联任务</th><th>验收场景</th><th>状态</th></tr></thead>
 <tbody>
 <tr id="next-coordination"><td>T07 / T09 / T14 / T17</td><td>工艺访谈与已有蓝图支持互斥区、实例优先级、许可步骤和退出反馈。全单元回放追查等待、中止与复核。<a href="../plc_project/docs/40-coordination.md">查看台架 9ab7d775b010 的离线验证</a>。</td><td>已完成 · AF 生成、V19 离线归档与复编</td></tr>
-<tr><td>后续验证</td><td>核对真实区域边界、手动模式与复位接口，补齐接线，采集控制器逐扫描时序并与回放对照。</td><td>待现场验证</td></tr>
+<tr id="nested-claims"><td>T09 / T14</td><td>校验连续占用段与全局嵌套顺序，阻止跳步、交叉及倒序持有。可回看最后实际占用步骤。</td><td>已完成 · 回放及 AF 生成</td></tr>
+<tr id="manual-mode"><td>T09 / T14</td><td>选择实际元器件动作，分析手动与自动、手动与手动的占用冲突和反馈缺口。<a href="../plc_project/docs/41-nested-recovery.md">查看工作台操作</a>。</td><td>已完成 · 离线干涉推演</td></tr>
+<tr id="restart"><td>T07 / T17</td><td>重启后锁定并要求全部区域退出复核。保存独立演练记录，验证缺少复核时持续锁定。</td><td>已完成 · 冷启动策略与 V19 离线复编</td></tr>
+<tr><td>后续验证</td><td>核对机械边界、手动许可、保持区、输入有效时刻和复核接口。补齐接线，采集控制器逐扫描时序并与回放对照。</td><td>待现场验证</td></tr>
 <tr id="next-resource"><td>T09 / T14</td><td>按工站实例和步骤声明共享资源及释放条件，区分等待、占用冲突、相互等待与证据缺失。可从记录追到元器件与信号。</td><td>已完成 · 离线占用与冲突分析</td></tr>
 <tr id="next-recovery"><td>T07 / T17</td><td>按任务、请求、实例及断点核对取消和恢复，拒绝旧回执、重复操作、失效版本及资源未释放时的续作。仅做离线演练。</td><td>已完成 · 断点复核与七类反例</td></tr>
 <tr id="next-method"><td>T03 / T16</td><td>将资源与恢复案例沉淀为版本化项目方法。新旧版本隔离，变更时复核依赖。</td><td>已完成 · 项目方法草案与版本隔离</td></tr>
@@ -194,7 +197,7 @@ li+li{margin-top:.65em}
 <details id="w4"><summary><span class="key">W04</span><span><strong>完成第一套可教给同事的方法</strong><span class="small">三条经验能解释“一次误放行、一次等待、一次错误续作”。</span></span></summary>
 <article class="item" id="T07">
 <h4><span class="key">T07</span>　补齐实例隔离与中断续作两条方法<span class="state done">已完成</span></h4>
-<p class="progress">台架副本从实际步骤生成事件，按工站、任务号、请求号、恢复点检查。旧回执和提前续作均被拦截，正确回执只放行一次。判断依据及来源随版本保存。</p>
+<p class="progress">台架副本从实际步骤生成事件，按工站、任务号、请求号、恢复点检查。旧回执和提前续作均被拦截，正确回执只放行一次。判断依据及来源随版本保存。<a href="#restart">上电复核</a>另行验证，重启后清空许可并回待命，不自动续作。</p>
 <div class="meta"><span>引擎 / 工艺</span><span>依赖 <a href="#T03">T03</a>、<a href="#T06">T06</a></span><span><a href="af_plc_blueprint_requirements.html#AC-09">AC-09</a>、<a href="af_plc_blueprint_requirements.html#AC-10">AC-10</a></span></div>
 <p>给同型实例建立独立绑定和报警归属检查。换电场景绑定任务号、请求号与断点来源，按样例当前合同核对中断与恢复，不把一次项目的恢复策略套给其他项目。</p>
 <p class="pass"><strong>验收　</strong>2 号位故障只定位 2 号位。旧任务回执、重复回执和取消后迟到的反馈不能触发新任务续作。规则冲突时要求工程师选择并记录依据。</p>
@@ -213,7 +216,7 @@ li+li{margin-top:.65em}
 <details id="w5"><summary><span class="key">W05</span><span><strong>完成可以交接的设备蓝图</strong><span class="small">工程师能够从总图进入功能、步骤和具体实物。</span></span></summary>
 <article class="item" id="T09">
 <h4><span class="key">T09</span>　明确设备、功能与调用方<span class="state done">已完成</span></h4>
-<p class="progress"><strong>已完成　</strong>设备内按功能分组，工艺视图展开动作、条件和返回出口，逻辑视图追查判据与接线，时序视图按扫描定位。保留连线编辑与草案审查。独立双站验证了跨设备往返，台架副本验证了同型实例的修改范围。原 ST60 导入、24 站跨区定位与调度隔离仍有测试覆盖。</p>
+<p class="progress"><strong>已完成　</strong>设备内按功能分组，工艺视图展开动作、条件和返回出口，逻辑视图追查判据与接线，时序视图按扫描定位。保留连线编辑与草案审查。独立双站验证了跨设备往返，台架副本验证了同型实例的修改范围。原 ST60 导入、24 站跨区定位与调度隔离仍有测试覆盖。<a href="#manual-mode">手动动作推演</a>可从结果跳回占用方的设备和实际步骤。</p>
 <div class="meta"><span>前端 / 引擎</span><span>依赖 <a href="#T08">T08</a></span><span><a href="af_plc_blueprint_requirements.html#AC-04">AC-04</a>、<a href="af_plc_blueprint_requirements.html#AC-05">AC-05</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-07">AC-07</a></span></div>
 <p>补齐可执行设备、纯位置、外部接口和调度的展示。设备功能列出请求、许可、忙、成功、失败、复位。点击功能进入相关步序，点击等待条件追到提供方。</p>
 <p class="pass"><strong>验收　</strong>导入 ST60 保持原有结构。新建独立设备时各自有步序。24 站样例仅展开相关区域，往返保留视口与折叠，调度不能直写现场 IO。</p>
@@ -257,7 +260,7 @@ li+li{margin-top:.65em}
 </article>
 <article class="item" id="T14">
 <h4><span class="key">T14</span>　追踪跨设备等待和首出故障<span class="state partial">进行中</span></h4>
-<p class="progress"><strong>已完成　</strong>总图等待链可跳到设备、步骤、元器件和点表。台架回放从调度第 106 步定位到 B 位第 26 步及第二路检测。区分本步读取与扫描结束值，旧记录缺测显示未知。只读监控保留最近 200 帧，首出报警有环回测试。<br>台架副本的交接区假设支持对比原始回放和延迟释放，第 53 次等待、第 55 次逻辑冲突均可追到设备与反馈。<br><strong>待验　</strong>AC-12 仍需匹配版本的 PLC 记录，确认同一区域争用时的占用方、未释放条件与释放后状态。</p>
+<p class="progress"><strong>已完成　</strong>总图等待链可跳到设备、步骤、元器件和点表。台架回放从调度第 106 步定位到 B 位第 26 步及第二路检测。区分本步读取与扫描结束值，旧记录缺测显示未知。只读监控保留最近 200 帧，首出报警有环回测试。<br>台架副本的交接区假设支持对比原始回放和延迟释放，第 53 次等待、第 55 次逻辑冲突均可追到设备与反馈。<br><a href="#nested-claims">嵌套占用</a>副本 1d98b42eb309 从第 101 帧释放超时追到第 49 帧机器人第 24 步，已复核最后实际占用步。<br><strong>待验　</strong>AC-12 仍需匹配版本的 PLC 记录，确认同一区域争用时的占用方、未释放条件与释放后状态。</p>
 <div class="meta"><span>前端 / 网关</span><span>依赖 <a href="#T09">T09</a>、<a href="#T13">T13</a></span><span><a href="af_plc_blueprint_requirements.html#AC-04">AC-04</a>、<a href="af_plc_blueprint_requirements.html#AC-11">AC-11</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>记录带时间、来源和质量的步骤变化、占用方、命令、反馈与首出报警。沿折叠总图跳到对方步骤、实例位置和信号，区分计时推断、实测与未知。</p>
 <p class="pass"><strong>验收　</strong>双站争用时能指出持有者和未释放条件。断线、缺测、丢失瞬态不推断故障。环回复现并记录时间线，现场验收另列。</p>
@@ -286,7 +289,7 @@ li+li{margin-top:.65em}
 <details id="w9"><summary><span class="key">W09</span><span><strong>在第二个项目检验复用</strong><span class="small">换成上料站与加工站，分清通用方法和 KUKA 专属逻辑。</span></span></summary>
 <article class="item" id="T17">
 <h4><span class="key">T17</span>　从一句话建立双站项目<span class="state partial">进行中</span></h4>
-<p class="progress">从一句话建立双站项目，两个启动周期通过。延迟、撤销、旧回执与争用已做协议反例核对，恢复核对已关联任务、请求轮次、实例与声明断点，支持取消、迟到、重复和身份错位反例。现场超时和恢复动作仍需按项目确认。</p>
+<p class="progress">从一句话建立双站项目，两个启动周期通过。延迟、撤销、旧回执与争用已做协议反例核对，恢复核对已关联任务、请求轮次、实例与声明断点，支持取消、迟到、重复和身份错位反例。独立双工位测量用例已覆盖占用段顺序、手动干涉与重启复核，见<a href="../plc_project/tests/contracts/test_mode_analysis.py">契约测试</a>。现场超时和恢复动作仍需按项目确认。</p>
 <div class="meta"><span>工艺 / 前端</span><span>依赖 <a href="#T16">T16</a></span><span><a href="af_plc_blueprint_requirements.html#AC-01">AC-01</a>、<a href="af_plc_blueprint_requirements.html#AC-06">AC-06</a>、<a href="af_plc_blueprint_requirements.html#AC-12">AC-12</a></span></div>
 <p>用“上料就绪后加工站接单并回执”建立独立工程。确认请求保持、复位、重入、超时及资源释放。复用至少一条已发布规则，并展示不适用规则的排除原因。</p>
 <p class="pass"><strong>验收　</strong>持续请求只启动一次，复位后能接收下一单。重放延迟、取消、旧回执和资源争用。项目中没有 KUKA 专用名称、地址或任务默认值。</p>
@@ -386,6 +389,7 @@ li+li{margin-top:.65em}
 </section>
 <section id="baseline">
 <h2>起点与回归清单</h2>
+<p>2026-12-14 嵌套占用与上电复核通过 298 项后端定向测试、113 项前端测试和生产构建。台架 1d98b42eb309 的 406 帧重算一致，V19 重开复编 0 错误、1 条硬件 IO 警告，未下载到 PLC 或仿真器。</p>
 <p>2026-12-14 互锁生成回归通过 287 项后端定向测试、112 项前端测试和生产构建，两套回放共 262 帧重算一致。台架故障回放在第 54 次扫描排队，第 97 次中止，第 101 次拒绝旧轮次，第 103 次复核后回待命。V19 初编和重开复编均为 0 错误，分别有 11 条与 1 条警告。保留 8 个待绑信号，无真机和仿真下载。</p>
 <p>2026-12-14 资源与恢复回归通过 274 项后端定向测试、110 项前端测试和生产构建。台架 3 份分析均已在重开后复算，项目方法草案未批准。无 PLC 或仿真器下载。</p>
 <p>2026-12-14 审核整改回归通过 265 项后端定向测试、110 项前端测试及生产构建。台架升级副本重开复编 0 错误、1 条硬件组态警告，8 个信号待绑，真机交付条件未满足。未执行 PLC 或仿真器下载。详见<a href="../plc_project/docs/38-audit-remediation.md">审核整改与离线验收</a>。</p>

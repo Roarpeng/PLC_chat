@@ -11,7 +11,7 @@ from plc_engine.af.methods import resources as engine
 from plc_engine.af.station.spec import SpecError, Workspace
 
 from . import blueprint_projects as bp
-from . import method_cases
+from . import method_cases, mode_analysis
 
 
 class Review(engine.Strict):
@@ -64,6 +64,7 @@ def options(pid, spec):
     ]
     return {
         "devices": engine.catalog(ws),
+        "commands": list(mode_analysis.commands(ws).values()) if ws.coordination else [],
         "replays": bp.analysis_history(pid, spec),
         "saved": records(root, spec),
         "locked": locked,

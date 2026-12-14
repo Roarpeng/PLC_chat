@@ -230,7 +230,7 @@ def compile_workspace(ws: Workspace) -> CompileResult:
                 ],
             })
 
-    put(f"89_{CENTRAL_INIT_FC}", frame.central_init_fc(unit_groups), CENTRAL_INIT_FC)
+    put(f"89_{CENTRAL_INIT_FC}", frame.central_init_fc(unit_groups,ws), CENTRAL_INIT_FC)
     marker = "0" * 64 if endpoint else ""
     put("90_CentralFunctions", frame.central_functions_fb(ws, ems, marker) + instance_db(CENTRAL_DB, CENTRAL_FB), CENTRAL_FB, CENTRAL_DB)
 

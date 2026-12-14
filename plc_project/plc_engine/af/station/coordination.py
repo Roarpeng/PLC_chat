@@ -16,7 +16,18 @@ class Policy(Strict):
     timeout_ms: int = Field(ge=1, le=86400000)
     priority: Literal["listed"]
     recovery: Literal["review_reset"]
+    restart: Literal["review_idle"] | None = None
     source: str = Field(min_length=1, max_length=4000)
+
+
+def descendants(policy, index, member):
+    """Properly contained claims, outer zones always precede inner zones."""
+    for zone_id, zone in enumerate(policy.resources, 1):
+        if zone_id <= index:
+            continue
+        for ordinal, child in enumerate(zone.members, 1):
+            if child.station == member.station and child.request[0] in member.hold:
+                yield zone_id, ordinal
 
 
 def validate(ws, raw):
@@ -51,13 +62,13 @@ def validate(ws, raw):
         ):
             raise SpecError(f"{station.station} 缺少从故障步显式复位到待命的路径")
     covered = set()
-    for r in policy.resources:
+    for index, r in enumerate(policy.resources):
         for m in r.members:
             st = ws.stations[m.station]
             if st.role == "process":
                 raise SpecError("调度节点不能作为物理占用方")
-            if len(m.request) != 1 or len(m.hold) != 1:
-                raise SpecError(f"{m.station} 当前执行版要求一个申请步和一个紧邻的占用步")
+            if len(m.request) != 1:
+                raise SpecError(f"{m.station} 每段占用须从唯一申请步进入")
             key = (m.station, m.request[0])
             if key in covered:
                 raise SpecError(f"{m.station} 同一步不能同时申请多个资源，请按同一互斥区建模")
@@ -78,9 +89,19 @@ def validate(ws, raw):
                 raise SpecError(
                     f"{m.station} 资源等待超时应小于申请步骤原超时 {entry.timeout_ms} ms"
                 )
+            path = dict(zip(m.hold, [entry.step, *m.hold[:-1]], strict=True))
+            steps = {s.step: s for s in st.steps}
+            for dest, origin in path.items():
+                prev = steps[origin]
+                if prev.next != dest or prev.call or prev.return_ or prev.when or prev.placeholder:
+                    raise SpecError(
+                        f"{m.station} 占用路径须按实际连续步骤排列，核对 {origin} → {dest}"
+                    )
+            if len(m.hold) > 1 and (steps[m.hold[-1]].call or steps[m.hold[-1]].return_):
+                raise SpecError(f"{m.station} 占用路径不能以子程序调用或返回结束")
             for s in st.steps:
                 if (
-                    (s.step != entry.step and s.next in m.hold)
+                    (s.next in path and path[s.next] != s.step)
                     or any(h.goto in m.hold or h.return_ in m.hold for h in s.when)
                     or s.on_timeout
                     and s.on_timeout.goto in m.hold
@@ -90,13 +111,17 @@ def validate(ws, raw):
                 st.sequences.values()
             ).intersection(m.hold):
                 raise SpecError(f"{m.station} 占用步不能另有跳转入口")
-            for other in policy.resources:
-                if other is not r and any(
-                    n.station == m.station
-                    and set(m.request + m.hold).intersection(n.request + n.hold)
-                    for n in other.members
-                ):
-                    raise SpecError(f"{m.station} 的互斥区步骤重叠，请合并或拆分动作")
+            for other in policy.resources[:index]:
+                for outer in other.members:
+                    if outer.station != m.station:
+                        continue
+                    claim = set(m.request + m.hold)
+                    if claim.intersection(outer.request + outer.hold) and not claim.issubset(
+                        outer.hold
+                    ):
+                        raise SpecError(
+                            f"{m.station} 的 {other.name} 与 {r.name} 交叉或倒序，请按外层到内层声明且完全包含"
+                        )
     return policy
 
 
@@ -112,7 +137,7 @@ def describe(ws):
         return None
     devices = catalog(ws)
     return {
-        **p.model_dump(),
+        **p.model_dump(exclude_none=True),
         "controls": [
             {
                 "index": i,
@@ -124,6 +149,12 @@ def describe(ws):
                         "name": devices[m.station]["label"],
                         "request": m.request[0],
                         "hold": m.hold[0],
+                        **({"path": m.hold} if len(m.hold) > 1 else {}),
+                        **(
+                            {"children": [p.resources[k - 1].name for k, _ in descendants(p, i, m)]}
+                            if any(descendants(p, i, m))
+                            else {}
+                        ),
                         "contacts": [
                             {"key": key, "expected": value, **devices[m.station]["contacts"][key]}
                             for key, value in m.release.items()
@@ -165,6 +196,26 @@ class Coordinator:
         self.epoch = 0
         self.prev_reset = False
         self.prev_confirm = False
+
+    def cold_start(self):
+        if not self.ws.coordination.restart:
+            raise SpecError("工程未声明掉电复核策略，不能推定掉电后恢复行为")
+        # Non-retentive start. Never import the old task or grants as authority.
+        self.epoch = 1
+        self.trip = {
+            "reason": "restart",
+            "zone": 0,
+            "task": 0,
+            "station": "*",
+            "step": -1,
+            "epoch": 1,
+        }
+        self.prev_reset = self.prev_confirm = True
+        self.proof = {
+            (i, m.station)
+            for i, r in enumerate(self.ws.coordination.resources, 1)
+            for m in r.members
+        }
 
     def tick(self, previous, host, dt, decision):
         if not isinstance(decision, dict) or dt <= 0:
@@ -215,7 +266,12 @@ class Coordinator:
                 if host.get("Cancel"):
                     problems.append((i, "cancel", owner))
                 if owner not in requests + inside:
-                    if contacts[owner]:
+                    claim = next(m for m in rule.members if m.station == owner)
+                    nested = any(
+                        self.zones[k - 1]["owner"] == owner
+                        for k, _ in descendants(self.ws.coordination, i, claim)
+                    )
+                    if contacts[owner] and not nested:
                         z.update(owner=None, task=None, entered=False, pending_ms=0)
                     else:
                         pending = True
@@ -297,7 +353,11 @@ class Coordinator:
             if not (confirm and reset):
                 refusal = "复核与复位必须在同一扫描出现新上升沿"
             elif (
-                (not valid and checkpoint["reason"] != "invalid_task")
+                (not valid and checkpoint["reason"] not in ("invalid_task", "restart"))
+                or (
+                    checkpoint["reason"] == "restart"
+                    and (type(host.get("TaskNo")) is not int or not previous)
+                )
                 or task != checkpoint["task"]
                 or any(
                     type(decision.get(k)) != type(checkpoint[k]) or decision[k] != checkpoint[k]
@@ -336,6 +396,11 @@ class Coordinator:
             "zones": report,
             "locked": self.trip is not None,
             "checkpoint": self.trip,
+            **(
+                {"pending_exit": [{"zone": i, "station": sid} for i, sid in missing]}
+                if self.trip and self.trip["reason"] == "restart"
+                else {}
+            ),
             "refusal": refusal,
             "reviewed": was_locked and not self.trip,
         }

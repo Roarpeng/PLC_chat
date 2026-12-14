@@ -73,6 +73,29 @@ function frame(
   };
 }
 describe("共享区诊断", () => {
+  it("多步占用回到最后实际步，内外层在同一实例", () => {
+    const config = structuredClone(policy);
+    const m = config.controls[0].members[0];
+    m.path = [3, 5, 7];
+    m.children = ["内侧"];
+    const frames = [
+      frame(21, false, false),
+      frame(22, true, false, true),
+      frame(23, false, true),
+    ];
+    Object.assign(frames[0].stations.Post, { step: 7 });
+    const state = frames[2].coordination;
+    state.zones[0].owner = "Post";
+    state.zones.push({ ...state.zones[0], name: "内侧" });
+    expect(releaseEvidence(frames, state, config)?.step).toBe(7);
+    expect(milestones(frames, config).map((x) => x.label)).toContain(
+      "嵌套占用",
+    );
+    m.children = [];
+    expect(milestones(frames, config).map((x) => x.label)).not.toContain(
+      "嵌套占用",
+    );
+  });
   it("复核看首次锁定前的证据，保留实际扫描号", () => {
     const frames = [
       frame(11, false, false),
