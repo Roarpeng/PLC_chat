@@ -18,6 +18,15 @@ import type {
   Version,
 } from "../state/stationWorkspace";
 
+export type DeliverySubTab =
+  | "native"
+  | "replay"
+  | "methods"
+  | "probe"
+  | "records"
+  | "capabilities"
+  | "resources";
+
 export interface BlueprintStepDeliveryProps {
   project: BlueprintRecord;
   proposal: BlueprintProposal | null;
@@ -28,6 +37,8 @@ export interface BlueprintStepDeliveryProps {
   replays: ReplayComparePayload | null;
   scanIndex: number;
   busy: boolean;
+  activeSubTab?: DeliverySubTab;
+  onSubTabChange?: (tab: DeliverySubTab) => void;
   onScanIndexChange: (index: number) => void;
   onReplaysChange: (replays: ReplayComparePayload | null) => void;
   onBuild: (targetSpecHash: string, confirmation: string) => Promise<void>;
@@ -54,6 +65,8 @@ export function BlueprintStepDelivery({
   replays,
   scanIndex,
   busy,
+  activeSubTab,
+  onSubTabChange,
   onScanIndexChange,
   onReplaysChange,
   onBuild,
@@ -68,9 +81,14 @@ export function BlueprintStepDelivery({
   onAnchor,
   onDrill,
 }: BlueprintStepDeliveryProps) {
-  const [subTab, setSubTab] = useState<
-    "native" | "replay" | "methods" | "probe" | "records" | "capabilities" | "resources"
-  >(anchor ? "resources" : "native");
+  const [internalSubTab, setInternalSubTab] = useState<DeliverySubTab>(
+    anchor ? "resources" : "native",
+  );
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (tab: DeliverySubTab) => {
+    setInternalSubTab(tab);
+    onSubTabChange?.(tab);
+  };
   const [showScl, setShowScl] = useState(false);
   const [initialStation, selectStation] = useState("");
 

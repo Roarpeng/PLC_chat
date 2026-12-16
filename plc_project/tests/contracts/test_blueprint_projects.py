@@ -297,7 +297,14 @@ def test_ac02_conversations_scope_discard_conflict_and_three_way_rebase() -> Non
         },
     ).json()["data"]
 
+    c2_pending = client.get(f"{base}/{pid}/conversations/{c2['id']}").json()["data"]
+    assert c2_pending["pending_draft_id"] == p3_non_colliding["proposal_id"]
+    assert c2_pending["pending_draft_stale"] is False
+
     assert client.post(f"{base}/{pid}/proposals/{c1['id']}/{p1['proposal_id']}/apply").status_code == 200
+    c2_stale = client.get(f"{base}/{pid}/conversations/{c2['id']}").json()["data"]
+    assert c2_stale["pending_draft_id"] == p3_non_colliding["proposal_id"]
+    assert c2_stale["pending_draft_stale"] is True
     # Applied proposal cannot be rebased
     assert client.post(f"{base}/{pid}/proposals/{c1['id']}/{p1['proposal_id']}/rebase").status_code == 422
 

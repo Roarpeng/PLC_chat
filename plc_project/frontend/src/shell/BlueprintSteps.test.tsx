@@ -189,6 +189,32 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     expect(htmlUnconfigured).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*生成蓝图/);
   });
 
+  it("hides embedded chat transcript and craft textarea when chatDocked is enabled", () => {
+    const htmlDocked = renderToStaticMarkup(
+      <BlueprintStepIntake
+        chatDocked={true}
+        prompt=""
+        onPromptChange={vi.fn()}
+        answers={{}}
+        onSelectAnswer={vi.fn()}
+        analysis={null}
+        documents={[]}
+        facts={null}
+        busy={false}
+        hasBlueprint={false}
+        onAnalyze={vi.fn(async () => {})}
+        onGenerate={vi.fn(async () => {})}
+        onUploadDocument={vi.fn(async () => {})}
+        onDeleteDocument={vi.fn(async () => {})}
+        onGoStep={vi.fn()}
+      />,
+    );
+    expect(htmlDocked).toContain("工艺结构预览与生成");
+    expect(htmlDocked).toContain("请在右侧「初始化工艺访谈」描述设备与动作流程");
+    expect(htmlDocked).not.toContain("bp-intake-chat");
+    expect(htmlDocked).not.toContain("<textarea");
+  });
+
   it("renders BlueprintStepBinding with auto-bound labels and unbound-first address options", () => {
     const entry = (id: string, name: string, logical_address: string, dir: "I" | "Q", comment: string) => ({
       id,

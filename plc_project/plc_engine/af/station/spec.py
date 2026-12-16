@@ -328,6 +328,23 @@ class ToolSpec(Strict):
     allow: str = ""
 
 
+class FlowNodeInstanceSpec(Strict):
+    id: str
+    template: str
+    version: int = 1
+    label: str = ""
+    role: Literal["hand", "station", "standalone"] = "standalone"
+    peer_station: str = ""
+    peer_node_id: str = ""
+    sequence: str = ""
+    step_range: tuple[int, int] = (0, 0)
+    locked_steps: tuple[int, ...] = ()
+    profile: dict[str, bool | int | float | str] = {}
+    params: dict[str, bool | int | float | str] = {}
+    hooks: dict[str, dict[str, Any]] = {}
+    detached: bool = False
+
+
 class Step(Strict):
     step: int
     name: str = ""
@@ -395,6 +412,7 @@ class Station(Strict):
     suspend_step: int | None = None
     complete_step: int | None = None
     tool: ToolSpec | None = None
+    flow_nodes: tuple[FlowNodeInstanceSpec, ...] = ()
     task_var: str | None = None
     request_var: str | None = None
 

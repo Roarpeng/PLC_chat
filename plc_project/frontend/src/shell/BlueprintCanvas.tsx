@@ -55,6 +55,7 @@ export interface BlueprintCanvasProps {
   onOpenStep?: (station: string, step: number, location?: number) => void;
   onSelectStation?: (station: string, port?: string) => void;
   onSelectLink?: (linkId: string) => void;
+  onTuneFlowNode?: (station: string, nodeId: string) => void;
   onConnect: (connection: Connection) => void;
   onLocate: (reference: string) => void;
   relayoutSignal?: number;
@@ -148,6 +149,22 @@ type SubflowNodeData = {
   onExpand: () => void;
 };
 
+type FlowGroupNodeData = {
+  station: string;
+  nodeId: string;
+  badge: string;
+  label: string;
+  peerStation?: string;
+  stepRange: [number, number];
+  stepCount: number;
+  detached?: boolean;
+  active: boolean;
+  blocked: boolean;
+  diff?: DiffKind;
+  onExpand: () => void;
+  onTune?: () => void;
+};
+
 type StepNodeData = {
   station: string;
   step: StationStep;
@@ -164,6 +181,11 @@ type StepNodeData = {
   diagnostics: BlueprintDiagnostic[];
   connectingActive: boolean;
   compatibleIn: boolean;
+  flowLocked?: boolean;
+  flowManaged?: boolean;
+  flowDetached?: boolean;
+  onCollapseFlow?: () => void;
+  onTuneFlow?: () => void;
   onStep: (step: number) => void;
   onLocate: (reference: string) => void;
 };
@@ -553,6 +575,27 @@ export function StationNode({ data }: NodeProps) {
         </div>
       )}
 
+      {(station.flow_nodes || []).length > 0 && (
+        <div className="bp-chip-row" style={{ marginBottom: 6 }}>
+          {(station.flow_nodes || []).map((fn) => {
+            const shortBadge = fn.template.includes("pick")
+              ? `STD-PICK v${fn.version}`
+              : fn.template.includes("place")
+                ? `STD-PLACE v${fn.version}`
+                : `${fn.template} v${fn.version}`;
+            return (
+              <span
+                key={fn.id}
+                className={`ft-tpl-pill${fn.detached ? " is-detached" : ""}`}
+                title={fn.label || shortBadge}
+              >
+                {fn.detached ? `${shortBadge} · 已拆解` : shortBadge}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {Object.keys(station.devices || {}).length > 0 && (
         <div className="bp-chip-row" style={{ marginBottom: 6 }}>
           {Object.entries(station.devices || {}).map(([devName, devInfo]) => {
@@ -877,6 +920,78 @@ function SubflowNode({ data }: NodeProps) {
   );
 }
 
+function FlowGroupNode({ data }: NodeProps) {
+  const {
+    badge,
+    label,
+    peerStation,
+    stepRange,
+    stepCount,
+    detached,
+    active,
+    blocked,
+    diff,
+    onExpand,
+    onTune,
+  } = data as unknown as FlowGroupNodeData;
+  return (
+    <div
+      className={[
+        "bp-node bp-node--subflow ft-group-node",
+        active ? "bp-node--active" : "",
+        blocked ? "bp-node--fault" : "",
+        diff ? `bp-node--diff-${diff}` : "",
+      ].filter(Boolean).join(" ")}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onExpand();
+      }}
+    >
+      <Handle id="in" type="target" position={Position.Top} />
+      <div className="bp-node__header">
+        <div className="bp-node__title-block">
+          <small>
+            {badge} · 复合流程节点
+            {peerStation ? ` · 对接 ${peerStation}` : ""}
+          </small>
+          <strong>{label}</strong>
+        </div>
+        <div className="bp-chip-row">
+          {onTune && (
+            <button
+              type="button"
+              className="bp-node__enter-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTune();
+              }}
+            >
+              微调
+            </button>
+          )}
+          <button
+            type="button"
+            className="bp-node__enter-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExpand();
+            }}
+          >
+            展开 {stepCount} 步
+          </button>
+        </div>
+      </div>
+      <div className="bp-subflow__markers">
+        <span className="bp-badge">步序 {stepRange[0]}–{stepRange[1]}</span>
+        <span className="bp-badge">{detached ? "已拆解" : "🔒 安全骨架保护"}</span>
+      </div>
+      {blocked && <div className="bp-node__alert">⚠ 流程内含阻塞或故障步，展开查看详情</div>}
+      <Handle id="next" type="source" position={Position.Bottom} />
+      <Handle id="branch" type="source" position={Position.Right} style={{ top: "55%" }} />
+    </div>
+  );
+}
+
 function StepNode({ data }: NodeProps) {
   const {
     step,
@@ -893,6 +1008,11 @@ function StepNode({ data }: NodeProps) {
     diagnostics,
     connectingActive,
     compatibleIn,
+    flowLocked,
+    flowManaged,
+    flowDetached,
+    onCollapseFlow,
+    onTuneFlow,
     onStep,
     onLocate,
   } = data as unknown as StepNodeData;
@@ -939,6 +1059,38 @@ function StepNode({ data }: NodeProps) {
               </span>
             )}
             {step.no_guard && <span className="bp-badge">no_guard</span>}
+            {flowManaged && !flowDetached && (
+              <span className={`ft-lock-tag${flowLocked ? " is-locked" : ""}`}>
+                {flowLocked ? "🔒 安全骨架" : "🔧 可微调槽"}
+              </span>
+            )}
+            {flowManaged && flowDetached && <span className="ft-lock-tag is-detached">已拆解</span>}
+            {onCollapseFlow && (
+              <button
+                type="button"
+                className="bp-chip-btn"
+                style={{ padding: "1px 6px", fontSize: 11 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCollapseFlow();
+                }}
+              >
+                收起流程块
+              </button>
+            )}
+            {onTuneFlow && !onCollapseFlow && (
+              <button
+                type="button"
+                className="bp-chip-btn"
+                style={{ padding: "1px 6px", fontSize: 11 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTuneFlow();
+                }}
+              >
+                微调
+              </button>
+            )}
           </div>
         </div>
         <strong>{step.name}</strong>
@@ -1070,6 +1222,7 @@ const nodeTypes = {
   host: HostNode,
   imported: ImportedNode,
   subflow: SubflowNode,
+  flowGroup: FlowGroupNode,
   step: StepNode,
 };
 
@@ -1535,6 +1688,8 @@ function computeProjectGraph(
 function computeStepGraph(
   props: BlueprintCanvasProps,
   connectingActive: boolean,
+  expandedFlowNodes: Record<string, boolean>,
+  setExpandedFlowNode: (key: string, expanded: boolean) => void,
 ): { nodes: Node[]; edges: Edge[]; station: BlueprintStation | null } {
   const { project, baseProject, view, proposal, scan, diagnostics = [] } = props;
   const station = project.stations.find(item => item.station === view.station) || null;
@@ -1568,6 +1723,30 @@ function computeStepGraph(
       hasReturn: members.some(m => m.return),
     });
   });
+
+  // Composite flow-node folding (default collapsed into composite group unless expanded or selected step inside)
+  const hiddenToFlowGroup = new Map<number, string>();
+  const stepToFlowNode = new Map<number, NonNullable<BlueprintStation["flow_nodes"]>[number]>();
+  const flowGroups: {
+    id: string;
+    fn: NonNullable<BlueprintStation["flow_nodes"]>[number];
+    steps: StationStep[];
+  }[] = [];
+
+  for (const fn of station.flow_nodes || []) {
+    const [lo, hi] = fn.step_range || [0, 0];
+    const members = station.steps.filter((s) => s.step >= lo && s.step <= hi && s.step !== 999);
+    for (const m of members) stepToFlowNode.set(m.step, fn);
+    if (!members.length) continue;
+    const expandKey = `${station.station}:${fn.id}`;
+    const hasSelectedInside = view.selected_step != null && members.some((m) => m.step === view.selected_step);
+    const isExpanded = Boolean(expandedFlowNodes[expandKey] ?? hasSelectedInside);
+    if (!isExpanded && !fn.detached) {
+      const groupId = `flowGroup:${station.station}:${fn.id}`;
+      for (const m of members) hiddenToFlowGroup.set(m.step, groupId);
+      flowGroups.push({ id: groupId, fn, steps: members });
+    }
+  }
 
   // Diff sets at step level
   const addedSteps = new Set<number>(
@@ -1623,9 +1802,11 @@ function computeStepGraph(
     }
   }
 
-  const visibleSteps = station.steps.filter(step => !hiddenToSubflow.has(step.step));
+  const visibleSteps = station.steps.filter(
+    step => !hiddenToSubflow.has(step.step) && !hiddenToFlowGroup.has(step.step),
+  );
   const removedGhostSteps = baseStation
-    ? baseStation.steps.filter(s => removedSteps.has(s.step) && !hiddenToSubflow.has(s.step))
+    ? baseStation.steps.filter(s => removedSteps.has(s.step) && !hiddenToSubflow.has(s.step) && !hiddenToFlowGroup.has(s.step))
     : [];
 
   const occupied: { x: number; y: number; w: number; h: number }[] = [];
@@ -1640,8 +1821,45 @@ function computeStepGraph(
   const scanStation = scan?.stations[station.station];
   const nodes: Node[] = [];
 
-  // SubflowNodes
+  // Composite FlowGroupNodes
   let subIdx = 0;
+  for (const fg of flowGroups) {
+    const posKey = `${station.station}:${fg.id}`;
+    const preferred = { x: 80 + (subIdx % 4) * 320, y: 70 + Math.floor(subIdx / 4) * 240 };
+    const pos = view.positions?.[posKey] || registerBox(findNonOverlappingPos(preferred, occupied));
+    subIdx += 1;
+    const activeInGroup = fg.steps.some((s) => scanStation?.step === s.step);
+    const blockedInGroup = activeInGroup && (scanStation?.state === "fault" || scanStationBlocked(scanStation));
+    const hasDiff = fg.steps.some((s) => addedSteps.has(s.step) || modifiedStepNotes.has(s.step));
+    const badge = fg.fn.template.includes("pick")
+      ? `STD-PICK v${fg.fn.version}`
+      : fg.fn.template.includes("place")
+        ? `STD-PLACE v${fg.fn.version}`
+        : `${fg.fn.template} v${fg.fn.version}`;
+    const expandKey = `${station.station}:${fg.fn.id}`;
+    nodes.push({
+      id: fg.id,
+      type: "flowGroup",
+      position: pos,
+      data: {
+        station: station.station,
+        nodeId: fg.fn.id,
+        badge,
+        label: fg.fn.label || badge,
+        peerStation: fg.fn.peer_station,
+        stepRange: fg.fn.step_range,
+        stepCount: fg.steps.length,
+        detached: fg.fn.detached,
+        active: activeInGroup,
+        blocked: blockedInGroup,
+        diff: hasDiff ? "modified" : undefined,
+        onExpand: () => setExpandedFlowNode(expandKey, true),
+        onTune: props.onTuneFlowNode ? () => props.onTuneFlowNode?.(station.station, fg.fn.id) : undefined,
+      } satisfies FlowGroupNodeData,
+    });
+  }
+
+  // SubflowNodes
   for (const [subflowId, info] of subflowInfo) {
     const posKey = `${station.station}:${subflowId}`;
     const preferred = { x: 80 + (subIdx % 4) * 320, y: 70 + Math.floor(subIdx / 4) * 240 };
@@ -1694,6 +1912,10 @@ function computeStepGraph(
     const pos = view.positions?.[posKey] || registerBox(findNonOverlappingPos(preferred, occupied));
     const refs = extractStepRefs(step).map(ref => ({ ref, count: refCountInProject(project, ref) }));
     const isActive = scanStation?.step === step.step;
+    const owningFlow = stepToFlowNode.get(step.step);
+    const flowExpandKey = owningFlow ? `${station.station}:${owningFlow.id}` : "";
+    const isFirstFlowStep = owningFlow ? step.step === owningFlow.step_range[0] : false;
+    const flowLocked = owningFlow ? !owningFlow.detached && (owningFlow.locked_steps || []).includes(step.step) : false;
     nodes.push({
       id,
       type: "step",
@@ -1714,6 +1936,17 @@ function computeStepGraph(
         diagnostics: diagnostics.filter(d => d.station === station.station && d.step === step.step),
         connectingActive,
         compatibleIn: connectingActive && diff !== "removed",
+        flowManaged: Boolean(owningFlow),
+        flowLocked,
+        flowDetached: Boolean(owningFlow?.detached),
+        onCollapseFlow:
+          owningFlow && !owningFlow.detached && isFirstFlowStep
+            ? () => setExpandedFlowNode(flowExpandKey, false)
+            : undefined,
+        onTuneFlow:
+          owningFlow && !owningFlow.detached && props.onTuneFlowNode
+            ? () => props.onTuneFlowNode?.(station.station, owningFlow.id)
+            : undefined,
         onStep: props.onStep,
         onLocate: props.onLocate,
       } satisfies StepNodeData,
@@ -1724,6 +1957,8 @@ function computeStepGraph(
   const visibleNodeIds = new Set(nodes.map(n => n.id));
   const resolveNodeId = (stepNum: number | undefined): string | null => {
     if (stepNum === undefined) return null;
+    const fgId = hiddenToFlowGroup.get(stepNum);
+    if (fgId && visibleNodeIds.has(fgId)) return fgId;
     const subId = hiddenToSubflow.get(stepNum);
     if (subId && visibleNodeIds.has(subId)) return subId;
     const stepId = `step:${stepNum}`;
@@ -1957,6 +2192,10 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
   const [localSelectedPort, setLocalSelectedPort] = useState<string | undefined>(undefined);
   const [connectingFrom, setConnectingFrom] = useState<OnConnectStartParams | null>(null);
   const [connectError, setConnectError] = useState<{ message: string; x: number; y: number } | null>(null);
+  const [expandedFlowNodes, setExpandedFlowNodes] = useState<Record<string, boolean>>({});
+  const setExpandedFlowNode = useCallback((key: string, expanded: boolean) => {
+    setExpandedFlowNodes((prev) => ({ ...prev, [key]: expanded }));
+  }, []);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const lastViewKeyRef = useRef<string>("");
   const lastRelayoutRef = useRef<number | undefined>(relayoutSignal);
@@ -2079,9 +2318,9 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
   const stepGraph = useMemo(
     () =>
       view.level === "station"
-        ? computeStepGraph(props, Boolean(connectingFrom))
+        ? computeStepGraph(props, Boolean(connectingFrom), expandedFlowNodes, setExpandedFlowNode)
         : { nodes: [], edges: [], station: null },
-    [props, view.level, connectingFrom],
+    [props, view.level, connectingFrom, expandedFlowNodes, setExpandedFlowNode],
   );
 
   const activeGraph = view.level === "station" ? stepGraph : projectGraph;

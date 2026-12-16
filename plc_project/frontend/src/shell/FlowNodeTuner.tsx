@@ -1,0 +1,329 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  fetchFlowTemplates,
+  type BlueprintStation,
+  type FlowNodeInstance,
+  type FlowTemplateSchema,
+} from "../state/stationWorkspace";
+
+export interface FlowNodeTunerProps {
+  station: BlueprintStation;
+  initialNodeId?: string;
+  busy: boolean;
+  draftPending: boolean;
+  onTune: (operation: Record<string, unknown>) => void;
+  onDetach: (stationId: string, nodeId: string) => void;
+  onSwitchRawEditor?: () => void;
+}
+
+export function FlowNodeTuner({
+  station,
+  initialNodeId,
+  busy,
+  draftPending,
+  onTune,
+  onDetach,
+  onSwitchRawEditor,
+}: FlowNodeTunerProps) {
+  const nodes = station.flow_nodes || [];
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(
+    () => initialNodeId || nodes[0]?.id || "",
+  );
+  const [schemas, setSchemas] = useState<FlowTemplateSchema[]>([]);
+  const [confirmDetach, setConfirmDetach] = useState(false);
+
+  useEffect(() => {
+    if (initialNodeId && nodes.some((n) => n.id === initialNodeId)) {
+      setSelectedNodeId(initialNodeId);
+    } else if (!nodes.some((n) => n.id === selectedNodeId)) {
+      setSelectedNodeId(nodes[0]?.id || "");
+    }
+    setConfirmDetach(false);
+  }, [initialNodeId, nodes, selectedNodeId]);
+
+  useEffect(() => {
+    fetchFlowTemplates()
+      .then((res) => setSchemas(res.templates || []))
+      .catch(() => {
+        // Fallback smoothly to instance keys
+      });
+  }, []);
+
+  const activeNode: FlowNodeInstance | undefined = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) || nodes[0],
+    [nodes, selectedNodeId],
+  );
+
+  const activeSchema = useMemo(
+    () => schemas.find((s) => s.id === activeNode?.template) || null,
+    [schemas, activeNode],
+  );
+
+  const [profile, setProfile] = useState<Record<string, boolean | string>>({});
+  const [params, setParams] = useState<Record<string, number | boolean | string>>({});
+  const [hooks, setHooks] = useState<Record<string, Record<string, unknown>>>({});
+
+  useEffect(() => {
+    if (!activeNode) return;
+    setProfile({ ...(activeNode.profile || {}) } as Record<string, boolean | string>);
+    setParams({ ...(activeNode.params || {}) });
+    setHooks(JSON.parse(JSON.stringify(activeNode.hooks || {})));
+    setConfirmDetach(false);
+  }, [activeNode]);
+
+  if (!activeNode) {
+    return (
+      <div className="ft-tuner">
+        <p className="bp-muted">当前工站暂无标准流程模板节点。</p>
+      </div>
+    );
+  }
+
+  const isPick = activeNode.template.includes("pick");
+  const shortBadge = activeSchema?.short_badge || (isPick ? `STD-PICK v${activeNode.version}` : `STD-PLACE v${activeNode.version}`);
+  const paramDefs = activeSchema?.params || Object.keys(params).map((k) => ({
+    key: k,
+    label: k,
+    type: "int" as const,
+    default: params[k],
+    unit: "ms",
+    min: 0,
+    max: 60000,
+    step: 50,
+  }));
+  const capDefs = activeSchema?.capabilities || [];
+  const hookDefs = activeSchema?.hooks || [];
+
+  function handleTuneSubmit() {
+    if (!activeNode) return;
+    onTune({
+      kind: "tune_flow_node",
+      station: station.station,
+      node_id: activeNode.id,
+      profile,
+      params,
+      hooks,
+      prompt: `微调 ${station.station} 流程节点「${activeNode.label || shortBadge}」参数与工艺槽`,
+    });
+  }
+
+  return (
+    <div className="ft-tuner" aria-label="标准流程节点微调面板">
+      {nodes.length > 1 && (
+        <div className="ft-tuner__selector">
+          <label htmlFor="ft-tuner-node-select">当前流程块</label>
+          <select
+            id="ft-tuner-node-select"
+            value={activeNode.id}
+            onChange={(e) => setSelectedNodeId(e.target.value)}
+          >
+            {nodes.map((node) => (
+              <option key={node.id} value={node.id}>
+                {node.label || node.template}（步 {node.step_range[0]}–{node.step_range[1]}）
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div className="ft-tuner__header">
+        <div className="ft-tuner__badges">
+          <span className="bp-badge bp-badge--call">{shortBadge}</span>
+          {activeNode.peer_station && (
+            <span className="bp-badge">对接：{activeNode.peer_station}</span>
+          )}
+          <span className={`ft-lock-tag${activeNode.detached ? " is-detached" : " is-locked"}`}>
+            {activeNode.detached ? "已拆解（自由编辑）" : "🔒 安全骨架保护"}
+          </span>
+        </div>
+        <strong>{activeNode.label || activeNode.id}</strong>
+      </div>
+
+      {draftPending && (
+        <div className="bp-sub-notice">
+          当前已有未应用草案；以下微调将基于已应用版本生成新草案。
+        </div>
+      )}
+
+      {activeNode.detached ? (
+        <div className="ft-detached-box">
+          <p>
+            该节点已执行「拆解为普通步骤」，模板安全锁已解除，不能再通过模板整体覆盖；请在单步编辑中自由修改。
+          </p>
+          {onSwitchRawEditor && (
+            <button type="button" className="bp-primary" onClick={onSwitchRawEditor}>
+              前往单步编辑
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="ft-tuner__section">
+            <div className="ft-section-title">L1 参数微调（超时 · 稳定延时 · 重试）</div>
+            <div className="ft-param-list">
+              {paramDefs.map((fld) => (
+                <label key={fld.key} className="ft-param-row">
+                  <span>
+                    {fld.label}
+                    {fld.hint ? <small className="bp-muted"> · {fld.hint}</small> : null}
+                  </span>
+                  <div className="ft-param-row__input">
+                    <input
+                      type="number"
+                      aria-label={fld.label}
+                      min={fld.min ?? undefined}
+                      max={fld.max ?? undefined}
+                      step={fld.step ?? 10}
+                      value={Number(params[fld.key] ?? fld.default ?? 0)}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setParams((prev) => ({ ...prev, [fld.key]: Number(e.target.value) }))
+                      }
+                    />
+                    {fld.unit && <span className="ft-unit">{fld.unit}</span>}
+                  </div>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {hookDefs.length > 0 && (
+            <div className="ft-tuner__section">
+              <div className="ft-section-title">L2 工艺插槽微调（Hook Slots）</div>
+              {hookDefs.map((slot) => {
+                const slotVal = hooks[slot.key] || {};
+                return (
+                  <div key={slot.key} className="ft-hook-card">
+                    <div className="ft-hook-card__title">
+                      <strong>{slot.label}</strong>
+                      <small className="bp-muted">{slot.description}</small>
+                    </div>
+                    {slot.fields.map((field) => {
+                      const val = String(slotVal[field.key] ?? "");
+                      return (
+                        <label key={field.key} className="ft-hook-field">
+                          <span>{field.label}</span>
+                          {field.type === "select" ? (
+                            <select
+                              value={val || (field.options?.[0] ?? "abort")}
+                              disabled={busy}
+                              onChange={(e) =>
+                                setHooks((prev) => ({
+                                  ...prev,
+                                  [slot.key]: { ...(prev[slot.key] || {}), [field.key]: e.target.value },
+                                }))
+                              }
+                            >
+                              {(field.options || []).map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt === "abort" ? "abort · 全单元中止" : opt === "stop" ? "stop · 受控停止" : "hold · 原位保持"}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              value={val}
+                              placeholder={field.placeholder || ""}
+                              disabled={busy}
+                              onChange={(e) =>
+                                setHooks((prev) => ({
+                                  ...prev,
+                                  [slot.key]: { ...(prev[slot.key] || {}), [field.key]: e.target.value },
+                                }))
+                              }
+                            />
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {capDefs.length > 0 && (
+            <div className="ft-tuner__section">
+              <div className="ft-section-title">L1 硬件能力同步裁剪</div>
+              <div className="ft-cap-grid is-compact">
+                {capDefs.map((cap) => {
+                  const val = profile[cap.key] ?? cap.default;
+                  return (
+                    <div key={cap.key} className="ft-cap-item">
+                      <div className="ft-cap-item__head">
+                        <label htmlFor={`ft-tune-cap-${cap.key}`}>{cap.label}</label>
+                        {cap.kind === "bool" ? (
+                          <input
+                            id={`ft-tune-cap-${cap.key}`}
+                            type="checkbox"
+                            checked={Boolean(val)}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setProfile((prev) => ({ ...prev, [cap.key]: e.target.checked }))
+                            }
+                          />
+                        ) : (
+                          <select
+                            id={`ft-tune-cap-${cap.key}`}
+                            value={String(val)}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setProfile((prev) => ({ ...prev, [cap.key]: e.target.value }))
+                            }
+                          >
+                            {cap.options.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="ft-tuner__actions">
+            <button type="button" className="bp-primary" disabled={busy} onClick={handleTuneSubmit}>
+              {busy ? "正在生成…" : "生成微调提案"}
+            </button>
+          </div>
+
+          <div className="ft-tuner__escape">
+            {!confirmDetach ? (
+              <button
+                type="button"
+                className="ft-detach-btn"
+                disabled={busy}
+                onClick={() => setConfirmDetach(true)}
+              >
+                L3 逃生舱：拆解为普通步骤
+              </button>
+            ) : (
+              <div className="ft-detach-confirm">
+                <span>拆解后将解除安全骨架锁定并支持自由增删单步，确认？</span>
+                <div className="bp-chip-row">
+                  <button
+                    type="button"
+                    className="bp-danger"
+                    disabled={busy}
+                    onClick={() => onDetach(station.station, activeNode.id)}
+                  >
+                    确认拆解
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => setConfirmDetach(false)}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

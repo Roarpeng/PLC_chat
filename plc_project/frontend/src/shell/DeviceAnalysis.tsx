@@ -59,6 +59,7 @@ type Props = {
   onView: (patch: Partial<BlueprintView>) => void;
   onJump: (station: string, step: number) => void;
   onEdit?: (step: number) => void;
+  onTuneFlowNode?: (nodeId: string) => void;
   onBack?: () => void;
 };
 const modes = [
@@ -332,6 +333,7 @@ export function DeviceAnalysis(props: Props) {
   const [follow, setFollow] = useState(live && view.selected_step == null);
   const [cursor, freeze] = useState<number | null>(null);
   const [reload, refresh] = useState(0);
+  const [expandedFlowIds, setExpandedFlowIds] = useState<Record<string, boolean>>({});
   const valid =
     replay?.after.spec_hash === hash && (!replay.after.project_id || replay.after.project_id === pid);
   const frames = live ? liveFrames : valid ? replay!.after.trace : ([] as Frame[]);
@@ -793,22 +795,83 @@ export function DeviceAnalysis(props: Props) {
       </div>
     </aside>
   );
+  const groupFlowNode = useMemo(() => {
+    const fns = st.flow_nodes || [];
+    return fns.find((fn) =>
+      group.steps.some((s) => s.step >= fn.step_range[0] && s.step <= fn.step_range[1] && s.step !== 999),
+    ) || null;
+  }, [st.flow_nodes, group.steps]);
+  const flowCollapsed =
+    Boolean(groupFlowNode && !groupFlowNode.detached) &&
+    !(expandedFlowIds[groupFlowNode?.id || ""] ?? false) &&
+    !group.steps.some((s) => s.step === step.step && s.step >= (groupFlowNode?.step_range[0] ?? 0) && s.step <= (groupFlowNode?.step_range[1] ?? -1) && view.selected_step != null);
+
   const flow = (
     <div className="da-flow">
       <div className="da-between">
         <h4>{group.title}</h4>
         <small>{group.priority ? "优先级 " + group.priority : ""}</small>
       </div>
+      {groupFlowNode && (
+        <div className="ft-da-banner">
+          <div className="ft-da-banner__meta">
+            <span className="bp-badge bp-badge--call">
+              {groupFlowNode.template.includes("pick")
+                ? `STD-PICK v${groupFlowNode.version}`
+                : groupFlowNode.template.includes("place")
+                  ? `STD-PLACE v${groupFlowNode.version}`
+                  : `${groupFlowNode.template} v${groupFlowNode.version}`}
+            </span>
+            <strong>{groupFlowNode.label || group.title}</strong>
+            <small>
+              {groupFlowNode.detached
+                ? "已拆解（自由步骤）"
+                : `安全骨架保护 · 步 ${groupFlowNode.step_range[0]}–${groupFlowNode.step_range[1]}`}
+            </small>
+          </div>
+          <div className="bp-chip-row">
+            {!groupFlowNode.detached && (
+              <button
+                type="button"
+                className="bp-chip-btn"
+                onClick={() =>
+                  setExpandedFlowIds((prev) => ({
+                    ...prev,
+                    [groupFlowNode.id]: flowCollapsed,
+                  }))
+                }
+              >
+                {flowCollapsed ? `展开 ${group.steps.length} 步` : "收起为复合节点"}
+              </button>
+            )}
+            {props.onTuneFlowNode && !groupFlowNode.detached && (
+              <button
+                type="button"
+                className="bp-chip-btn is-active"
+                onClick={() => props.onTuneFlowNode?.(groupFlowNode.id)}
+              >
+                模板微调
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {group.condition && (
         <div className="da-entry">
           <span>{readable(st, group.condition)}</span>
           <code>{group.condition}</code>
         </div>
       )}
-      {group.steps.map((s, i) => {
+      {!flowCollapsed && group.steps.map((s, i) => {
         const on = state?.step === s.step,
           chosen = step.step === s.step,
           linear = group.steps[i + 1]?.step === s.next && s.next != null;
+        const inFlow =
+          groupFlowNode &&
+          s.step >= groupFlowNode.step_range[0] &&
+          s.step <= groupFlowNode.step_range[1] &&
+          s.step !== 999;
+        const isLocked = inFlow && !groupFlowNode?.detached && (groupFlowNode?.locked_steps || []).includes(s.step);
         return (
           <div key={s.step} className="da-segment">
             <button
@@ -818,7 +881,14 @@ export function DeviceAnalysis(props: Props) {
             >
               <span className="da-num">{s.step}</span>
               <span>
-                <strong>{readable(st, s.name)}</strong>
+                <strong>
+                  {readable(st, s.name)}
+                  {inFlow && !groupFlowNode?.detached && (
+                    <span className={`ft-lock-tag${isLocked ? " is-locked" : ""}`} style={{ marginLeft: 8 }}>
+                      {isLocked ? "🔒 骨架" : "🔧 可微调"}
+                    </span>
+                  )}
+                </strong>
                 {s.do?.length ? (
                   <small title={s.do.map(actionText).join("、")}>
                     {readable(st, s.do.map(actionText).join("、"))}

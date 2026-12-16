@@ -2014,6 +2014,12 @@ def analyze_craft_requirements(
         from .coordination import attach
         plan = attach(_deterministic_craft_plan(prompt, facts, answers, project_name=project_name, registry_text=reg_text),{},prompt)
 
+    from plc_engine.af.flow_templates import match_templates_by_name
+
+    def _station_tpl_match(st: dict[str, Any]) -> dict[str, Any] | None:
+        hits = match_templates_by_name(str(st.get("name") or ""), prompt)
+        return hits[0] if hits else None
+
     return {
         "status": "analyzed",
         "source": source,
@@ -2034,6 +2040,7 @@ def analyze_craft_requirements(
                 "stop_step": st.get("stop_step"),
                 "fault_step": st.get("fault_step", 999),
                 "instances": st.get("instances") or [],
+                "flow_template_match": _station_tpl_match(st),
                 "services": [
                     {"key": svc["key"], "device": svc["device"], "name": svc["name"], "title": svc["title"], "phase": svc["phase"]}
                     for svc in st.get("services") or []

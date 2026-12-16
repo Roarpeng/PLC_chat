@@ -6,11 +6,15 @@ import {
   orderEntriesForPicking,
 } from "../state/stationWorkspace";
 
+export type BindingSubTab = "io" | "host" | "db";
+
 export interface BlueprintStepBindingProps {
   hasBlueprint?: boolean;
   stationText?: (id: string) => string;
   bindingView: IoBindingView | null;
   busy: boolean;
+  activeSubTab?: BindingSubTab;
+  onSubTabChange?: (tab: BindingSubTab) => void;
   onRefresh: (useLlm?: boolean) => Promise<void>;
   /** 再跑一轮自动绑定：只绑拿得准的，已经绑过的不动。 */
   onAutoBind: (useLlm: boolean) => Promise<void>;
@@ -46,13 +50,20 @@ export function BlueprintStepBinding({
   stationText,
   bindingView,
   busy,
+  activeSubTab,
+  onSubTabChange,
   onRefresh,
   onAutoBind,
   onApplyBindings,
   onApplyHostComm,
   onGoStep,
 }: BlueprintStepBindingProps) {
-  const [subTab, setSubTab] = useState<"io" | "host" | "db">("io");
+  const [internalSubTab, setInternalSubTab] = useState<BindingSubTab>("io");
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (tab: BindingSubTab) => {
+    setInternalSubTab(tab);
+    onSubTabChange?.(tab);
+  };
   const [allowManual, setAllowManual] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, { address: string; tag_name: string }>>({});
   const [selectedHostIdx, setSelectedHostIdx] = useState<Record<number, boolean>>({});

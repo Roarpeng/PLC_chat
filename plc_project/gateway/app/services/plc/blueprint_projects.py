@@ -545,7 +545,23 @@ def conversation(project_id: str, conversation_id: str) -> dict[str, Any]:
     sidecar.setdefault("scope", "project")
     sidecar.setdefault("status", "open")
     sidecar.setdefault("drafts", [])
-    return {**payload, **sidecar}
+    current_hash = _read(root / "head.json", {}).get("spec_hash", "")
+    pending_draft_id: str | None = None
+    pending_draft_stale = False
+    for pid in reversed(sidecar.get("drafts") or []):
+        if not isinstance(pid, str) or not _ID.fullmatch(pid):
+            continue
+        draft = _read(root / "proposals" / f"{pid}.json")
+        if draft and draft.get("state") == "draft":
+            pending_draft_id = pid
+            pending_draft_stale = bool(draft.get("base_hash", "") != current_hash)
+            break
+    return {
+        **payload,
+        **sidecar,
+        "pending_draft_id": pending_draft_id,
+        "pending_draft_stale": pending_draft_stale,
+    }
 
 
 def conversations(project_id: str) -> list[dict[str, Any]]:
@@ -874,6 +890,23 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
         from .blueprint_positions import reserve_position
 
         return reserve_position(files,str(operation.get("station","")),str(operation.get("location","")).strip())
+    if kind == "instantiate_flow_node":
+        from gateway.app.services.plc import flow_template_service
+
+        meta = _read(_root(project_id) / "meta.json", {})
+        return flow_template_service.instantiate_flow_node(
+            files,
+            str(meta.get("name") or project_id),
+            operation,
+        )
+    if kind == "tune_flow_node":
+        from gateway.app.services.plc import flow_template_service
+
+        return flow_template_service.tune_flow_node(files, operation)
+    if kind == "detach_flow_node":
+        from gateway.app.services.plc import flow_template_service
+
+        return flow_template_service.detach_flow_node(files, operation)
     if kind == "update_device":
         from gateway.app.services.plc import blueprint_synthesizer
 
@@ -886,6 +919,15 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
             label=operation.get("label"),
         )
     if kind == "step":
+        from gateway.app.services.plc import flow_template_service
+
+        path = _station_path(files, operation["station"])
+        flow_template_service.assert_step_mutation_allowed(
+            yaml.safe_load(files[path]),
+            int(operation["step"]),
+            kind="step",
+            changes=operation.get("changes"),
+        )
         result = station_workspace.propose(
             files,
             operation["station"],
@@ -897,14 +939,22 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
             raise SpecError(result["message"])
         return result["files"]
     if kind == "edit_step":
+        from gateway.app.services.plc import flow_template_service
+
         station_id = operation["station"]
         path = _station_path(files, station_id)
+        changes = operation.get("changes") or {}
+        flow_template_service.assert_step_mutation_allowed(
+            yaml.safe_load(files[path]),
+            int(operation["step"]),
+            kind="edit_step",
+            changes=changes,
+        )
         updated_files = dict(files)
         if "guards" in operation:
             data = yaml.safe_load(updated_files[path])
             data["guards"] = operation["guards"]
             updated_files[path] = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
-        changes = operation.get("changes") or {}
         if changes:
             with tempfile.TemporaryDirectory(prefix="af-edit-step-") as scratch:
                 ws = Workspace(station_workspace._snapshot(updated_files, Path(scratch)))
@@ -935,10 +985,13 @@ def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]
             ),
         }
     if kind == "delete_step":
+        from gateway.app.services.plc import flow_template_service
+
         station_id = operation["station"]
         step_no = int(operation["step"])
         path = _station_path(files, station_id)
         data = yaml.safe_load(files[path])
+        flow_template_service.assert_step_mutation_allowed(data, step_no, kind="delete_step")
         initial_step = data.get("initial_step", 0)
         fault_step = data.get("fault_step", 999)
         if step_no == initial_step or step_no == fault_step:

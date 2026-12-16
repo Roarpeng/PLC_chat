@@ -75,6 +75,8 @@
 .bp-capacity dd {margin:5px 0 0;line-height:1.7;overflow-wrap:anywhere}
 .bp-capacity__actions {display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .bp-capacity__actions button:last-child {margin-left:auto}
+.bp-dock .bp-capacity dl {grid-template-columns:1fr;gap:10px}
+.bp-dock .bp-scope {display:inline-block}
 @media(max-width:980px){
   .bp-intake-grid {grid-template-columns:1fr}
   .bp-capacity dl {grid-template-columns:1fr;gap:10px}
@@ -85,6 +87,7 @@
   .bp-home__hero {padding:8px 0 18px}
   .bp-recents input {max-width:52%}
   .bp-scope {display:none}
+  .bp-dock .bp-scope {display:inline-block}
   .bp-home__project-card {padding:12px}
   .bp-home__project-actions {margin-left:auto}
 }

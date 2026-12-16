@@ -1,0 +1,277 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  BlueprintChatDock,
+  formatConversationScope,
+  summarizeConversationBadges,
+} from "./BlueprintChatDock";
+import { WorkspaceRightDock, resolveStepDockOpen } from "./WorkspaceRightDock";
+import type { ExtendedBlueprintConversation, ExtendedBlueprintProposal } from "./BlueprintWorkspace";
+import type { IntakeSession } from "../state/stationWorkspace";
+
+const stationText = (id: string) => (id === "ST01" ? "上料站" : id === "ST60" ? "工具站" : id);
+const explain = (t: string) => t;
+
+describe("WorkspaceRightDock & 5-step smart visibility", () => {
+  it("resolves default dock open state across all 5 steps and overview", () => {
+    expect(resolveStepDockOpen("overview", true)).toBe(false);
+    expect(resolveStepDockOpen("intake", false)).toBe(true);
+    expect(resolveStepDockOpen("blueprint", true)).toBe(true);
+    expect(resolveStepDockOpen("blueprint", false)).toBe(false);
+    expect(resolveStepDockOpen("binding", true)).toBe(false);
+    expect(resolveStepDockOpen("delivery", true)).toBe(false);
+    expect(resolveStepDockOpen("runtime", false)).toBe(true);
+  });
+
+  it("renders collapsed slim rail with attention badge when dock is hidden", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceRightDock
+        open={false}
+        activeTab="chat"
+        tabs={[{ id: "chat", label: "对话", badge: 1 }]}
+        onTabChange={vi.fn()}
+        onToggleOpen={vi.fn()}
+        railTitle="互锁优化"
+        attentionCount={2}
+      >
+        <div>ignored</div>
+      </WorkspaceRightDock>,
+    );
+    expect(html).toContain("bp-dock-rail");
+    expect(html).toContain("互锁优化");
+    expect(html).toContain("有 2 项待处理");
+  });
+
+  it("renders tabs in open dock without duplicating panels", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceRightDock
+        open={true}
+        activeTab="editor"
+        tabs={[
+          { id: "chat", label: "对话", badge: 1 },
+          { id: "editor", label: "步骤编辑 · 53" },
+        ]}
+        onTabChange={vi.fn()}
+        onToggleOpen={vi.fn()}
+      >
+        <div>步骤编辑器内容</div>
+      </WorkspaceRightDock>,
+    );
+    expect(html).toContain("步骤编辑 · 53");
+    expect(html).toContain("步骤编辑器内容");
+    expect(html).toContain("收起");
+  });
+});
+
+describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
+  const sampleIntake: IntakeSession = {
+    session_id: "s1",
+    project_id: "p1",
+    turn_count: 1,
+    messages: [
+      { role: "user", content: "上料站抓取工件" },
+      { role: "assistant", content: "请确认安全门触发后的停机方式" },
+    ],
+    spec: {},
+    domain_status: {
+      architecture: "complete",
+      stations: "complete",
+      devices: "incomplete",
+      safety: "incomplete",
+      interfaces: "assumed",
+    },
+    blocking_gaps: [
+      {
+        id: "gap_1",
+        domain: "safety",
+        question: "安全门断开如何处理？",
+        options: [{ id: "o1", label: "受控停机", value: "stop_step=900" }],
+      },
+    ],
+    assumptions: [],
+    ready_to_generate: false,
+    completeness_pct: 60,
+  };
+
+  it("locks pre-blueprint chat to single intake interview and renders intake messages", () => {
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={false}
+        activeStep="intake"
+        busy={false}
+        specHash=""
+        llmStatus={{ configured: true, model: "deepseek-chat", base_url: "https://api.deepseek.com/v1" }}
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={sampleIntake}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[]}
+        activeConversation={null}
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={null}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+
+    expect(html).toContain("初始化工艺访谈");
+    expect(html).toContain("已梳理 60%");
+    expect(html).toContain("生成蓝图后，可在此开启多个主题修订对话");
+    expect(html).toContain("上料站抓取工件");
+    expect(html).toContain("安全门断开如何处理？");
+    expect(html).not.toContain("+ 新对话");
+  });
+
+  it("formats conversation scope and badges, renders messages and inline proposal review", () => {
+    expect(formatConversationScope("project", stationText)).toBe("项目总图");
+    expect(formatConversationScope({ level: "station", station: "ST01", step: 30 }, stationText)).toBe(
+      "上料站 · 步 30",
+    );
+    expect(
+      summarizeConversationBadges({
+        pending_draft_id: "prop-1",
+        pending_draft_stale: true,
+        status: "open",
+        drafts: ["prop-1"],
+      }),
+    ).toEqual({ hasDraft: true, stale: true, closed: false });
+
+    const conv: ExtendedBlueprintConversation = {
+      id: "c1",
+      project_id: "p1",
+      title: "换电稳态优化",
+      scope: { level: "station", station: "ST60", step: 53 },
+      status: "open",
+      drafts: ["prop-99"],
+      pending_draft_id: "prop-99",
+      pending_draft_stale: false,
+      messages: [
+        { id: "m1", role: "user", text: "把等待换电完成改为 500ms", ts: "2026-12-16T10:15:00Z" },
+        {
+          id: "m2",
+          role: "assistant",
+          text: "已生成草案，请确认差异。",
+          proposal_id: "prop-99",
+          ts: "2026-12-16T10:15:05Z",
+        },
+      ],
+    };
+
+    const proposal: ExtendedBlueprintProposal = {
+      proposal_id: "prop-99",
+      project_id: "p1",
+      conversation_id: "c1",
+      base_hash: "aaaa11112222",
+      candidate_hash: "bbbb33334444",
+      operation: { kind: "nl", station: "ST60" },
+      files: {},
+      diff: "--- a/stations/ST60.yaml\n+++ b/stations/ST60.yaml\n-stable_ms: 300\n+stable_ms: 500",
+      state: "draft",
+      preview: {
+        spec_hash: "bbbb33334444",
+        source_sha256: "src",
+        project: {
+          name: "Cell",
+          title: "Cell",
+          profile: {},
+          signal_count: 0,
+          signals: {},
+          stations: [],
+        },
+        manifest: { blocks: [] },
+        alarms: [],
+        scl: {},
+        signals_csv: "",
+        source_map: { entries: [] },
+        touched_stations: ["ST60"],
+      },
+    };
+
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={true}
+        activeStep="blueprint"
+        busy={false}
+        specHash="aaaa11112222"
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={sampleIntake}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[conv]}
+        activeConversation={conv}
+        currentScopeLabel="工具站 / 第 53 步"
+        currentViewScope={{ level: "station", station: "ST60", step: 53 }}
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={proposal}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+
+    expect(html).toContain("换电稳态优化");
+    expect(html).toContain("+ 新对话");
+    expect(html).toContain("把等待换电完成改为 500ms");
+    expect(html).toContain("已生成草案，请确认差异。");
+    expect(html).toContain("待审查草案");
+    expect(html).toContain("确认应用到工程版本");
+    expect(html).toContain("查看建站访谈记录 (2)");
+  });
+});

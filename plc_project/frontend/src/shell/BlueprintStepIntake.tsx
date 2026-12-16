@@ -103,6 +103,8 @@ export interface BlueprintStepIntakeProps {
   onUploadDocument: (files: File[], docKind: DocKind) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
   onGoStep: (step: "blueprint" | "binding") => void;
+  /** 工作台模式下对话由右侧 Chat 栏承载，左侧仅保留结构预览、生成按钮与资料池。 */
+  chatDocked?: boolean;
 }
 
 export function BlueprintStepIntake({
@@ -126,6 +128,7 @@ export function BlueprintStepIntake({
   onUploadDocument,
   onDeleteDocument,
   onGoStep,
+  chatDocked = false,
 }: BlueprintStepIntakeProps) {
   const [docKind, setDocKind] = useState<DocKind>("auto");
   const [dragOver, setDragOver] = useState(false);
@@ -162,12 +165,12 @@ export function BlueprintStepIntake({
 
   return (
     <section className="bp-intake-grid" aria-label="步骤 1：需求与资料">
-      {/* Left Card: NL Craft Description + Stage 1 Preview + Clarifications */}
+      {/* Left Card: NL Craft Description (standalone) or Craft Preview + Generate (docked) */}
       <div className="bp-card">
         <div className="bp-card__header">
           <div>
             <span className="bp-eyebrow">01　工艺</span>
-            <h2>{intakeSession?.turn_count ? "核对设备与动作" : "设备怎样协作？"}</h2>
+            <h2>{chatDocked ? "工艺结构预览与生成" : intakeSession?.turn_count ? "核对设备与动作" : "设备怎样协作？"}</h2>
           </div>
           {hasBlueprint && (
             <button type="button" onClick={() => onGoStep("blueprint")}>
@@ -176,23 +179,25 @@ export function BlueprintStepIntake({
           )}
         </div>
 
-        <div className="bp-presets" aria-label="常用工艺模板">
-          <span className="bp-presets__label">参考工艺</span>
-          {CRAFT_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="bp-chip-btn"
-              disabled={busy}
-              aria-pressed={prompt === preset.prompt}
-              onClick={() => onPromptChange(appendExample(prompt, preset.prompt))}
-            >
-              {preset.title}
-            </button>
-          ))}
-        </div>
+        {!chatDocked && (
+          <div className="bp-presets" aria-label="常用工艺模板">
+            <span className="bp-presets__label">参考工艺</span>
+            {CRAFT_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="bp-chip-btn"
+                disabled={busy}
+                aria-pressed={prompt === preset.prompt}
+                onClick={() => onPromptChange(appendExample(prompt, preset.prompt))}
+              >
+                {preset.title}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {llmUnconfigured && (
+        {!chatDocked && llmUnconfigured && (
           <div className="bp-llm-guide" role="alert" style={{ margin: "0 0 10px" }}>
             <div className="bp-llm-guide__head">
               <strong>连接模型后即可分析工艺</strong>
@@ -224,7 +229,7 @@ export function BlueprintStepIntake({
           </div>
         )}
 
-        {(names.size > 0 || intakeSession?.messages?.length || blockingGaps.length > 0) && (
+        {(names.size > 0 || (!chatDocked && (intakeSession?.messages?.length || blockingGaps.length > 0))) && (
           <section className="bp-station-guide" aria-label="工位名称与编号">
             <div className="bp-split-line">
               <strong>{names.size ? "工位对照" : "工艺对话"}</strong>
@@ -239,7 +244,7 @@ export function BlueprintStepIntake({
             </div>}
           </section>
         )}
-        {(intakeSession?.messages || []).length > 0 && (
+        {!chatDocked && (intakeSession?.messages || []).length > 0 && (
           <div className="bp-intake-chat" aria-label="多轮工艺引导对话" ref={transcript}>
             {(intakeSession?.messages || []).map((msg, idx) => (
               <div
@@ -253,7 +258,7 @@ export function BlueprintStepIntake({
           </div>
         )}
 
-        {blockingGaps.length > 0 && (
+        {!chatDocked && blockingGaps.length > 0 && (
           <div className="bp-clarify-list" aria-label="待细化的关键工艺逻辑">
             {blockingGaps.map((gap) => (
               <div key={gap.id} className="bp-gap-card">
@@ -281,7 +286,7 @@ export function BlueprintStepIntake({
           </div>
         )}
 
-        {assumptions.length > 0 && (
+        {!chatDocked && assumptions.length > 0 && (
           <div className="bp-mini-card" style={{ marginTop: 8 }}>
             <div className="bp-mini-card__head">
               <strong>暂定条件 · 可在蓝图中调整</strong>
@@ -296,23 +301,31 @@ export function BlueprintStepIntake({
           </div>
         )}
 
-        <label className="bp-field" style={{ marginTop: 8 }}>
-          <span>{intakeSession?.turn_count ? "补充说明" : "工艺描述"}</span>
-          <textarea
-            rows={4}
-            value={prompt}
-            disabled={busy}
-            placeholder="例如，上料站检测到工件后夹紧，收到加工站的就绪信号后再移交。"
-            onKeyDown={e => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing &&
-                  onIntakeTurn && prompt.trim() && !llmUnconfigured && !busy) {
-                e.preventDefault();
-                void onIntakeTurn(prompt);
-              }
-            }}
-            onChange={(e) => onPromptChange(e.target.value)}
-          />
-        </label>
+        {!chatDocked && (
+          <label className="bp-field" style={{ marginTop: 8 }}>
+            <span>{intakeSession?.turn_count ? "补充说明" : "工艺描述"}</span>
+            <textarea
+              rows={4}
+              value={prompt}
+              disabled={busy}
+              placeholder="例如，上料站检测到工件后夹紧，收到加工站的就绪信号后再移交。"
+              onKeyDown={e => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing &&
+                    onIntakeTurn && prompt.trim() && !llmUnconfigured && !busy) {
+                  e.preventDefault();
+                  void onIntakeTurn(prompt);
+                }
+              }}
+              onChange={(e) => onPromptChange(e.target.value)}
+            />
+          </label>
+        )}
+
+        {chatDocked && !analysis && (
+          <div className="bp-empty-inline">
+            请在右侧「初始化工艺访谈」描述设备与动作流程，或先在右侧资料区上传 IO 点表与通信表。梳理就绪后即可在下方生成蓝图。
+          </div>
+        )}
 
         {coordinationInput}
         {analysis?.coordination&&<>
@@ -325,13 +338,13 @@ export function BlueprintStepIntake({
           <button type="button" disabled={busy||!prompt.trim()} onClick={onTransfer}>预览双站交接</button>
         </details>}
         {interviewMode && !llmUnconfigured && <div className="bp-progress-note" role="status">
-          {prompt.trim() ? "Ctrl + Enter 发送描述，分析后再生成蓝图。" :
+          {prompt.trim() ? (chatDocked ? "请先在右侧发送当前描述，再生成蓝图。" : "Ctrl + Enter 发送描述，分析后再生成蓝图。") :
             canGenerate ? "关键条件已明确，可以生成蓝图。" :
-            blockingGaps.length ? `还有 ${blockingGaps.length} 项需要确认。请选择上方选项或补充说明。` :
-            "先说明有哪些设备、动作顺序和完成条件。"}
+            blockingGaps.length ? `还有 ${blockingGaps.length} 项需要确认。${chatDocked ? "请在右侧选择或补充说明。" : "请选择上方选项或补充说明。"}` :
+            "先在右侧说明有哪些设备、动作顺序和完成条件。"}
         </div>}
         <div className="bp-card__actions">
-          {onIntakeTurn ? (
+          {!chatDocked && (onIntakeTurn ? (
             <>
               <button
                 type="button"
@@ -358,7 +371,7 @@ export function BlueprintStepIntake({
             >
               {busy ? "分析中..." : "1. 分析工艺需求"}
             </button>
-          )}
+          ))}
           <button
             type="button"
             className="bp-primary"

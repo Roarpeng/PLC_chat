@@ -51,6 +51,89 @@ export interface ReferenceEntry {
   uses: { station: string; step: number | null; field: string }[];
   count?: number;
 }
+export interface FlowNodeInstance {
+  id: string;
+  template: string;
+  version: number;
+  label?: string;
+  role: "hand" | "station" | "standalone";
+  peer_station?: string;
+  peer_node_id?: string;
+  sequence?: string;
+  step_range: [number, number];
+  locked_steps: number[];
+  profile: Record<string, string | number | boolean>;
+  params: Record<string, string | number | boolean>;
+  hooks: Record<string, Record<string, unknown>>;
+  detached?: boolean;
+}
+export interface FlowTemplateCapability {
+  key: string;
+  label: string;
+  kind: "enum" | "bool";
+  default: boolean | string;
+  options: { value: string; label: string }[];
+  hint?: string;
+}
+export interface FlowTemplateParam {
+  key: string;
+  label: string;
+  type: "int" | "bool" | "str";
+  default: number | boolean | string;
+  unit?: string;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  hint?: string;
+}
+export interface FlowTemplateHook {
+  key: string;
+  label: string;
+  step_no: number;
+  description: string;
+  fields: { key: string; label: string; type: string; placeholder?: string; options?: string[] }[];
+}
+export interface FlowTemplateSchema {
+  id: string;
+  version: number;
+  name: string;
+  short_badge: string;
+  category: string;
+  description: string;
+  roles: string[];
+  capabilities: FlowTemplateCapability[];
+  params: FlowTemplateParam[];
+  hooks: FlowTemplateHook[];
+  default_profile: Record<string, boolean | string>;
+  default_params: Record<string, number | boolean | string>;
+}
+export interface FlowTemplateMatch {
+  template_id: string;
+  template_name: string;
+  short_badge: string;
+  version: number;
+  confidence: number;
+  matched_keywords: string[];
+  suggested_mode: string;
+  inferred_profile: Record<string, boolean | string>;
+  reason: string;
+}
+export interface FlowTemplatePreview {
+  template_id: string;
+  template_name: string;
+  short_badge: string;
+  version: number;
+  name: string;
+  mode: string;
+  profile: Record<string, boolean | string>;
+  params: Record<string, number | boolean | string>;
+  locked_steps: number[];
+  station_io_count: number;
+  hand_io_count: number;
+  handshake_ports: number;
+  steps: { step: number; name: string; requirement: string; locked: boolean; timeout_ms?: number | null }[];
+  matched?: FlowTemplateMatch;
+}
 export interface BlueprintNodeMeta {
   id: string;
   kind: "station" | "interface" | "host" | "imported" | "region" | "subflow";
@@ -61,6 +144,7 @@ export interface BlueprintNodeMeta {
   editable?: boolean;
   reason?: string;
   ref_count?: number;
+  flow_nodes?: FlowNodeInstance[];
 }
 export interface BlueprintRelationBundle {
   id?: string;
@@ -154,6 +238,8 @@ export interface BlueprintStation extends Station {
   fault_step?: number;
   ports: Record<string, StationPort>;
   guards?: StepHandler[];
+  tool?: { signal: string; allow?: string } | null;
+  flow_nodes?: FlowNodeInstance[];
   /** 工站自己的变量（名 → 类型）和执行元件（名 → 驱动），步骤编辑器拿来当输入提示。 */
   vars?: Record<string, string>;
   devices?: Record<string, {
@@ -288,6 +374,8 @@ export interface BlueprintConversation {
   scope: string | { level?: string; station?: string; step?: number; link_id?: string };
   status?: "open" | "closed";
   drafts: string[];
+  pending_draft_id?: string | null;
+  pending_draft_stale?: boolean;
   candidates?: ClarifyCandidate[];
   messages: { id: string; role: string; text: string; proposal_id?: string; ts: string; candidates?: ClarifyCandidate[] }[];
 }
@@ -888,5 +976,30 @@ export function generateBlueprint(
       label: "自然语言生成蓝图",
       ...payload,
     }),
+  });
+}
+
+export function fetchFlowTemplates(): Promise<{ templates: FlowTemplateSchema[] }> {
+  return requestPlc<{ templates: FlowTemplateSchema[] }>(`${STATION_API}/flow-templates`);
+}
+
+export function matchFlowTemplates(
+  name: string,
+  prompt = "",
+): Promise<{ query: string; matches: FlowTemplateMatch[]; top_match: FlowTemplateMatch | null }> {
+  return requestPlc(`${STATION_API}/flow-templates/match`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, prompt }),
+  });
+}
+
+export function previewFlowTemplate(
+  payload: Record<string, unknown>,
+): Promise<FlowTemplatePreview> {
+  return requestPlc<FlowTemplatePreview>(`${STATION_API}/flow-templates/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }

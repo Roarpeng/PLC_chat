@@ -260,6 +260,7 @@ def overview(ws: Workspace) -> dict[str, Any]:
                 for pname, p in st.ports.items()
             ],
             "subflows": list(st.sequences.keys()),
+            "flow_nodes": [fn.model_dump() for fn in st.flow_nodes],
         })
         st_plan = ws.plans.get(sid, {})
         for dname, dev in st.devices.items():

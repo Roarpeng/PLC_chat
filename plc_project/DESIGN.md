@@ -26,28 +26,51 @@
   - Sharp/crisp engineering radius: `4px` on buttons/inputs, `6px` on workspace cards, `0px`–`2px` hairline dividers.
   - Shadows reserved exclusively for floating slide-over drawers & modals (`0 12px 32px rgba(17, 24, 39, 0.14)`).
 
-## 2. Information Architecture (5-Step Guided Engineering Workbench)
-Replaces permanent 3-column crowding with a focused single-stage workspace:
+## 2. Information Architecture (Left Project Tree + Center Stage + Right Collapsible Dock)
+Uses a focused TIA-inspired engineering workbench without permanent 3-column crowding:
 
 1. **Top Header (`bp-header`)**:
-   - Back Navigation (`返回`), Project Title + AF V3.0 `[uu][ee][t]` badge, Current Hash / IO Readiness Pill, and Slide-Over Drawer Toggles (`变更审查`, `历史与对话`).
-2. **5-Step Engineering Stepper (`bp-stepper`)**:
-   - **Step 1 (`intake`): `① 需求与资料`** — Natural-language craft description + engineering preset chips + Stage 1 structural analysis (`stations`, `Unit/EM`, `CM drivers`, clickable clarification pills) + Document Dropzone (`.xlsx/.xlsm/.csv/.pdf/.scl/.db`) with parsed IO/DB/Host stats.
-   - **Step 2 (`blueprint`) · ② 逻辑蓝图**. Use React Flow for the project overview and explicit wiring edits. Enter a device through `DeviceAnalysis`. Process, logic and timing views share a step selection and scan cursor. Fold unrelated branches into a searchable list. Keep transition conditions beside the active path and guards outside the diagram. Trace a waiting input to the supplying station, driver instance and IO source. Show missing samples as unknown.
-   - **Step 3 (`binding`): `③ 实体 IO 与通信绑定`** — Physical IO provenance matching table (`SignalSpec` -> `%I/%Q` strictly from parsed docs unless explicit manual opt-in) + Host Communication `DB_Host` field selector + Parsed TIA DB overview.
-   - **Step 4 (`delivery`): `④ 验证与生成博途`** — AF V3.0 `AF-01 ~ AF-18` compliance & OB `[uu][ee][t]` readiness card, TIA V19 native build/reopen verification (`BlueprintDeliveryPanel`), and cyclic scan replay verification (`BlueprintReplayPanel`).
-   - **Step 5 (`runtime`) · ⑤ 调试运行**. Keep explicit download confirmation separate from read-only monitoring. Match the project, version, build map, expected endpoint, program identity and heartbeat before highlighting live steps. Use the same device views for verified samples. Show raw observations and the verification reason if the identity check fails.
-3. **Collapsible Slide-Over Right Drawer (`bp-drawer`)**:
-   - Holds Proposal Diff Review (`应用变更` / `丢弃` / `重算合并`) & Conversation/Version History without permanently shrinking the primary canvas or binding tables. Auto-opens on new draft proposal creation.
+   - Directory Toggle (`目录`), Back Navigation (`← 全部项目`), Project Title + AF V3.0 `[uu][ee][t]` badge, Current Hash / IO Readiness Pill, `创建验证副本`, `版本历史` (lightweight snapshot drawer for restore), and quick Dock toggle (`展开/收起对话`).
+2. **Left Collapsible Project Tree (`.bp-nav-tree`, `224px` ↔ `.bp-nav-rail`, `48px`)**:
+   - Replaces the horizontal top `.bp-stepper`, freeing vertical canvas height and enabling one-click jumps to stations and sub-views (`Ctrl+B` / `Cmd+B` toggles).
+   - **Root (`overview`): `🏠 工程总览`** — Default landing page when opening a project that already has a saved blueprint. Displays 5 Engineering Flow Cards (`① 需求与资料` ～ `⑤ 调试运行`) with live KPIs & blockers; clicking any card navigates directly to that step and highlights the corresponding tree branch.
+   - **Step 1 (`intake`): `① 需求与资料`** — Children: `工艺结构与生成`, `点表与通信资料`.
+   - **Step 2 (`blueprint`): `② 逻辑蓝图`** — Children: `项目总图` + each station node (`ST00`, `ST01`, …) for direct station entry.
+   - **Step 3 (`binding`): `③ 实体 IO 与通信`** — Children: `实体 IO 点位表`, `上位机 DB_Host`, `博途 DB 契约`. Right Dock auto-collapses to the Slim Rail on step enter.
+   - **Step 4 (`delivery`): `④ 验证与生成博途`** — Children: `生成博途 V19`, `循环扫描仿真回放`, `设备能力`, `资源与恢复`, `工程方法核对`, `跨平台验证`, `需求与交接`. Right Dock auto-collapses to the Slim Rail on step enter.
+   - **Step 5 (`runtime`): `⑤ 调试运行`** — Children: `在线总图` + each station node. Right Dock stays open with `实时监控` (`BlueprintRuntimePanel`) as primary tab and `对话` as secondary tab.
+3. **Right Collapsible Dock (`bp-dock`) & Slim Rail (`bp-dock-rail`)**:
+   - Desktop width `clamp(360px, 28vw, 420px)` with independent scroll inside the thread and sticky composer at bottom; toggles via button or `Ctrl+\` / `Cmd+\`.
+   - Collapsed state folds to a `40px` vertical `.bp-dock-rail` showing expand control, active conversation short title, and attention badge for pending drafts / clarifications / plans.
+   - Proposal Diff Review (`确认应用` / `关闭提案` / `基于新版本重算`) renders inline inside the active conversation stream instead of a modal/slide-over blocking the canvas; Version Snapshots stay in a lightweight header-triggered drawer.
 
 ## 3. Responsive Rules & Verification Gate
-- **Desktop (`1440x900`)**:
-  - `bp-intake-grid`: 2-column grid (`minmax(0, 1.15fr) minmax(0, 0.85fr)`), gap `20px`.
-  - `bp-canvas`: `height: min(62vh, 660px); min-height: 420px;`.
-  - `bp-drawer`: fixed-right slide-over overlay (`width: 380px`) above the stage cleanly.
-  - `bp-runtime-layout` (Step 5): `minmax(0, 1.35fr) minmax(380px, 0.85fr)` with a sticky canvas card; the flow cards reflow with `repeat(auto-fit, minmax(230px, 1fr))`; the layout stacks to one column below `1280px`.
+- **Desktop Wide (`≥ 1440px`, e.g. `1440x900`)**:
+  - `.bp-workbench-shell` arranges `.bp-nav-tree` (`224px`, or `.bp-nav-rail` `48px` when collapsed), `.bp-stage-main` (`flex: 1; min-width: 0;`), and `.bp-dock` (`clamp(360px, 28vw, 420px)`) or `.bp-dock-rail` (`40px`).
+  - Full-bleed canvas mode (`.bp-stage-main.is-canvas-stage`): removes outer padding/borders and fills 100% of remaining width and height (`flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0;`). Secondary panels (quick-add, relations, YAML source, target config) toggle on demand from the canvas topbar.
+- **Desktop Compact (`1280px–1439px`, e.g. `1280x800`)**:
+  - Left Project Tree defaults **collapsed** to the `48px` `.bp-nav-rail` so center canvas retains `≥ 870px` even with Right Dock open; expanding the tree overlays cleanly from the left (`position: fixed`, `box-shadow: 0 12px 32px rgba(17, 24, 39, 0.14)`) with backdrop.
+- **Tablet / Narrow (`< 1280px`)**:
+  - Both `.bp-nav-tree` (left) and `.bp-dock` (right) overlay from the edges (`position: fixed`, `width: min(400px, 92vw)`) with backdrop so `.bp-stage-main` retains full width.
 - **Mobile (`390x844`)**:
-  - Header & stepper wrap cleanly into touch-friendly scrollable chips (`overflow-x: auto`, no viewport spill).
-  - `bp-intake-grid` collapses to 1 column (`1fr`).
+  - `.bp-nav-rail` and `.bp-dock-rail` hide in favor of header toggles (`目录` and `展开对话`).
+  - `bp-intake-grid` & `bp-overview-grid` collapse to 1 column (`1fr`).
   - Tables wrapped in `.bp-table-wrap { overflow-x: auto; max-width: 100%; }`.
   - Zero horizontal document overflow (`document.documentElement.scrollWidth <= window.innerWidth`).
+
+## 4. Standard Flow-Node Template System (Step 2 & Right Dock)
+Extensible library of deterministic process templates (`STD-PICK v1`, `STD-PLACE v1`, and future templates) following the Industrial Drafting Precision tokens (`--accent-primary`, `--bg-surface`, `--line-subtle`, `4px`/`6px` radii, IEC 60204 status badges):
+
+1. **Step 2 Canvas Trigger (`+ 流程节点库`)**:
+   - Available both in Step 2 empty blueprint state and in `.bp-canvas-bar` when stations already exist.
+2. **Flow Template Modal (`FlowTemplateModal`)**:
+   - Top **节点命名** field performs live name-based template matching & capability inference, displaying an inline auto-adapt badge (`已按命名自动适配：<模板名> v1`).
+   - 2-column desktop grid (`240px` left catalog + fluid right configuration pane, collapsing to 1 column on mobile `≤ 700px`):
+     - Left: extensible template cards showing short badge (`STD-PICK v1`), category, and supported roles.
+     - Right: pairing mode (`新建执行器 + 工位成对` / `接入已有执行器` / `仅建工位侧`), 5 hardware capability toggles (zero-ghost-IO pruning), parameter summary, and live pruned step/IO preview.
+3. **Composite Flow Nodes & Badges (`BlueprintCanvas` & `DeviceAnalysis`)**:
+   - Project overview `StationNode` cards show compact template badges (`STD-PICK v1`, `STD-PLACE v1`, or amber `已拆解` when detached).
+   - Station step graph & `DeviceAnalysis` process list collapse template-owned step ranges (`flow_nodes`) into a composite node/banner (`标准取料流程 · 8步`, `展开 8 步` / `收起`, `微调`) and label expanded steps with `安全骨架` vs `可微调槽` badges.
+4. **Right Dock Flow-Node Micro-Tuner (`FlowNodeTuner`)**:
+   - Shown in the Right Dock `步骤编辑` tab whenever a template-managed flow node or step is selected, paired with a mode switch (`模板微调` / `单步详情`).
+   - Sections: L1 参数微调 (`timeout_ms`, `stable_ms`, `blow_ms`, `retry_limit`), L2 工艺插槽 (`on_pre_pick` / `on_pre_place`, `on_grip_fail`, `on_post_place`), L1 硬件能力配置切换, and L3 逃生舱 (`拆解为普通步骤` with inline two-step confirm).

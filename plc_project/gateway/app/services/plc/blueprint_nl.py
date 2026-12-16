@@ -549,6 +549,7 @@ def _validate_and_classify_operations(
     allowed_kinds = {
         "step", "edit_step", "insert_step", "delete_step",
         "link", "unlink", "add_device", "update_device",
+        "instantiate_flow_node", "tune_flow_node", "detach_flow_node",
     }
     validated: list[dict[str, Any]] = []
     gaps: list[str] = []
@@ -596,6 +597,13 @@ def _validate_and_classify_operations(
                     for s in st.steps[:6]:
                         candidates.append({"station": sid, "step": s.step, "name": s.name, "behavior_diff": f"{sid} · 步 {s.step} · {s.name}"})
                     continue
+            if kind in {"tune_flow_node", "detach_flow_node"}:
+                if not getattr(st, "flow_nodes", ()):
+                    gaps.append(f"{sid} 未挂载标准流程节点")
+                    continue
+            if kind == "detach_flow_node":
+                high_impact = True
+                impact_reasons.append(f"拆解 {sid} 的标准流程节点模板为普通步骤")
             if kind == "delete_step":
                 high_impact = True
                 impact_reasons.append(f"删除 {sid} 的步骤 {item.get('step')}")
@@ -633,6 +641,9 @@ def _validate_and_classify_operations(
                 affected_stations.add(src_sid)
             if tgt_sid in ws.stations:
                 affected_stations.add(tgt_sid)
+        elif kind == "instantiate_flow_node":
+            high_impact = True
+            impact_reasons.append(f"从标准流程节点库植入流程「{item.get('name') or item.get('template_id') or '标准流程'}」")
 
         validated.append(item)
 
@@ -708,6 +719,25 @@ def _resolve_single_nl(
     prompt = str(operation.get("prompt") or "").strip()
 
     if not files:
+        if kind in {"nl", "step"} and prompt:
+            from plc_engine.af.flow_templates import match_templates_by_name
+
+            if any(k in prompt for k in ("流程节点", "标准取料", "标准放料", "取料位", "放料位", "取料站", "放料站", "取料流程", "放料流程")):
+                matches = match_templates_by_name(prompt)
+                if matches:
+                    top = matches[0]
+                    return {
+                        "status": "resolved",
+                        "operation": {
+                            "kind": "instantiate_flow_node",
+                            "template_id": top["template_id"],
+                            "name": prompt,
+                            "prompt": prompt,
+                            "mode": "pair",
+                            "profile": top.get("inferred_profile") or {},
+                        },
+                        "llm_status": llm_status(),
+                    }
         if kind in {"create_stations", "nl", "step"}:
             return {
                 "status": "resolved",
@@ -722,6 +752,90 @@ def _resolve_single_nl(
 
     if ws is None:
         raise SpecError("项目尚无可执行工站规格")
+
+    # Flow-node fast-paths: create / tune / detach standard pick-place templates
+    if kind in {"nl", "step"} and prompt:
+        from plc_engine.af.flow_templates import match_templates_by_name
+
+        station_m = _STATION_ID_RE.search(prompt)
+        req_sid = operation.get("station") or (station_m.group(1).upper() if station_m else None) or scope_info.get("station")
+
+        if any(k in prompt for k in ("拆解", "脱离模板")) and ("模板" in prompt or "流程" in prompt) and req_sid and req_sid in ws.stations:
+            st_obj = ws.stations[req_sid]
+            active_nodes = [fn for fn in getattr(st_obj, "flow_nodes", ()) if not fn.detached]
+            if active_nodes:
+                return {
+                    "status": "resolved",
+                    "operation": {
+                        "kind": "detach_flow_node",
+                        "station": req_sid,
+                        "node_id": active_nodes[0].id,
+                        "prompt": prompt,
+                    },
+                    "llm_status": llm_status(),
+                }
+
+        if any(k in prompt for k in ("新建", "创建", "添加", "增加", "植入", "挂载")) and any(
+            k in prompt for k in ("流程节点", "标准取料", "标准放料", "取料流程", "放料流程", "取料位", "放料位", "取料站", "放料站")
+        ):
+            matches = match_templates_by_name(prompt)
+            if matches:
+                top = matches[0]
+                hand_candidates = [
+                    sid
+                    for sid, st in ws.stations.items()
+                    if any(fn.role == "hand" for fn in getattr(st, "flow_nodes", ()))
+                ]
+                return {
+                    "status": "resolved",
+                    "operation": {
+                        "kind": "instantiate_flow_node",
+                        "template_id": top["template_id"],
+                        "name": prompt,
+                        "prompt": prompt,
+                        "mode": "attach_hand" if hand_candidates else "pair",
+                        **({"hand_station": hand_candidates[0]} if hand_candidates else {}),
+                        "profile": top.get("inferred_profile") or {},
+                    },
+                    "llm_status": llm_status(),
+                }
+
+        if req_sid and req_sid in ws.stations and any(k in prompt for k in ("稳定延时", "吹气延时", "重试", "抓取超时", "放料超时", "应答超时", "撤出超时")):
+            st_obj = ws.stations[req_sid]
+            active_nodes = [fn for fn in getattr(st_obj, "flow_nodes", ()) if not fn.detached]
+            if active_nodes:
+                params_patch: dict[str, Any] = {}
+                dur_ms = _parse_duration_ms(prompt)
+                if dur_ms is not None:
+                    if "稳定" in prompt:
+                        params_patch["stable_ms"] = dur_ms
+                    elif "吹气" in prompt or "破真空" in prompt:
+                        params_patch["blow_ms"] = dur_ms
+                    elif "应答" in prompt:
+                        params_patch["t_ack_ms"] = dur_ms
+                    elif "撤出" in prompt:
+                        params_patch["t_clear_ms"] = dur_ms
+                    elif "脱出" in prompt or "离位" in prompt:
+                        params_patch["t_exit_ms"] = dur_ms
+                    elif "请求" in prompt or "接近" in prompt:
+                        params_patch["t_req_ms"] = dur_ms
+                    else:
+                        params_patch["t_act_ms"] = dur_ms
+                retry_m = re.search(r"重试\s*(\d+)\s*次?", prompt)
+                if retry_m:
+                    params_patch["retry_limit"] = int(retry_m.group(1))
+                if params_patch:
+                    return {
+                        "status": "resolved",
+                        "operation": {
+                            "kind": "tune_flow_node",
+                            "station": req_sid,
+                            "node_id": active_nodes[0].id,
+                            "params": params_patch,
+                            "prompt": prompt,
+                        },
+                        "llm_status": llm_status(),
+                    }
 
     if kind == "update_device":
         station_id = operation.get("station") or scope_info.get("station")
@@ -1001,7 +1115,9 @@ def resolve_nl_intent(
         "import_files", "restore", "edit_step", "insert_step", "delete_step",
         "reorder_steps", "set_step_exits", "link", "unlink", "update_link", "upsert_port",
         "delete_port", "upsert_handshake", "delete_handshake", "bind_io",
-        "add_device", "update_device", "reserve_position", "monitor_endpoint", "pin_methods", "simple_transfer", "capture_quality", "coordinate", "batch",
+        "add_device", "update_device", "reserve_position", "monitor_endpoint", "pin_methods",
+        "simple_transfer", "capture_quality", "coordinate", "batch",
+        "instantiate_flow_node", "tune_flow_node", "detach_flow_node",
     }
     if kind in explicit_kinds:
         return {"status": "resolved", "operation": operation, "llm_status": llm_status()}

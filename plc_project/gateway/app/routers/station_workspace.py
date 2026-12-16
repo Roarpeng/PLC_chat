@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases, resource_review,coordination
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
+from gateway.app.services.plc import flow_template_service
 from gateway.app.services.plc import station_workspace as svc
 from plc_engine.af.methods.library import Case
 from plc_engine.af.station.spec import SpecError
@@ -199,6 +200,38 @@ class ReplayCompareIn(BaseModel):
 
 class ViewIn(BaseModel):
     view: dict[str, Any]
+
+
+class FlowTemplateMatchIn(BaseModel):
+    name: str = Field(default="", max_length=200)
+    prompt: str = Field(default="", max_length=2000)
+
+
+class FlowTemplatePreviewIn(BaseModel):
+    template_id: str = "auto"
+    name: str = ""
+    prompt: str = ""
+    mode: str = "pair"
+    profile: dict[str, Any] = Field(default_factory=dict)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/flow-templates")
+def get_flow_templates() -> dict[str, Any]:
+    return _response({"templates": flow_template_service.list_flow_templates()})
+
+
+@router.post("/flow-templates/match")
+def match_flow_templates(body: FlowTemplateMatchIn) -> dict[str, Any]:
+    return _response(flow_template_service.match_flow_templates(body.name, body.prompt))
+
+
+@router.post("/flow-templates/preview")
+def preview_flow_template(body: FlowTemplatePreviewIn) -> dict[str, Any]:
+    try:
+        return _response(flow_template_service.preview_flow_template(body.model_dump()))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
 
 
 @router.get("/llm/status")

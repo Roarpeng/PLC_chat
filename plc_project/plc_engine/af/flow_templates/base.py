@@ -1,0 +1,225 @@
+"""Extensible Flow-Node Template registry and base contracts for AF V3.0."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+
+@dataclass(frozen=True)
+class CapabilityOption:
+    key: str
+    label: str
+    kind: Literal["enum", "bool"]
+    default: bool | str
+    options: tuple[dict[str, str], ...] = ()
+    hint: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "kind": self.kind,
+            "default": self.default,
+            "options": [dict(opt) for opt in self.options],
+            "hint": self.hint,
+        }
+
+
+@dataclass(frozen=True)
+class ParamField:
+    key: str
+    label: str
+    type: Literal["int", "bool", "str"]
+    default: int | bool | str
+    unit: str = ""
+    min: int | None = None
+    max: int | None = None
+    step: int | None = None
+    hint: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "type": self.type,
+            "default": self.default,
+            "unit": self.unit,
+            "min": self.min,
+            "max": self.max,
+            "step": self.step,
+            "hint": self.hint,
+        }
+
+
+@dataclass(frozen=True)
+class HookSlotSpec:
+    key: str
+    label: str
+    step_no: int
+    description: str
+    fields: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "step_no": self.step_no,
+            "description": self.description,
+            "fields": [dict(f) for f in self.fields],
+        }
+
+
+@dataclass(frozen=True)
+class NameMatchRule:
+    keywords: tuple[str, ...]
+    weight: float = 1.0
+    regex: str = ""
+    profile_hints: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FlowTemplateMatch:
+    template_id: str
+    template_name: str
+    short_badge: str
+    version: int
+    confidence: float
+    matched_keywords: tuple[str, ...]
+    suggested_mode: str
+    inferred_profile: dict[str, Any]
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "template_id": self.template_id,
+            "template_name": self.template_name,
+            "short_badge": self.short_badge,
+            "version": self.version,
+            "confidence": round(self.confidence, 3),
+            "matched_keywords": list(self.matched_keywords),
+            "suggested_mode": self.suggested_mode,
+            "inferred_profile": dict(self.inferred_profile),
+            "reason": self.reason,
+        }
+
+
+class FlowTemplateSpec(Protocol):
+    id: str
+    version: int
+    name: str
+    short_badge: str
+    category: str
+    description: str
+    roles: tuple[str, ...]
+    capabilities: tuple[CapabilityOption, ...]
+    params: tuple[ParamField, ...]
+    hooks: tuple[HookSlotSpec, ...]
+    match_rules: NameMatchRule
+
+    def default_profile(self) -> dict[str, Any]: ...
+    def default_params(self) -> dict[str, Any]: ...
+    def default_hooks(self) -> dict[str, dict[str, Any]]: ...
+    def to_schema_dict(self) -> dict[str, Any]: ...
+    def infer_profile(self, text: str) -> dict[str, Any]: ...
+    def preview(self, *, name: str = "", mode: str = "pair", profile: dict[str, Any] | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]: ...
+    def instantiate(
+        self,
+        files: dict[str, str],
+        project_name: str,
+        *,
+        name: str = "",
+        mode: str = "pair",
+        station_id: str = "",
+        hand_station: str = "",
+        profile: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        hooks: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, str]: ...
+    def rebuild_station(
+        self,
+        files: dict[str, str],
+        *,
+        station_id: str,
+        node_id: str,
+        profile: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        hooks: dict[str, dict[str, Any]] | None = None,
+        label: str | None = None,
+        sync_peer: bool = True,
+    ) -> dict[str, str]: ...
+
+
+class FlowTemplateRegistry:
+    """Extensible registry of standard reusable PLC process flow templates."""
+
+    def __init__(self) -> None:
+        self._templates: dict[str, FlowTemplateSpec] = {}
+
+    def register(self, template: FlowTemplateSpec) -> FlowTemplateSpec:
+        self._templates[template.id] = template
+        return template
+
+    def get(self, template_id: str) -> FlowTemplateSpec | None:
+        return self._templates.get(template_id)
+
+    def list_templates(self) -> list[FlowTemplateSpec]:
+        return list(self._templates.values())
+
+    def match_by_name(self, name: str, prompt: str = "") -> list[FlowTemplateMatch]:
+        text = f"{name or ''} {prompt or ''}".strip()
+        if not text:
+            return []
+        low = text.lower()
+        matches: list[FlowTemplateMatch] = []
+        for tpl in self._templates.values():
+            rule = tpl.match_rules
+            matched: list[str] = []
+            score = 0.0
+            for kw in rule.keywords:
+                if kw.lower() in low:
+                    matched.append(kw)
+                    score += 0.38 if len(kw) >= 2 else 0.2
+            if rule.regex:
+                rx = re.search(rule.regex, text, re.IGNORECASE)
+                if rx:
+                    token = rx.group(0)
+                    if token not in matched:
+                        matched.append(token)
+                    score += 0.45
+            if not matched:
+                continue
+            score = min(0.99, score * rule.weight)
+            inferred = tpl.infer_profile(text)
+            hint_desc = []
+            if inferred.get("end_effector") == "vacuum":
+                hint_desc.append("真空吸盘+破真空")
+            if inferred.get("has_fixture") is True:
+                hint_desc.append("带定位治具")
+            if inferred.get("controller") == "robot_job":
+                hint_desc.append("机器人Job")
+            if inferred.get("part_sensor") == "dual":
+                hint_desc.append("有/无双传感")
+            if inferred.get("force_guard") is True:
+                hint_desc.append("接触力保护")
+            reason = f"命中关键词「{'、'.join(matched[:4])}」"
+            if hint_desc:
+                reason += f"，自动识别能力：{' / '.join(hint_desc)}"
+            matches.append(
+                FlowTemplateMatch(
+                    template_id=tpl.id,
+                    template_name=tpl.name,
+                    short_badge=tpl.short_badge,
+                    version=tpl.version,
+                    confidence=score,
+                    matched_keywords=tuple(matched),
+                    suggested_mode="pair",
+                    inferred_profile=inferred,
+                    reason=reason,
+                )
+            )
+        matches.sort(key=lambda item: item.confidence, reverse=True)
+        return matches
+
+
+registry = FlowTemplateRegistry()
