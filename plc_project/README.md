@@ -1,14 +1,16 @@
 # PLC_chat · 从自然语言到 AF 工程与在线调试
 
-[产品需求与验收场景](../docs/af_plc_blueprint_requirements.html)以设备为主线。工程师描述工艺，AI 提出可编辑的项目总图和设备内部步序。人和 AI 检查设备如何协作、每个动作凭什么完成、异常时如何处理。工程师确认版本后，编译器据此生成 Automation Framework 工程。下载单独确认，在线调试应回到与 PLC 程序匹配的蓝图，定位到具体步骤、元器件和安装位置。
+以设备为主线，工程师描述工艺，AI 提出可编辑的项目总图和设备内部步序；人和 AI 共同检查设备协作、触发条件、IO 映射与异常处理。确认版本后，由确定性编译器生成 Siemens Automation Framework (AF V3.0) 工程；下载单独确认，在线调试应回到与 PLC 程序匹配的蓝图，定位到具体步骤、元器件和安装位置（产品架构与目标设计见 [V3.0 架构参考](docs/plc_chat_v3_0.html)、[项目蓝图工作台](docs/30-blueprint-workbench.md) 与 [蓝图与 AF 映射](docs/31-blueprint-af-mapping.md)）。
 
-[产品路线图](../docs/industrial_platform_roadmap.html)的目标是让其他工程师能复用同一套设计、交付与排障方法。西门子是首个工程交付目标。IronPLC 已完成两类离线逻辑试验，西门子侧的同条件运行轨迹仍待采集。
-
-[12 周开发计划](../docs/industrial_platform_development_plan.html)列出 24 项任务、依赖、代码位置与验收条件，从 KUKA 工具位扩展的两种需求开始，按方法复用、独立交付和跨平台验证分阶段推进。
-
-[W01 试用与验证记录](../docs/tool-cell/03-w01-baseline.md)说明如何在 KUKA 示例中核对扩展需求、定位选位条件和复测工程版本。新建项目时，首段工艺先进入需求页，提交分析并核对关键条件后再生成蓝图。
+西门子是首个工程交付目标。IronPLC 已完成两类离线逻辑试验，西门子侧的同条件运行轨迹仍待采集。
 
 [工艺访谈与自动生成验收](docs/34-workflow-generation.md)记录任务选位、设备操作、采集与点表匹配的适用范围及从新建开始的两次 V19 离线验证。
+
+## 纯工位互斥工具休息模板与逐题 IO 深度访谈 · 2026-12-17
+
+- **纯工位工具休息 / 取放仲裁模板（`std.tool_rest_station` / `STD-REST v1`）**：由 [tool_rest.py](plc_engine/af/flow_templates/tool_rest.py) 实现，**不包含任何外部运动控制**，只负责本工位状态判定与接口仲裁（外部仅暴露 `Req_Pick` / `Req_Place` / `ToolID`、`Allow_Pick` / `Allow_Place` / `Op_Done` 及 `ErrorID`）；强制取/放严格互斥，支持按名称关键词自动匹配升级蓝图中的休息工位，可选配置「待机常闭防尘盖 / 锁紧缸（收到合法请求才开盖解锁，取放完成再关盖锁紧）」与「硬件 ToolID 核验」。
+- **标准化 `DInt SS_CC_PP ErrorID` 编码**：按十进制 `Station * 10000 + Component * 100 + Problem` 统一生成故障码（元器件类别：`01` 工位逻辑、`02` 在位传感、`03` ToolID 识别、`10` 锁紧/保护盖机构；覆盖请求互斥冲突 `21`、空位禁取 `22`、满位禁放 `23`、专属工位禁放 `24`、交接超时 `25`、交接异常中断 `26` 等诊断位）。
+- **逐题 / 多题实时 IO 深度访谈**：[blueprint_intake.py](gateway/app/services/plc/blueprint_intake.py) 强化了 IO 控制信号、互锁时序与保护盖/锁紧逻辑澄清；前端 [IntakeGapList.tsx](frontend/src/shell/IntakeGapList.tsx) 支持单题点击即提交并实时刷新下一题，以及多题并行作答/部分提前提交刷新。
 
 ## 统一总览与工位级标准模板 · 2026-12-17
 
@@ -42,7 +44,7 @@
 
 ## 审核整改 · 2026-12-14
 
-[开发计划中的审核整改](../docs/industrial_platform_development_plan.html#audit-priorities)已完成 3 项 P0 和 2 项 P1 首版。以下结果均为离线证据。
+审核整改已完成 3 项 P0 和 2 项 P1 首版。以下结果均为离线证据。
 
 | 已完成 | 可复核的结果 |
 | --- | --- |
@@ -73,7 +75,7 @@
 
 ## 开发进度 · 2026-12-14
 
-[12 周开发计划](../docs/industrial_platform_development_plan.html#weeks)共 24 项，15 项完成、5 项进行中、4 项待独立验收。整改项计入原任务。T14、T16、T17 已有离线分析和案例复用，现场核验与独立签认仍单列。
+阶段共 24 项任务中的 15 项已完成、5 项进行中、4 项待独立验收（含审核整改项）。T14、T16、T17 已有离线分析和案例复用，现场核验与独立签认仍单列。
 
 - 从项目页创建验证副本，保留已保存的蓝图和接线。原始资料、会话和构建记录留在原项目。展开“添加元件与位置管理”中的“位置与设备编号”，可单改实例，也可新增尚未分配任务和地址的预留位置。
 - 在第 ④ 步导入 JSON 扫描记录，核对等待步骤、观测值和回放末态。“需求与交接”可追溯原句、提交方法升级、记录中断续作判断和独立交接演练。
@@ -102,7 +104,7 @@ plc_project/
 │   ├── canvas_tia_transpiler.py  # 画布 1:1 SCL 转译、回写打包(最小破坏/draft-only)
 │   ├── pcec.py                   # PCEC 变更事务:状态机/基线哈希/事务账本
 │   ├── af/                       # AF 内核(V1.2/V3.0 [uu][ee][t] 编号与结构规则)
-│   ├── af/flow_templates/        # 可扩展工位级模板库（标准取放双流程 STD-P&P / 通用作业 STD-WORK / 自定义模板）
+│   ├── af/flow_templates/        # 可扩展工位级模板库（STD-REST 纯工位工具休息 / STD-P&P 双流程 / STD-WORK 通用作业 / 自定义模板）
 │   ├── af/station/               # 工站确定性编译器:单元 YAML → AF V3.0 SCL/OB/PLC_IO.xml(docs/29, 31)
 │   ├── standalone_api.py         # 100% 脱离博图的跨平台离线分析/翻译/审计 API
 │   └── tia/                      # 【兼容占位】
@@ -114,7 +116,7 @@ plc_project/
 │                                  # blueprint_projects/blueprint_docs/blueprint_io_binder/blueprint_intake/blueprint_synthesizer
 │                                  # runtime_debug/opcua_monitor/runtime_expressions
 ├── frontend/           # React 19 + Vite + TS 工业工作台(规范见 DESIGN.md)
-│   └── src/           # 5 步引导式蓝图工作台(BlueprintWorkspace + StepIntake/Binding/Delivery/RuntimePanel)/
+│   └── src/           # 5 步引导式蓝图工作台(BlueprintWorkspace + StepIntake/IntakeGapList/Binding/Delivery/RuntimePanel)/
 │                       # 项目总图 / DeviceAnalysis 三视图 / 变更审查与历史抽屉
 ├── industrial/tia_openness_cli/  # C# .NET Openness CLI 与常驻桥接(标签表/AF 分组导入、PLCSIM 实例、下载)
 ├── DESIGN.md           # 前端工业制图设计系统与 5 步工作台交互规范
@@ -141,10 +143,11 @@ Windows 下双击 `plc_project/启动项目.vbs`，停止时使用 `停止项目
 
 ## 测试
 
-在 `plc_project` 目录验证嵌套占用、手动干涉和上电复核。下列契约测试使用独立工站数据，无需客户资料或连接 PLC。
+在 `plc_project` 目录验证工具休息模板、标准模板库、嵌套占用、手动干涉和上电复核。下列测试使用独立工站数据，无需客户资料或连接 PLC。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q tests/contracts/test_coordination.py tests/contracts/test_mode_analysis.py tests/contracts/test_resource_review.py
+uv run pytest -q tests/unit/test_tool_rest_template.py tests/unit/test_flow_templates.py
+uv run pytest -q tests/contracts/test_coordination.py tests/contracts/test_mode_analysis.py tests/contracts/test_resource_review.py
 ```
 
 设备分析的最小回归和前端检查如下，更多用例见[设备分析验证清单](docs/37-device-analysis.md#回归清单)。
@@ -188,7 +191,7 @@ python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> 
 
 ## 文档索引
 
-新建工程、编辑和调试以 [设备蓝图需求](../docs/af_plc_blueprint_requirements.html)、[开发计划](../docs/industrial_platform_development_plan.html)及下列文档为准。早期画布、Greenfield 和存量接口资料仅供维护对应模块。
+新建工程、编辑和调试以 [V3.0 架构参考](docs/plc_chat_v3_0.html)、[前端设计系统](DESIGN.md) 及下列文档为准。早期画布、Greenfield 和存量接口资料仅供维护对应模块。
 
 | 编号 | 主题 |
 |---|---|
