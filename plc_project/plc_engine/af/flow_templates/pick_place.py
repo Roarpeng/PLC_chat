@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from plc_engine.af.station.spec import SCL_RESERVED, Workspace
+from plc_engine.af.station.spec import SCL_RESERVED, SpecError, Workspace
 
 from .base import (
     CapabilityOption,
@@ -198,21 +198,48 @@ def _alloc_station_number(preferred: int, existing_nums: set[int]) -> int:
     return n
 
 
+def _upsert_link(
+    links: dict[str, Any],
+    preferred_id: str,
+    *,
+    source: str,
+    target: str,
+    relation: str,
+    role: str,
+) -> str:
+    for existing_id, spec in links.items():
+        if isinstance(spec, dict) and spec.get("target") == target:
+            if spec.get("source") == source:
+                spec["relation"] = relation
+                spec["role"] = role
+            return str(existing_id)
+    links[preferred_id] = {
+        "source": source,
+        "target": target,
+        "relation": relation,
+        "role": role,
+    }
+    return preferred_id
+
+
 def _ensure_component(
     cell: dict[str, Any],
     name: str,
     st_num: int,
+    *,
+    multi_instance: bool = False,
 ) -> str:
     components = cell.setdefault("components", {})
     if name in components:
         return name
+    target_station: int | str = "self" if multi_instance else st_num
     used_nums = {
         int(c["number"])
         for c in components.values()
-        if isinstance(c, dict) and c.get("station") == st_num and c.get("number") is not None
+        if isinstance(c, dict) and c.get("station") == target_station and c.get("number") is not None
     }
     next_no = (max(used_nums) if used_nums else 0) + 1
-    components[name] = {"station": st_num, "number": next_no}
+    components[name] = {"station": target_station, "number": next_no}
     return name
 
 
@@ -338,6 +365,12 @@ def _build_station_side_steps(
     hooks: dict[str, dict[str, Any]],
     comp_sensor: str,
     comp_fixture: str | None,
+    base_step: int = 0,
+    include_fault_step: bool = True,
+    return_step: int | None = None,
+    present_dev: str = "PartPresent",
+    empty_dev: str = "PartEmpty",
+    fixture_dev: str = "Fixture",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[int]]:
     is_pick = kind == "pick"
     has_fixture = bool(profile.get("has_fixture"))
@@ -345,14 +378,19 @@ def _build_station_side_steps(
     req_sig = "H2S_Req_Pick" if is_pick else "H2S_Req_Place"
     ack_sig = "S2H_Ack_Pick" if is_pick else "S2H_Ack_Place"
     prefix = "Port." if paired else ""
+    exit_step = return_step if return_step is not None else base_step
 
     def p(name: str) -> str:
         return f"{prefix}{name}"
 
-    present_true = "PartPresent.Active"
-    empty_true = "PartEmpty.Active" if dual_sensor else "NOT PartPresent.Active"
-    empty_check = "PartEmpty.Active AND NOT PartPresent.Active" if dual_sensor else "NOT PartPresent.Active"
-    present_check = "PartPresent.Active AND NOT PartEmpty.Active" if dual_sensor else "PartPresent.Active"
+    present_true = f"{present_dev}.Active"
+    empty_true = f"{empty_dev}.Active" if dual_sensor else f"NOT {present_dev}.Active"
+    empty_check = (
+        f"{empty_dev}.Active AND NOT {present_dev}.Active" if dual_sensor else f"NOT {present_dev}.Active"
+    )
+    present_check = (
+        f"{present_dev}.Active AND NOT {empty_dev}.Active" if dual_sensor else f"{present_dev}.Active"
+    )
 
     pre_hook = hooks.get("on_pre_pick" if is_pick else "on_pre_place") or {}
     fail_hook = hooks.get("on_grip_fail" if is_pick else "on_release_fail") or {}
@@ -385,7 +423,7 @@ def _build_station_side_steps(
         s0_wait = _clean_cond(s0_ready_cond, extra_pre)
 
     step00: dict[str, Any] = {
-        "step": 0,
+        "step": base_step + 0,
         "name": "00 待机自检" if is_pick else "00 空位自检",
         "requirement": f"{'物料到位并停稳' if is_pick else '确认工位无残料且空位有效'}，维持 S2H_Ready=1，收到 {req_sig}=1 进入 Step 10",
         "do": [
@@ -395,15 +433,15 @@ def _build_station_side_steps(
         ],
         "when": s0_when,
         "wait": s0_wait,
-        "next": 10,
+        "next": base_step + 10,
     }
 
     # Step 10: 接收请求与解锁治具
     s10_do: list[dict[str, Any]] = []
     if has_fixture:
-        s10_do.append({"call": "Fixture.B"})
+        s10_do.append({"call": f"{fixture_dev}.B"})
     step10: dict[str, Any] = {
-        "step": 10,
+        "step": base_step + 10,
         "name": "10 接收请求与解锁治具" if has_fixture else "10 接收请求与锁定流转",
         "requirement": (
             f"检测到 {req_sig}=1 且 H2S_Op_Done=0；驱动定位治具解锁到位，锁定工位输送线静止"
@@ -411,31 +449,31 @@ def _build_station_side_steps(
             else f"检测到 {req_sig}=1 且 H2S_Op_Done=0；锁定工位输送线静止（无定位治具）"
         ),
         **({"do": s10_do} if s10_do else {}),
-        "wait": "Fixture.AtB" if has_fixture else "TRUE",
-        "next": 20,
+        "wait": f"{fixture_dev}.AtB" if has_fixture else "TRUE",
+        "next": base_step + 20,
         "timeout_ms": int(params["t_req_ms"]),
         "on_timeout": _alarm_entry(comp_fixture or comp_sensor, "动作超时"),
     }
 
     # Step 20: 许可应答 (LOCKED)
     step20: dict[str, Any] = {
-        "step": 20,
+        "step": base_step + 20,
         "name": "20 许可应答",
         "requirement": f"治具解锁且物料静止后，置位 {ack_sig}=1，锁定工位所有移动机构",
         "do": [{"set": p(ack_sig), "value": True}],
         "wait": p(ack_sig),
-        "next": 30,
+        "next": base_step + 30,
         "timeout_ms": int(params["t_ack_ms"]),
         "on_timeout": _alarm_entry(comp_sensor, "状态不一致"),
     }
 
     # Step 30: 干涉区被占用监控 (LOCKED)
     step30: dict[str, Any] = {
-        "step": 30,
+        "step": base_step + 30,
         "name": "30 干涉区占用监控",
         "requirement": f"检测到 H2S_Zone_Clear=0，进入干涉区占用监控态，保持 {ack_sig}=1",
         "wait": f"NOT {p('H2S_Zone_Clear')}" if paired else "TRUE",
-        "next": 40,
+        "next": base_step + 40,
         "timeout_ms": int(params["t_enter_ms"]),
         "on_timeout": _alarm_entry(comp_sensor, "动作超时"),
     }
@@ -448,11 +486,11 @@ def _build_station_side_steps(
         s40_wait = present_true if paired else "TRUE"
         s40_req = "物料落入治具后检测到 S2H_Part_Present 变 1"
     step40: dict[str, Any] = {
-        "step": 40,
+        "step": base_step + 40,
         "name": "40 抓取保持等待" if is_pick else "40 落位接收确认",
         "requirement": s40_req,
         "wait": s40_wait,
-        "next": 50,
+        "next": base_step + 50,
         "timeout_ms": int(params["t_act_ms"]) + 500,
         "on_timeout": _alarm_entry(comp_sensor, "动作超时", reaction=reaction),
     }
@@ -475,12 +513,12 @@ def _build_station_side_steps(
         s50_name = "50 防带回核验"
         s50_req = "执行器垂直退回期间持续监测 S2H_Part_Present=1，防止物料粘连被带起"
     step50: dict[str, Any] = {
-        "step": 50,
+        "step": base_step + 50,
         "name": s50_name,
         "requirement": s50_req,
         "do": s50_do,
         "wait": s50_wait,
-        "next": 60,
+        "next": base_step + 60,
         "timeout_ms": int(params["t_exit_ms"]),
         "on_timeout": _alarm_entry(comp_sensor, "状态不一致"),
     }
@@ -488,9 +526,9 @@ def _build_station_side_steps(
     # Step 60: 撤出干涉区与完成复核 / 授权锁紧 (LOCKED SAFETY SKELETON)
     s60_then: list[dict[str, Any]] = [{"set": p(ack_sig), "value": False}]
     if not is_pick and has_fixture:
-        s60_then.append({"call": "Fixture.A"})
+        s60_then.append({"call": f"{fixture_dev}.A"})
     step60: dict[str, Any] = {
-        "step": 60,
+        "step": base_step + 60,
         "name": "60 撤出确认与恢复" if is_pick else ("60 撤出复核与授权锁紧" if has_fixture else "60 撤出复核与许可复位"),
         "requirement": (
             f"必须同时确认 H2S_Zone_Clear=1、H2S_Op_Done=1 且 {req_sig}=0 后，才允许复位 {ack_sig}=0"
@@ -502,7 +540,7 @@ def _build_station_side_steps(
             else "TRUE"
         ),
         "then": s60_then,
-        "next": 70,
+        "next": base_step + 70,
         "timeout_ms": int(params["t_clear_ms"]),
         "on_timeout": _alarm_entry(comp_sensor, "动作超时"),
     }
@@ -510,13 +548,13 @@ def _build_station_side_steps(
     # Step 70: 握手清零 (LOCKED)
     step70_wait = f"NOT {p('H2S_Op_Done')}" if paired else "TRUE"
     if not is_pick and has_fixture:
-        step70_wait = f"{step70_wait} AND Fixture.AtA" if paired else "Fixture.AtA"
+        step70_wait = f"{step70_wait} AND {fixture_dev}.AtA" if paired else f"{fixture_dev}.AtA"
     step70: dict[str, Any] = {
-        "step": 70,
+        "step": base_step + 70,
         "name": "70 握手清零与归档",
         "requirement": post_note or ("确认 H2S_Op_Done=0，本次取料交互归档，返回 Step 00" if is_pick else "确认 H2S_Op_Done=0，启动工位后续加工或出料流转"),
         "wait": step70_wait,
-        "next": 0,
+        "next": exit_step,
         "timeout_ms": int(params["t_reset_ms"]),
         "on_timeout": _alarm_entry(comp_sensor, "状态不一致"),
     }
@@ -532,13 +570,15 @@ def _build_station_side_steps(
     if dual_sensor:
         guards.append(
             {
-                "if": "PartPresent.Active AND PartEmpty.Active",
+                "if": f"{present_dev}.Active AND {empty_dev}.Active",
                 "alarm": {"component": comp_sensor, "problem": "传感器互斥异常"},
             }
         )
 
-    steps = [step00, step10, step20, step30, step40, step50, step60, step70, fault999]
-    locked = [20, 30, 50, 60, 70]
+    steps = [step00, step10, step20, step30, step40, step50, step60, step70]
+    if include_fault_step:
+        steps.append(fault999)
+    locked = [base_step + n for n in (20, 30, 50, 60, 70)]
     return steps, guards, locked
 
 
@@ -552,6 +592,8 @@ def _build_hand_subflow_steps(
     params: dict[str, Any],
     hooks: dict[str, dict[str, Any]],
     comp_hand: str,
+    gripper_dev: str = "Gripper",
+    gripper_driver: str = "actuator_2pos",
 ) -> tuple[list[dict[str, Any]], list[int]]:
     is_pick = kind == "pick"
     controller = str(profile.get("controller") or "plc_direct")
@@ -647,13 +689,18 @@ def _build_hand_subflow_steps(
 
     # Step +40: 抓取与闭环 / 释放与破真空
     s40_do: list[dict[str, Any]] = []
+    grip_cmd_close, grip_cmd_open, grip_fb_close, grip_fb_open = (
+        ("Work", "Home", "AtWork", "AtHome")
+        if gripper_driver == "valve_1sol"
+        else ("A", "B", "AtA", "AtB")
+    )
     if is_pick:
         if end_effector == "vacuum":
             s40_do.append({"call": "VacValve.Work"})
             s40_wait = "VacValve.AtWork"
         else:
-            s40_do.append({"call": "Gripper.A"})
-            s40_wait = "Gripper.AtA"
+            s40_do.append({"call": f"{gripper_dev}.{grip_cmd_close}"})
+            s40_wait = f"{gripper_dev}.{grip_fb_close}"
         s40_then = [{"set": "Hand_Loaded", "value": True}]
         s40_stable = int(params.get("stable_ms", 120))
         s40_timeout = (
@@ -682,8 +729,8 @@ def _build_hand_subflow_steps(
             s40_stable = int(params.get("blow_ms", 80))
             s40_then = [{"call": "BlowValve.Home"}]
         else:
-            s40_do.append({"call": "Gripper.B"})
-            s40_wait = f"Gripper.AtB AND NOT Hand_Loaded AND {present_port}"
+            s40_do.append({"call": f"{gripper_dev}.{grip_cmd_open}"})
+            s40_wait = f"{gripper_dev}.{grip_fb_open} AND NOT Hand_Loaded AND {present_port}"
             s40_stable = 0
             s40_then = []
         step40 = {
@@ -704,7 +751,7 @@ def _build_hand_subflow_steps(
     steps: list[dict[str, Any]] = [step00, step10, step20, step30, step40]
     if is_pick and retry_limit > 0:
         step45_do: list[dict[str, Any]] = [{"set": "PickRetry", "value": "PickRetry + 1"}]
-        step45_do.append({"call": "VacValve.Home" if end_effector == "vacuum" else "Gripper.B"})
+        step45_do.append({"call": "VacValve.Home" if end_effector == "vacuum" else f"{gripper_dev}.{grip_cmd_open}"})
         steps.append(
             {
                 "step": base_step + 45,
@@ -867,23 +914,29 @@ class _PickPlaceTemplateBase:
         self.name = "标准取料流程（H2S / S2H）" if is_pick else "标准放料流程（H2S / S2H）"
         self.short_badge = "STD-PICK v1" if is_pick else "STD-PLACE v1"
         self.category = "物料搬运与防撞握手"
+        self.catalog_visible = False
+        self.is_custom = False
         self.description = (
             "内置 00~70 步执行器(H2S)与工位(S2H)双向互锁握手、干涉区占用/撤出防撞校验与携料掉料守卫。"
             if is_pick
             else "内置 00~70 步带料自检、干涉区落位防撞、破真空吹气、防带回核验与撤出后授权锁紧逻辑。"
         )
-        self.roles = ("pair", "attach_hand", "station_only")
+        self.roles = ("pair", "attach_hand", "attach_existing", "station_only")
         self.capabilities = PICK_PLACE_CAPABILITIES
         self.params = PICK_PARAMS if is_pick else PLACE_PARAMS
         self.hooks = PICK_HOOKS if is_pick else PLACE_HOOKS
         self.match_rules = NameMatchRule(
             keywords=(
-                ("取料", "抓取", "上料取", "pick", "吸料", "供料取")
+                ("取料", "抓取", "上料取", "pick", "吸料", "供料取", "取工具", "拿取工具", "取用工具", "抓工具", "工具取")
                 if is_pick
-                else ("放料", "落料", "下料放", "place", "装料", "入位放")
+                else ("放料", "落料", "下料放", "place", "装料", "入位放", "放回工具", "还工具", "放工具", "工具放回", "工具休息", "休息工位", "休息位", "刀库")
             ),
             weight=1.0,
-            regex=(r"(?:取|抓|吸)料(?:位|站|单元|工位)?" if is_pick else r"(?:放|落)料(?:位|站|单元|工位)?"),
+            regex=(
+                r"(?:取|抓|吸|拿)(?:料|工具)(?:位|站|单元|工位)?"
+                if is_pick
+                else r"(?:(?:放|落|还)(?:料|回?工具)|工具休息|休息工?位)(?:位|站|单元|工位)?"
+            ),
         )
 
     def default_profile(self) -> dict[str, Any]:
@@ -900,11 +953,11 @@ class _PickPlaceTemplateBase:
         low = (text or "").lower()
         if any(k in low for k in ("真空", "吸盘", "吸取", "vacuum")):
             profile["end_effector"] = "vacuum"
-        if any(k in low for k in ("机器人", "机械臂", "机械手", "kuka", "abb", "fanuc", "robot")):
+        if any(k in low for k in ("机器人", "机械臂", "机器臂", "机械手", "kuka", "abb", "fanuc", "robot")):
             profile["controller"] = "robot_job"
         if any(k in low for k in ("无治具", "纯停放", "自由放置")):
             profile["has_fixture"] = False
-        elif any(k in low for k in ("治具", "夹紧", "定位缸", "定位", "fixture")):
+        elif any(k in low for k in ("旋转气缸", "保护气缸", "保护", "治具", "夹紧", "定位缸", "定位", "fixture")):
             profile["has_fixture"] = True
         if any(k in low for k in ("双传感", "有无检测", "互斥")):
             profile["part_sensor"] = "dual"
@@ -985,6 +1038,185 @@ class _PickPlaceTemplateBase:
             ],
         }
 
+    def _collect_dev_ids(self, station_docs: dict[str, Any]) -> set[str]:
+        used: set[str] = set()
+        for doc in station_docs.values():
+            if not isinstance(doc, dict):
+                continue
+            for d in (doc.get("devices") or {}).values():
+                if isinstance(d, dict) and d.get("device_id"):
+                    used.add(str(d["device_id"]))
+            for inst in doc.get("instances") or []:
+                if isinstance(inst, dict):
+                    for d in (inst.get("devices") or {}).values():
+                        if isinstance(d, dict) and d.get("device_id"):
+                            used.add(str(d["device_id"]))
+        return used
+
+    def _alloc_dev_id(self, used_dev_ids: set[str], st_id: str, prefix: str) -> str:
+        idx = 1
+        while True:
+            cand = f"{st_id}-{prefix}{idx:02d}"
+            if cand not in used_dev_ids:
+                used_dev_ids.add(cand)
+                return cand
+            idx += 1
+
+    def _detect_station_present_dev(self, station_doc: dict[str, Any]) -> str:
+        devices = station_doc.get("devices") or {}
+        if "PartPresent" in devices and isinstance(devices["PartPresent"], dict):
+            return "PartPresent"
+        if (
+            "ToolPresent" in devices
+            and isinstance(devices["ToolPresent"], dict)
+            and devices["ToolPresent"].get("driver") == "digital_sensor"
+        ):
+            return "ToolPresent"
+        return ""
+
+    def _detect_hand_gripper(self, hand_doc: dict[str, Any], end_effector: str) -> tuple[str, str]:
+        if end_effector == "vacuum":
+            return "", ""
+        devices = hand_doc.get("devices") or {}
+        for key in ("Gripper", "ClampValve"):
+            spec = devices.get(key)
+            if isinstance(spec, dict) and spec.get("driver") in ("actuator_2pos", "valve_1sol"):
+                return key, str(spec["driver"])
+        return "", ""
+
+    def _provision_station_devices_into(
+        self,
+        *,
+        cell: dict[str, Any],
+        station_doc: dict[str, Any],
+        st_id: str,
+        st_num: int,
+        multi_station: bool,
+        profile: dict[str, Any],
+        used_dev_ids: set[str] | None = None,
+    ) -> tuple[str, str, str | None]:
+        instances = list(station_doc.get("instances") or [])
+        multi_instance = len(instances) > 0
+        devices = dict(station_doc.get("devices") or {})
+        used_sigs = set((cell.get("signals") or {}).keys())
+        dev_ids = used_dev_ids if used_dev_ids is not None else set()
+
+        present_dev = self._detect_station_present_dev(station_doc) or "PartPresent"
+        if present_dev in devices:
+            comp_sensor = str(devices[present_dev].get("component") or f"{st_id}_物料检测")
+        else:
+            comp_sensor = _ensure_component(cell, f"{st_id}_物料检测", st_num, multi_instance=multi_instance)
+            if multi_instance:
+                devices[present_dev] = {
+                    "driver": "digital_sensor",
+                    "label": "物料到位检测",
+                    "component": comp_sensor,
+                }
+                for inst in instances:
+                    iid = str(inst["id"])
+                    inum = int(inst["number"])
+                    part_in = _safe_ident(f"{iid}_PartPresent_In", iid, used_sigs)
+                    _ensure_signal(cell, part_in, dir_="I", st_num=inum, component=comp_sensor, label=f"{iid} 物料到位传感", owner_station=None)
+                    inst.setdefault("io", {})[present_dev] = {"i_bRaw": part_in}
+                    inst.setdefault("devices", {})[present_dev] = {
+                        "device_id": self._alloc_dev_id(dev_ids, iid, "BG"),
+                        "location": str(inst.get("location") or inst.get("name") or iid),
+                        "component": comp_sensor,
+                    }
+            else:
+                part_in = _safe_ident(f"{st_id}_PartPresent_In", st_id, used_sigs)
+                _ensure_signal(cell, part_in, dir_="I", st_num=st_num, component=comp_sensor, label=f"{st_id} 物料到位传感", owner_station=None)
+                devices[present_dev] = {
+                    "driver": "digital_sensor",
+                    "label": "物料到位检测",
+                    "component": comp_sensor,
+                    "io": {"i_bRaw": part_in},
+                }
+
+        if profile.get("part_sensor") == "dual" and "PartEmpty" not in devices:
+            comp_empty = _ensure_component(cell, f"{st_id}_空位检测", st_num, multi_instance=multi_instance)
+            if multi_instance:
+                devices["PartEmpty"] = {
+                    "driver": "digital_sensor",
+                    "label": "空位到位检测",
+                    "component": comp_empty,
+                }
+                for inst in instances:
+                    iid = str(inst["id"])
+                    inum = int(inst["number"])
+                    empty_in = _safe_ident(f"{iid}_PartEmpty_In", iid, used_sigs)
+                    _ensure_signal(cell, empty_in, dir_="I", st_num=inum, component=comp_empty, label=f"{iid} 工位空位传感", owner_station=None)
+                    inst.setdefault("io", {})["PartEmpty"] = {"i_bRaw": empty_in}
+                    inst.setdefault("devices", {})["PartEmpty"] = {
+                        "device_id": self._alloc_dev_id(dev_ids, iid, "PE"),
+                        "location": str(inst.get("location") or inst.get("name") or iid),
+                        "component": comp_empty,
+                    }
+            else:
+                empty_in = _safe_ident(f"{st_id}_PartEmpty_In", st_id, used_sigs)
+                _ensure_signal(cell, empty_in, dir_="I", st_num=st_num, component=comp_empty, label=f"{st_id} 工位空位传感", owner_station=None)
+                devices["PartEmpty"] = {
+                    "driver": "digital_sensor",
+                    "label": "空位到位检测",
+                    "component": comp_empty,
+                    "io": {"i_bRaw": empty_in},
+                }
+
+        comp_fixture: str | None = None
+        if profile.get("has_fixture"):
+            if "Fixture" in devices and isinstance(devices["Fixture"], dict):
+                comp_fixture = str(devices["Fixture"].get("component") or f"{st_id}_定位治具")
+            else:
+                comp_fixture = _ensure_component(cell, f"{st_id}_定位治具", st_num, multi_instance=multi_instance)
+                if multi_instance:
+                    devices["Fixture"] = {
+                        "driver": "actuator_2pos",
+                        "label": "定位夹紧/保护治具",
+                        "component": comp_fixture,
+                    }
+                    for inst in instances:
+                        iid = str(inst["id"])
+                        inum = int(inst["number"])
+                        owner_inst = iid if (multi_station or len(instances) > 1) else None
+                        fix_ata = _safe_ident(f"{iid}_Fix_AtA", iid, used_sigs)
+                        fix_atb = _safe_ident(f"{iid}_Fix_AtB", iid, used_sigs)
+                        fix_qa = _safe_ident(f"{iid}_Fix_CmdA", iid, used_sigs)
+                        fix_qb = _safe_ident(f"{iid}_Fix_CmdB", iid, used_sigs)
+                        _ensure_signal(cell, fix_ata, dir_="I", st_num=inum, component=comp_fixture, label=f"{iid} 治具夹紧到位", owner_station=None)
+                        _ensure_signal(cell, fix_atb, dir_="I", st_num=inum, component=comp_fixture, label=f"{iid} 治具解锁到位", owner_station=None)
+                        _ensure_signal(cell, fix_qa, dir_="Q", st_num=inum, component=comp_fixture, label=f"{iid} 治具夹紧电磁阀", owner_station=owner_inst)
+                        _ensure_signal(cell, fix_qb, dir_="Q", st_num=inum, component=comp_fixture, label=f"{iid} 治具解锁电磁阀", owner_station=owner_inst)
+                        inst.setdefault("io", {})["Fixture"] = {
+                            "i_bAtA": fix_ata,
+                            "i_bAtB": fix_atb,
+                            "o_qA": fix_qa,
+                            "o_qB": fix_qb,
+                        }
+                        inst.setdefault("devices", {})["Fixture"] = {
+                            "device_id": self._alloc_dev_id(dev_ids, iid, "FX"),
+                            "location": str(inst.get("location") or inst.get("name") or iid),
+                            "component": comp_fixture,
+                        }
+                else:
+                    owner = st_id if multi_station else None
+                    fix_ata = _safe_ident(f"{st_id}_Fix_AtA", st_id, used_sigs)
+                    fix_atb = _safe_ident(f"{st_id}_Fix_AtB", st_id, used_sigs)
+                    fix_qa = _safe_ident(f"{st_id}_Fix_CmdA", st_id, used_sigs)
+                    fix_qb = _safe_ident(f"{st_id}_Fix_CmdB", st_id, used_sigs)
+                    _ensure_signal(cell, fix_ata, dir_="I", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具夹紧到位", owner_station=None)
+                    _ensure_signal(cell, fix_atb, dir_="I", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具解锁到位", owner_station=None)
+                    _ensure_signal(cell, fix_qa, dir_="Q", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具夹紧电磁阀", owner_station=owner)
+                    _ensure_signal(cell, fix_qb, dir_="Q", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具解锁电磁阀", owner_station=owner)
+                    devices["Fixture"] = {
+                        "driver": "actuator_2pos",
+                        "label": "定位夹紧/保护治具",
+                        "component": comp_fixture,
+                        "io": {"i_bAtA": fix_ata, "i_bAtB": fix_atb, "o_qA": fix_qa, "o_qB": fix_qb},
+                    }
+
+        station_doc["devices"] = devices
+        return present_dev, comp_sensor, comp_fixture
+
     def _provision_station_devices(
         self,
         *,
@@ -994,65 +1226,16 @@ class _PickPlaceTemplateBase:
         multi_station: bool,
         profile: dict[str, Any],
     ) -> tuple[dict[str, Any], str, str | None]:
-        owner = st_id if multi_station else None
-        devices: dict[str, Any] = {}
-        used_sigs = set((cell.get("signals") or {}).keys())
-
-        comp_sensor = _ensure_component(cell, f"{st_id}_物料检测", st_num)
-        part_in = _safe_ident(f"{st_id}_PartPresent_In", st_id, used_sigs)
-        _ensure_signal(
-            cell,
-            part_in,
-            dir_="I",
+        temp_doc: dict[str, Any] = {"station": st_id, "number": st_num, "devices": {}}
+        _present, comp_sensor, comp_fixture = self._provision_station_devices_into(
+            cell=cell,
+            station_doc=temp_doc,
+            st_id=st_id,
             st_num=st_num,
-            component=comp_sensor,
-            label=f"{st_id} 物料到位传感",
-            owner_station=None,
+            multi_station=multi_station,
+            profile=profile,
         )
-        devices["PartPresent"] = {
-            "driver": "digital_sensor",
-            "label": "物料到位检测",
-            "component": comp_sensor,
-            "io": {"i_bRaw": part_in},
-        }
-
-        if profile.get("part_sensor") == "dual":
-            comp_empty = _ensure_component(cell, f"{st_id}_空位检测", st_num)
-            empty_in = _safe_ident(f"{st_id}_PartEmpty_In", st_id, used_sigs)
-            _ensure_signal(
-                cell,
-                empty_in,
-                dir_="I",
-                st_num=st_num,
-                component=comp_empty,
-                label=f"{st_id} 工位空位传感",
-                owner_station=None,
-            )
-            devices["PartEmpty"] = {
-                "driver": "digital_sensor",
-                "label": "空位到位检测",
-                "component": comp_empty,
-                "io": {"i_bRaw": empty_in},
-            }
-
-        comp_fixture: str | None = None
-        if profile.get("has_fixture"):
-            comp_fixture = _ensure_component(cell, f"{st_id}_定位治具", st_num)
-            fix_ata = _safe_ident(f"{st_id}_Fix_AtA", st_id, used_sigs)
-            fix_atb = _safe_ident(f"{st_id}_Fix_AtB", st_id, used_sigs)
-            fix_qa = _safe_ident(f"{st_id}_Fix_CmdA", st_id, used_sigs)
-            fix_qb = _safe_ident(f"{st_id}_Fix_CmdB", st_id, used_sigs)
-            _ensure_signal(cell, fix_ata, dir_="I", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具夹紧到位", owner_station=None)
-            _ensure_signal(cell, fix_atb, dir_="I", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具解锁到位", owner_station=None)
-            _ensure_signal(cell, fix_qa, dir_="Q", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具夹紧电磁阀", owner_station=owner)
-            _ensure_signal(cell, fix_qb, dir_="Q", st_num=st_num, component=comp_fixture, label=f"{st_id} 治具解锁电磁阀", owner_station=owner)
-            devices["Fixture"] = {
-                "driver": "actuator_2pos",
-                "label": "定位夹紧治具",
-                "component": comp_fixture,
-                "io": {"i_bAtA": fix_ata, "i_bAtB": fix_atb, "o_qA": fix_qa, "o_qB": fix_qb},
-            }
-        return devices, comp_sensor, comp_fixture
+        return temp_doc["devices"], comp_sensor, comp_fixture
 
     def _provision_hand_devices(
         self,
@@ -1063,39 +1246,66 @@ class _PickPlaceTemplateBase:
         hand_num: int,
         multi_station: bool,
         profile: dict[str, Any],
-    ) -> str:
-        owner = hand_id if multi_station else None
+        used_dev_ids: set[str] | None = None,
+    ) -> tuple[str, str, str]:
+        instances = list(hand_doc.get("instances") or [])
+        multi_instance = len(instances) > 0
+        eff_inst_id = str(instances[0]["id"]) if multi_instance else hand_id
+        eff_inst_num = int(instances[0]["number"]) if multi_instance else hand_num
+        owner = eff_inst_id if (multi_station or multi_instance) else None
         devices = dict(hand_doc.get("devices") or {})
         used_sigs = set((cell.get("signals") or {}).keys())
-        comp_hand = _ensure_component(cell, f"{hand_id}_末端执行", hand_num)
+        dev_ids = used_dev_ids if used_dev_ids is not None else set()
+        comp_hand = _ensure_component(cell, f"{hand_id}_末端执行", eff_inst_num, multi_instance=multi_instance)
+
+        def _attach_dev(dev_key: str, drv: str, label: str, io_map: dict[str, str], dev_prefix: str) -> None:
+            if multi_instance:
+                devices[dev_key] = {"driver": drv, "label": label, "component": comp_hand}
+                for inst in instances:
+                    inst.setdefault("io", {})[dev_key] = dict(io_map)
+                    inst.setdefault("devices", {})[dev_key] = {
+                        "device_id": self._alloc_dev_id(dev_ids, str(inst["id"]), dev_prefix),
+                        "location": str(inst.get("location") or inst.get("name") or inst["id"]),
+                        "component": comp_hand,
+                    }
+            else:
+                devices[dev_key] = {"driver": drv, "label": label, "component": comp_hand, "io": io_map}
 
         if profile.get("controller") == "robot_job":
             if "Robot" not in devices:
+                robot_io = {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"}
                 devices["Robot"] = {
                     "driver": "robot_job",
                     "label": "搬运机器人",
                     "component": comp_hand,
-                    "io": {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"},
+                    "io": robot_io,
                 }
+                if multi_instance:
+                    for inst in instances:
+                        inst.setdefault("devices", {})["Robot"] = {
+                            "device_id": self._alloc_dev_id(dev_ids, str(inst["id"]), "RB"),
+                            "location": str(inst.get("location") or inst.get("name") or inst["id"]),
+                            "component": comp_hand,
+                        }
         else:
             if "ServoZ" not in devices:
-                s_ready = _safe_ident(f"{hand_id}_Servo_Ready", hand_id, used_sigs)
-                s_homed = _safe_ident(f"{hand_id}_Servo_Homed", hand_id, used_sigs)
-                s_inpos = _safe_ident(f"{hand_id}_Servo_InPos", hand_id, used_sigs)
-                s_en = _safe_ident(f"{hand_id}_Servo_Enable", hand_id, used_sigs)
-                s_home = _safe_ident(f"{hand_id}_Servo_Home", hand_id, used_sigs)
-                s_abs = _safe_ident(f"{hand_id}_Servo_MoveAbs", hand_id, used_sigs)
-                _ensure_signal(cell, s_ready, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 伺服就绪", owner_station=None)
-                _ensure_signal(cell, s_homed, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 伺服回原完成", owner_station=None)
-                _ensure_signal(cell, s_inpos, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 伺服定位到位", owner_station=None)
-                _ensure_signal(cell, s_en, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 伺服使能", owner_station=owner)
-                _ensure_signal(cell, s_home, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 伺服回原", owner_station=owner)
-                _ensure_signal(cell, s_abs, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 伺服定位启动", owner_station=owner)
-                devices["ServoZ"] = {
-                    "driver": "servo_axis",
-                    "label": "移栽伺服轴",
-                    "component": comp_hand,
-                    "io": {
+                s_ready = _safe_ident(f"{eff_inst_id}_Servo_Ready", eff_inst_id, used_sigs)
+                s_homed = _safe_ident(f"{eff_inst_id}_Servo_Homed", eff_inst_id, used_sigs)
+                s_inpos = _safe_ident(f"{eff_inst_id}_Servo_InPos", eff_inst_id, used_sigs)
+                s_en = _safe_ident(f"{eff_inst_id}_Servo_Enable", eff_inst_id, used_sigs)
+                s_home = _safe_ident(f"{eff_inst_id}_Servo_Home", eff_inst_id, used_sigs)
+                s_abs = _safe_ident(f"{eff_inst_id}_Servo_MoveAbs", eff_inst_id, used_sigs)
+                _ensure_signal(cell, s_ready, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服就绪", owner_station=None)
+                _ensure_signal(cell, s_homed, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服回原完成", owner_station=None)
+                _ensure_signal(cell, s_inpos, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服定位到位", owner_station=None)
+                _ensure_signal(cell, s_en, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服使能", owner_station=owner)
+                _ensure_signal(cell, s_home, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服回原", owner_station=owner)
+                _ensure_signal(cell, s_abs, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服定位启动", owner_station=owner)
+                _attach_dev(
+                    "ServoZ",
+                    "servo_axis",
+                    "移栽伺服轴",
+                    {
                         "i_bHwReady": s_ready,
                         "i_bHwHomed": s_homed,
                         "i_bHwInPos": s_inpos,
@@ -1103,64 +1313,47 @@ class _PickPlaceTemplateBase:
                         "o_qHome": s_home,
                         "o_qMoveAbs": s_abs,
                     },
-                }
+                    "AX",
+                )
 
+        gripper_dev, gripper_driver = self._detect_hand_gripper(hand_doc, str(profile.get("end_effector") or "gripper"))
         if profile.get("end_effector") == "vacuum":
+            gripper_dev, gripper_driver = "VacValve", "valve_1sol"
             if "VacValve" not in devices:
-                v_w = _safe_ident(f"{hand_id}_Vac_WorkPos", hand_id, used_sigs)
-                v_h = _safe_ident(f"{hand_id}_Vac_HomePos", hand_id, used_sigs)
-                v_q = _safe_ident(f"{hand_id}_Vac_Out", hand_id, used_sigs)
-                _ensure_signal(cell, v_w, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 负压真空到位", owner_station=None)
-                _ensure_signal(cell, v_h, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 真空释放位", owner_station=None)
-                _ensure_signal(cell, v_q, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 真空吸盘电磁阀", owner_station=owner)
-                devices["VacValve"] = {
-                    "driver": "valve_1sol",
-                    "label": "真空吸盘阀",
-                    "component": comp_hand,
-                    "io": {"i_bAtWork": v_w, "i_bAtHome": v_h, "o_qWork": v_q},
-                }
+                v_w = _safe_ident(f"{eff_inst_id}_Vac_WorkPos", eff_inst_id, used_sigs)
+                v_h = _safe_ident(f"{eff_inst_id}_Vac_HomePos", eff_inst_id, used_sigs)
+                v_q = _safe_ident(f"{eff_inst_id}_Vac_Out", eff_inst_id, used_sigs)
+                _ensure_signal(cell, v_w, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 负压真空到位", owner_station=None)
+                _ensure_signal(cell, v_h, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 真空释放位", owner_station=None)
+                _ensure_signal(cell, v_q, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 真空吸盘电磁阀", owner_station=owner)
+                _attach_dev("VacValve", "valve_1sol", "真空吸盘阀", {"i_bAtWork": v_w, "i_bAtHome": v_h, "o_qWork": v_q}, "VC")
             if "BlowValve" not in devices:
-                b_w = _safe_ident(f"{hand_id}_Blow_WorkPos", hand_id, used_sigs)
-                b_h = _safe_ident(f"{hand_id}_Blow_HomePos", hand_id, used_sigs)
-                b_q = _safe_ident(f"{hand_id}_Blow_Out", hand_id, used_sigs)
-                _ensure_signal(cell, b_w, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 破真空吹气反馈", owner_station=None)
-                _ensure_signal(cell, b_h, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 吹气关断反馈", owner_station=None)
-                _ensure_signal(cell, b_q, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 正压破真空吹气阀", owner_station=owner)
-                devices["BlowValve"] = {
-                    "driver": "valve_1sol",
-                    "label": "破真空吹气阀",
-                    "component": comp_hand,
-                    "io": {"i_bAtWork": b_w, "i_bAtHome": b_h, "o_qWork": b_q},
-                }
-        else:
-            if "Gripper" not in devices:
-                g_a = _safe_ident(f"{hand_id}_Grip_AtA", hand_id, used_sigs)
-                g_b = _safe_ident(f"{hand_id}_Grip_AtB", hand_id, used_sigs)
-                g_qa = _safe_ident(f"{hand_id}_Grip_CmdA", hand_id, used_sigs)
-                g_qb = _safe_ident(f"{hand_id}_Grip_CmdB", hand_id, used_sigs)
-                _ensure_signal(cell, g_a, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 夹爪闭合到位", owner_station=None)
-                _ensure_signal(cell, g_b, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 夹爪张开到位", owner_station=None)
-                _ensure_signal(cell, g_qa, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 夹爪闭合阀", owner_station=owner)
-                _ensure_signal(cell, g_qb, dir_="Q", st_num=hand_num, component=comp_hand, label=f"{hand_id} 夹爪张开阀", owner_station=owner)
-                devices["Gripper"] = {
-                    "driver": "actuator_2pos",
-                    "label": "末端气动夹爪",
-                    "component": comp_hand,
-                    "io": {"i_bAtA": g_a, "i_bAtB": g_b, "o_qA": g_qa, "o_qB": g_qb},
-                }
+                b_w = _safe_ident(f"{eff_inst_id}_Blow_WorkPos", eff_inst_id, used_sigs)
+                b_h = _safe_ident(f"{eff_inst_id}_Blow_HomePos", eff_inst_id, used_sigs)
+                b_q = _safe_ident(f"{eff_inst_id}_Blow_Out", eff_inst_id, used_sigs)
+                _ensure_signal(cell, b_w, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 破真空吹气反馈", owner_station=None)
+                _ensure_signal(cell, b_h, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 吹气关断反馈", owner_station=None)
+                _ensure_signal(cell, b_q, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 正压破真空吹气阀", owner_station=owner)
+                _attach_dev("BlowValve", "valve_1sol", "破真空吹气阀", {"i_bAtWork": b_w, "i_bAtHome": b_h, "o_qWork": b_q}, "BL")
+        elif not gripper_dev:
+            gripper_dev, gripper_driver = "Gripper", "actuator_2pos"
+            g_a = _safe_ident(f"{eff_inst_id}_Grip_AtA", eff_inst_id, used_sigs)
+            g_b = _safe_ident(f"{eff_inst_id}_Grip_AtB", eff_inst_id, used_sigs)
+            g_qa = _safe_ident(f"{eff_inst_id}_Grip_CmdA", eff_inst_id, used_sigs)
+            g_qb = _safe_ident(f"{eff_inst_id}_Grip_CmdB", eff_inst_id, used_sigs)
+            _ensure_signal(cell, g_a, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪闭合到位", owner_station=None)
+            _ensure_signal(cell, g_b, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪张开到位", owner_station=None)
+            _ensure_signal(cell, g_qa, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪闭合阀", owner_station=owner)
+            _ensure_signal(cell, g_qb, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪张开阀", owner_station=owner)
+            _attach_dev("Gripper", "actuator_2pos", "末端气动夹爪", {"i_bAtA": g_a, "i_bAtB": g_b, "o_qA": g_qa, "o_qB": g_qb}, "GR")
 
         if profile.get("force_guard") and "ForceOk" not in devices:
-            f_in = _safe_ident(f"{hand_id}_ForceOk_In", hand_id, used_sigs)
-            _ensure_signal(cell, f_in, dir_="I", st_num=hand_num, component=comp_hand, label=f"{hand_id} 接触力安全窗口", owner_station=None)
-            devices["ForceOk"] = {
-                "driver": "digital_sensor",
-                "label": "接触力防撞检测",
-                "component": comp_hand,
-                "io": {"i_bRaw": f_in},
-            }
+            f_in = _safe_ident(f"{eff_inst_id}_ForceOk_In", eff_inst_id, used_sigs)
+            _ensure_signal(cell, f_in, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 接触力安全窗口", owner_station=None)
+            _attach_dev("ForceOk", "digital_sensor", "接触力防撞检测", {"i_bRaw": f_in}, "FC")
 
         hand_doc["devices"] = devices
-        return comp_hand
+        return comp_hand, gripper_dev, gripper_driver
 
     def _wire_pair_links(
         self,
@@ -1168,15 +1361,18 @@ class _PickPlaceTemplateBase:
         cell: dict[str, Any],
         hand_doc: dict[str, Any],
         station_doc: dict[str, Any],
+        hand_instance_id: str | None = None,
+        target_instance_id: str | None = None,
     ) -> None:
         is_pick = self.kind == "pick"
-        st_id = station_doc["station"]
-        hand_id = hand_doc["station"]
+        st_id = target_instance_id or str(station_doc["station"])
+        hand_id = hand_instance_id or str(hand_doc["station"])
         req_base = "H2S_Req_Pick" if is_pick else "H2S_Req_Place"
         ack_base = "S2H_Ack_Pick" if is_pick else "S2H_Ack_Place"
         req_hand = f"H2S_{st_id}_{'Req_Pick' if is_pick else 'Req_Place'}"
         ack_hand = f"S2H_{st_id}_{'Ack_Pick' if is_pick else 'Ack_Place'}"
         rel_name = f"H2S_{st_id}_{'Pick' if is_pick else 'Place'}"
+        shared_rel = f"H2S_{st_id}_Status"
 
         st_ports = station_doc.setdefault("ports", {})
         st_ports["H2S_Zone_Clear"] = {"direction": "in", "type": "Bool", "category": "interlock", "label": "干涉区安全净空"}
@@ -1197,56 +1393,334 @@ class _PickPlaceTemplateBase:
         h_ports[ack_hand] = {"direction": "in", "type": "Bool", "category": "feedback", "label": f"{st_id} 许可应答"}
 
         links = cell.setdefault("links", {})
-        req_link_id = f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Req"
-        ack_link_id = f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Ack"
-        links[f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Zone"] = {
-            "source": f"{hand_id}.H2S_{st_id}_Zone_Clear",
-            "target": f"{st_id}.H2S_Zone_Clear",
-            "relation": rel_name,
-            "role": "interlock",
-        }
-        links[req_link_id] = {
-            "source": f"{hand_id}.{req_hand}",
-            "target": f"{st_id}.{req_base}",
-            "relation": rel_name,
-            "role": "request",
-        }
-        links[f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Done"] = {
-            "source": f"{hand_id}.H2S_{st_id}_Op_Done",
-            "target": f"{st_id}.H2S_Op_Done",
-            "relation": rel_name,
-            "role": "request",
-        }
-        links[f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Ready"] = {
-            "source": f"{st_id}.S2H_Ready",
-            "target": f"{hand_id}.S2H_{st_id}_Ready",
-            "relation": rel_name,
-            "role": "data",
-        }
-        links[f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Present"] = {
-            "source": f"{st_id}.S2H_Part_Present",
-            "target": f"{hand_id}.S2H_{st_id}_Part_Present",
-            "relation": rel_name,
-            "role": "data",
-        }
-        links[f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Empty"] = {
-            "source": f"{st_id}.S2H_Part_Empty",
-            "target": f"{hand_id}.S2H_{st_id}_Part_Empty",
-            "relation": rel_name,
-            "role": "data",
-        }
-        links[ack_link_id] = {
-            "source": f"{st_id}.{ack_base}",
-            "target": f"{hand_id}.{ack_hand}",
-            "relation": rel_name,
-            "role": "ack",
-        }
+        _upsert_link(links, f"L_{st_id}_H2S_Zone", source=f"{hand_id}.H2S_{st_id}_Zone_Clear", target=f"{st_id}.H2S_Zone_Clear", relation=shared_rel, role="interlock")
+        req_link_id = _upsert_link(links, f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Req", source=f"{hand_id}.{req_hand}", target=f"{st_id}.{req_base}", relation=rel_name, role="request")
+        _upsert_link(links, f"L_{st_id}_H2S_Done", source=f"{hand_id}.H2S_{st_id}_Op_Done", target=f"{st_id}.H2S_Op_Done", relation=shared_rel, role="request")
+        _upsert_link(links, f"L_{st_id}_S2H_Ready", source=f"{st_id}.S2H_Ready", target=f"{hand_id}.S2H_{st_id}_Ready", relation=shared_rel, role="data")
+        _upsert_link(links, f"L_{st_id}_S2H_Present", source=f"{st_id}.S2H_Part_Present", target=f"{hand_id}.S2H_{st_id}_Part_Present", relation=shared_rel, role="data")
+        _upsert_link(links, f"L_{st_id}_S2H_Empty", source=f"{st_id}.S2H_Part_Empty", target=f"{hand_id}.S2H_{st_id}_Part_Empty", relation=shared_rel, role="data")
+        ack_link_id = _upsert_link(links, f"L_{st_id}_{'Pick' if is_pick else 'Place'}_Ack", source=f"{st_id}.{ack_base}", target=f"{hand_id}.{ack_hand}", relation=rel_name, role="ack")
 
         cell.setdefault("handshakes", {})[f"HS_{st_id}_{'Pick' if is_pick else 'Place'}"] = {
             "relation": rel_name,
             "request": req_link_id,
             "ack": ack_link_id,
         }
+
+    def _drop_guard_expr(self, profile: dict[str, Any], gripper_dev: str, gripper_driver: str) -> str:
+        if profile.get("end_effector") == "vacuum":
+            return "Hand_Loaded AND NOT VacValve.AtWork"
+        if gripper_driver == "valve_1sol":
+            return f"Hand_Loaded AND NOT {gripper_dev}.AtWork"
+        return f"Hand_Loaded AND {gripper_dev}.AtB"
+
+    @staticmethod
+    def _is_pure_template_hand(hand_doc: dict[str, Any]) -> bool:
+        steps = hand_doc.get("steps") or []
+        if not steps:
+            return True
+        s0 = next((s for s in steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
+        return bool(s0 and str(s0.get("name") or "") in {"待机与调度分发", "待机与归零"})
+
+    @staticmethod
+    def _merge_step_do(step_doc: dict[str, Any], additions: list[dict[str, Any]]) -> None:
+        cur = list(step_doc.get("do") or [])
+        for stmt in additions:
+            if stmt not in cur:
+                cur.append(stmt)
+        if cur:
+            step_doc["do"] = cur
+
+    @staticmethod
+    def _merge_step_when(step_doc: dict[str, Any], additions: list[dict[str, Any]]) -> None:
+        cur = list(step_doc.get("when") or [])
+        for h in additions:
+            if h not in cur:
+                cur.append(h)
+        if cur:
+            step_doc["when"] = cur
+
+    @staticmethod
+    def _merge_guards(doc: dict[str, Any], additions: list[dict[str, Any]]) -> None:
+        cur = list(doc.get("guards") or [])
+        existing_ifs = {str(g.get("if") or "") for g in cur if isinstance(g, dict)}
+        for g in additions:
+            if isinstance(g, dict) and str(g.get("if") or "") not in existing_ifs:
+                cur.append(g)
+                existing_ifs.add(str(g.get("if") or ""))
+        if cur:
+            doc["guards"] = cur
+
+    def _instantiate_attach_existing(
+        self,
+        out_files: dict[str, str],
+        cell: dict[str, Any],
+        *,
+        name: str,
+        station_id: str,
+        hand_station: str,
+        eff_profile: dict[str, Any],
+        eff_params: dict[str, Any],
+        eff_hooks: dict[str, dict[str, Any]],
+    ) -> dict[str, str]:
+        ws = Workspace.from_files(out_files)
+        target_sid = station_id.strip()
+        if not target_sid or target_sid not in ws.station_files:
+            raise SpecError(f"工站 {target_sid or '(未指定)'} 不存在", code="dangling_ref")
+        st_path = ws.station_files[target_sid]
+        st_doc = yaml.safe_load(out_files[st_path])
+        if st_doc.get("role") == "process":
+            raise SpecError("调度节点不支持挂载物理取放模板，请选择物理工位", code="invalid_request", station=target_sid)
+
+        existing_nodes = list(st_doc.get("flow_nodes") or [])
+        if any(isinstance(n, dict) and n.get("template") == self.id and not n.get("detached") for n in existing_nodes):
+            raise SpecError(f"工位 {target_sid} 已挂载 {self.short_badge}，无需重复植入", code="invalid_request", station=target_sid)
+
+        all_station_docs = {
+            p: yaml.safe_load(out_files[p])
+            for p in set(ws.station_files.values())
+        }
+        used_dev_ids = self._collect_dev_ids(all_station_docs)
+
+        st_key = str(st_doc["station"])
+        st_num = int(st_doc["number"])
+        st_label = (name or "").strip() or str(st_doc.get("name") or target_sid)
+        target_instances = [str(inst["id"]) for inst in (st_doc.get("instances") or [])] or [st_key]
+
+        # Resolve paired hand / robot station
+        resolved_hand_path = ""
+        hand_doc: dict[str, Any] | None = None
+        if hand_station == "none":
+            resolved_hand_path = ""
+        elif hand_station and hand_station in ws.station_files:
+            cand_path = ws.station_files[hand_station]
+            if cand_path != st_path:
+                resolved_hand_path = cand_path
+        elif not hand_station:
+            for sid, st_spec in ws.stations.items():
+                if ws.station_files[sid] == st_path or st_spec.role == "process":
+                    continue
+                if any(d.driver == "robot_job" for d in st_spec.devices.values()) or any(
+                    fn.role == "hand" and not fn.detached for fn in getattr(st_spec, "flow_nodes", ())
+                ):
+                    resolved_hand_path = ws.station_files[sid]
+                    break
+
+        if resolved_hand_path:
+            hand_doc = all_station_docs[resolved_hand_path]
+        paired = hand_doc is not None
+
+        if len(ws.stations) > 1:
+            station_owners = {
+                int(st_spec.number): sid for sid, st_spec in ws.stations.items()
+            }
+            _set_outputs_owner(cell, station_owners)
+
+        present_dev, comp_sensor, comp_fixture = self._provision_station_devices_into(
+            cell=cell,
+            station_doc=st_doc,
+            st_id=st_key,
+            st_num=st_num,
+            multi_station=len(ws.stations) > 1,
+            profile=eff_profile,
+            used_dev_ids=used_dev_ids,
+        )
+
+        st_base = _find_free_seq_base(st_doc)
+        st_steps, st_guards, st_locked = _build_station_side_steps(
+            kind=self.kind,
+            st_id=st_key,
+            paired=paired,
+            profile=eff_profile,
+            params=eff_params,
+            hooks=eff_hooks,
+            comp_sensor=comp_sensor,
+            comp_fixture=comp_fixture,
+            base_step=st_base,
+            include_fault_step=False,
+            return_step=0,
+            present_dev=present_dev,
+        )
+
+        is_pick = self.kind == "pick"
+        req_base = "H2S_Req_Pick" if is_pick else "H2S_Req_Place"
+        ack_base = "S2H_Ack_Pick" if is_pick else "S2H_Ack_Place"
+        p_prefix = "Port." if paired else ""
+        if not paired:
+            st_vars = st_doc.setdefault("vars", {})
+            for vname in ("H2S_Zone_Clear", req_base, "H2S_Op_Done", "S2H_Ready", "S2H_Part_Present", "S2H_Part_Empty", ack_base):
+                st_vars.setdefault(vname, "Bool")
+
+        existing_st_steps = list(st_doc.get("steps") or [])
+        s0 = next((s for s in existing_st_steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
+        if s0 is None:
+            s0 = {"step": 0, "name": "等待请求", "when": []}
+            existing_st_steps.insert(0, s0)
+        self._merge_step_do(s0, [{"set": f"{p_prefix}S2H_Ready", "value": True}])
+        self._merge_step_when(
+            s0,
+            [
+                {
+                    "if": f"{present_dev}.Active AND NOT {p_prefix}S2H_Part_Present",
+                    "do": [
+                        {"set": f"{p_prefix}S2H_Part_Present", "value": True},
+                        {"set": f"{p_prefix}S2H_Part_Empty", "value": False},
+                    ],
+                },
+                {
+                    "if": f"NOT {present_dev}.Active AND {p_prefix}S2H_Part_Present",
+                    "do": [
+                        {"set": f"{p_prefix}S2H_Part_Present", "value": False},
+                        {"set": f"{p_prefix}S2H_Part_Empty", "value": True},
+                    ],
+                },
+                {"if": f"Port.{req_base}" if paired else "Host.Start", "goto": st_base},
+            ],
+        )
+
+        s999 = next((s for s in existing_st_steps if isinstance(s, dict) and int(s.get("step", -1)) == 999), None)
+        if s999 is not None:
+            self._merge_step_do(s999, [{"set": f"{p_prefix}{ack_base}", "value": False}])
+
+        st_doc["steps"] = sorted([*existing_st_steps, *st_steps], key=lambda item: int(item["step"]))
+        self._merge_guards(st_doc, st_guards)
+
+        st_node_id = f"fn_{self.kind}_{st_key}"
+        hand_inst_id = ""
+        hand_node_ids: list[str] = []
+
+        if hand_doc is not None:
+            hand_instances = list(hand_doc.get("instances") or [])
+            hand_inst_id = str(hand_instances[0]["id"]) if hand_instances else str(hand_doc["station"])
+            hand_key = str(hand_doc["station"])
+            hand_num = int(hand_doc["number"])
+            comp_hand, gripper_dev, gripper_driver = self._provision_hand_devices(
+                cell=cell,
+                hand_doc=hand_doc,
+                hand_id=hand_key,
+                hand_num=hand_num,
+                multi_station=len(ws.stations) > 1,
+                profile=eff_profile,
+                used_dev_ids=used_dev_ids,
+            )
+            hand_vars = hand_doc.setdefault("vars", {})
+            hand_vars.setdefault("Hand_Loaded", "Bool")
+            hand_vars.setdefault("PickRetry", "Int")
+            is_pure_hand = self._is_pure_template_hand(hand_doc)
+            hand_steps = list(hand_doc.get("steps") or [])
+            hand_s0 = next((s for s in hand_steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
+            hand_s999 = next((s for s in hand_steps if isinstance(s, dict) and int(s.get("step", -1)) == 999), None)
+
+            for inst_id in target_instances:
+                inst_num = int(ws.stations[inst_id].number) if inst_id in ws.stations else st_num
+                self._wire_pair_links(
+                    cell=cell,
+                    hand_doc=hand_doc,
+                    station_doc=st_doc,
+                    hand_instance_id=hand_inst_id,
+                    target_instance_id=inst_id,
+                )
+                seq_name = f"{'Pick' if is_pick else 'Place'}_{inst_id}"
+                seq_base = _find_free_seq_base(hand_doc)
+                hand_sub_steps, hand_locked = _build_hand_subflow_steps(
+                    kind=self.kind,
+                    base_step=seq_base,
+                    target_station=inst_id,
+                    target_st_num=inst_num,
+                    profile=eff_profile,
+                    params=eff_params,
+                    hooks=eff_hooks,
+                    comp_hand=comp_hand,
+                    gripper_dev=gripper_dev,
+                    gripper_driver=gripper_driver,
+                )
+                hand_doc.setdefault("sequences", {})[seq_name] = seq_base
+                hand_steps = [*hand_steps, *hand_sub_steps]
+                hand_doc["steps"] = hand_steps
+
+                h_node_id = f"fn_{self.kind}_hand_{inst_id}"
+                hand_node_ids.append(h_node_id)
+                hand_doc.setdefault("flow_nodes", []).append(
+                    {
+                        "id": h_node_id,
+                        "template": self.id,
+                        "version": self.version,
+                        "label": f"{inst_id} · {'取料' if is_pick else '放料'}执行侧",
+                        "role": "hand",
+                        "peer_station": st_key,
+                        "peer_node_id": st_node_id,
+                        "sequence": seq_name,
+                        "step_range": [seq_base, seq_base + 70],
+                        "locked_steps": hand_locked,
+                        "profile": eff_profile,
+                        "params": eff_params,
+                        "hooks": eff_hooks,
+                        "detached": False,
+                    }
+                )
+                if not is_pure_hand and hand_s0 is not None:
+                    self._merge_step_do(
+                        hand_s0,
+                        [
+                            {"set": f"Port.H2S_{inst_id}_Zone_Clear", "value": True},
+                            {"set": f"Port.H2S_{inst_id}_{'Req_Pick' if is_pick else 'Req_Place'}", "value": False},
+                            {"set": f"Port.H2S_{inst_id}_Op_Done", "value": False},
+                        ],
+                    )
+                    self._merge_step_when(
+                        hand_s0,
+                        [
+                            {
+                                "if": (
+                                    f"Port.S2H_{inst_id}_Ready AND Port.S2H_{inst_id}_{'Part_Present' if is_pick else 'Part_Empty'} "
+                                    f"AND {'NOT Hand_Loaded' if is_pick else 'Hand_Loaded'}"
+                                ),
+                                "call": seq_name,
+                                "return": 0,
+                            }
+                        ],
+                    )
+                if not is_pure_hand and hand_s999 is not None:
+                    self._merge_step_do(
+                        hand_s999,
+                        [
+                            {"set": f"Port.H2S_{inst_id}_Zone_Clear", "value": False},
+                            {"set": f"Port.H2S_{inst_id}_{'Req_Pick' if is_pick else 'Req_Place'}", "value": False},
+                            {"set": f"Port.H2S_{inst_id}_Op_Done", "value": False},
+                        ],
+                    )
+
+            drop_if = self._drop_guard_expr(eff_profile, gripper_dev, gripper_driver)
+            self._merge_guards(hand_doc, [{"if": drop_if, "alarm": {"component": comp_hand, "problem": "掉料报警"}}])
+            if is_pure_hand:
+                _rebuild_hand_main_flow(hand_doc)
+            else:
+                hand_doc["steps"] = sorted(hand_steps, key=lambda item: int(item["step"]))
+            out_files[resolved_hand_path] = yaml.safe_dump(hand_doc, allow_unicode=True, sort_keys=False)
+
+        existing_nodes.append(
+            {
+                "id": st_node_id,
+                "template": self.id,
+                "version": self.version,
+                "label": f"{st_label} · {'取料' if is_pick else '放料'}",
+                "role": "station" if paired else "standalone",
+                "peer_station": hand_inst_id,
+                "peer_node_id": hand_node_ids[0] if hand_node_ids else "",
+                "sequence": "",
+                "step_range": [st_base, st_base + 70],
+                "locked_steps": st_locked,
+                "profile": eff_profile,
+                "params": eff_params,
+                "hooks": eff_hooks,
+                "detached": False,
+            }
+        )
+        st_doc["flow_nodes"] = existing_nodes
+        out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
+        out_files[st_path] = yaml.safe_dump(st_doc, allow_unicode=True, sort_keys=False)
+        Workspace.from_files(out_files)
+        return out_files
 
     def instantiate(
         self,
@@ -1269,6 +1743,22 @@ class _PickPlaceTemplateBase:
         problems = cell.setdefault("problems", {})
         for k, v in COMMON_PROBLEMS.items():
             problems.setdefault(k, v)
+
+        eff_profile = _merge_profile(self.default_profile(), profile)
+        eff_params = _merge_params(self.default_params(), params)
+        eff_hooks = _merge_hooks(self.default_hooks(), hooks)
+
+        if mode == "attach_existing":
+            return self._instantiate_attach_existing(
+                out_files,
+                cell,
+                name=name,
+                station_id=station_id,
+                hand_station=hand_station,
+                eff_profile=eff_profile,
+                eff_params=eff_params,
+                eff_hooks=eff_hooks,
+            )
 
         existing_stations = {
             k.removeprefix("stations/").removesuffix(".yaml"): yaml.safe_load(v)
@@ -1402,7 +1892,7 @@ class _PickPlaceTemplateBase:
         }
 
         if hand_doc is not None:
-            comp_hand = self._provision_hand_devices(
+            comp_hand, gripper_dev, gripper_driver = self._provision_hand_devices(
                 cell=cell,
                 hand_doc=hand_doc,
                 hand_id=hand_id,
@@ -1426,17 +1916,15 @@ class _PickPlaceTemplateBase:
                 params=eff_params,
                 hooks=eff_hooks,
                 comp_hand=comp_hand,
+                gripper_dev=gripper_dev,
+                gripper_driver=gripper_driver,
             )
             hand_doc.setdefault("sequences", {})[seq_name] = seq_base
             existing_hand_steps = list(hand_doc.get("steps") or [])
             hand_doc["steps"] = [*existing_hand_steps, *hand_sub_steps]
 
             # Update drop monitor guard on Hand according to active end_effector
-            drop_if = (
-                "Hand_Loaded AND NOT VacValve.AtWork"
-                if eff_profile.get("end_effector") == "vacuum"
-                else "Hand_Loaded AND Gripper.AtB"
-            )
+            drop_if = self._drop_guard_expr(eff_profile, gripper_dev, gripper_driver)
             hand_doc["guards"] = [
                 {
                     "if": drop_if,
@@ -1480,8 +1968,11 @@ class _PickPlaceTemplateBase:
         hooks: dict[str, dict[str, Any]] | None = None,
         label: str | None = None,
         sync_peer: bool = True,
+        sync_siblings: bool = True,
+        _ws: Workspace | None = None,
+        _validate: bool = True,
     ) -> dict[str, str]:
-        ws = Workspace.from_files(files)
+        ws = _ws or Workspace.from_files(files)
         if station_id not in ws.station_files:
             raise KeyError(f"工站 {station_id} 不存在")
 
@@ -1504,69 +1995,108 @@ class _PickPlaceTemplateBase:
             target["label"] = label.strip()
 
         def _update_physical_station(sid: str, p_doc: dict[str, Any], f_node: dict[str, Any]) -> None:
+            p_key = str(p_doc["station"])
             s_num = int(p_doc["number"])
             multi = len(ws.stations) > 1
             paired = f_node.get("role") != "standalone" and bool(f_node.get("peer_station"))
-            old_devs = dict(p_doc.get("devices") or {})
-            for managed in ("PartPresent", "PartEmpty", "Fixture"):
-                old_devs.pop(managed, None)
-            new_devs, comp_s, comp_f = self._provision_station_devices(
-                cell=cell,
-                st_id=sid,
-                st_num=s_num,
-                multi_station=multi,
-                profile=eff_profile,
-            )
-            p_doc["devices"] = {**old_devs, **new_devs}
+            s_lo, s_hi = f_node.get("step_range") or [0, 70]
+            attached_mode = int(s_lo) >= 100
+
+            if attached_mode:
+                devs = dict(p_doc.get("devices") or {})
+                insts = list(p_doc.get("instances") or [])
+                if not eff_profile.get("has_fixture"):
+                    devs.pop("Fixture", None)
+                    for inst in insts:
+                        if isinstance(inst, dict):
+                            (inst.get("io") or {}).pop("Fixture", None)
+                            (inst.get("devices") or {}).pop("Fixture", None)
+                if eff_profile.get("part_sensor") != "dual":
+                    devs.pop("PartEmpty", None)
+                    for inst in insts:
+                        if isinstance(inst, dict):
+                            (inst.get("io") or {}).pop("PartEmpty", None)
+                            (inst.get("devices") or {}).pop("PartEmpty", None)
+                p_doc["devices"] = devs
+                present_dev, comp_s, comp_f = self._provision_station_devices_into(
+                    cell=cell,
+                    station_doc=p_doc,
+                    st_id=p_key,
+                    st_num=s_num,
+                    multi_station=multi,
+                    profile=eff_profile,
+                )
+            else:
+                old_devs = dict(p_doc.get("devices") or {})
+                for managed in ("PartPresent", "PartEmpty", "Fixture"):
+                    old_devs.pop(managed, None)
+                new_devs, comp_s, comp_f = self._provision_station_devices(
+                    cell=cell,
+                    st_id=sid,
+                    st_num=s_num,
+                    multi_station=multi,
+                    profile=eff_profile,
+                )
+                p_doc["devices"] = {**old_devs, **new_devs}
+                present_dev = "PartPresent"
+
             if eff_profile.get("part_sensor") != "dual":
-                # Drop orphaned PartEmpty signal if switching dual -> single
                 sigs = cell.get("signals") or {}
                 for k in list(sigs.keys()):
-                    if k.startswith(f"{sid}_PartEmpty"):
+                    if k.startswith(f"{sid}_PartEmpty") or k.startswith(f"{p_key}_PartEmpty"):
                         sigs.pop(k, None)
             if not eff_profile.get("has_fixture"):
                 sigs = cell.get("signals") or {}
                 for k in list(sigs.keys()):
-                    if k.startswith(f"{sid}_Fix_"):
+                    if k.startswith(f"{sid}_Fix_") or k.startswith(f"{p_key}_Fix_"):
                         sigs.pop(k, None)
 
             new_steps, new_guards, new_locked = _build_station_side_steps(
                 kind=self.kind,
-                st_id=sid,
+                st_id=p_key,
                 paired=paired,
                 profile=eff_profile,
                 params=eff_params,
                 hooks=eff_hooks,
                 comp_sensor=comp_s,
                 comp_fixture=comp_f,
+                base_step=int(s_lo),
+                include_fault_step=not attached_mode,
+                return_step=0 if attached_mode else None,
+                present_dev=present_dev,
             )
-            s_lo, s_hi = f_node.get("step_range") or [0, 70]
-            preserved = [s for s in (p_doc.get("steps") or []) if not (s_lo <= int(s.get("step", -1)) <= s_hi) and int(s.get("step", -1)) != 999]
-            fault = next((s for s in new_steps if s["step"] == 999), None)
-            main_new = [s for s in new_steps if s["step"] != 999]
-            p_doc["steps"] = sorted([*preserved, *main_new, *([fault] if fault else [])], key=lambda x: int(x["step"]))
-            p_doc["guards"] = new_guards
+            if attached_mode:
+                preserved = [s for s in (p_doc.get("steps") or []) if not (s_lo <= int(s.get("step", -1)) <= s_hi)]
+                p_doc["steps"] = sorted([*preserved, *new_steps], key=lambda x: int(x["step"]))
+                self._merge_guards(p_doc, new_guards)
+            else:
+                preserved = [s for s in (p_doc.get("steps") or []) if not (s_lo <= int(s.get("step", -1)) <= s_hi) and int(s.get("step", -1)) != 999]
+                fault = next((s for s in new_steps if s["step"] == 999), None)
+                main_new = [s for s in new_steps if s["step"] != 999]
+                p_doc["steps"] = sorted([*preserved, *main_new, *([fault] if fault else [])], key=lambda x: int(x["step"]))
+                p_doc["guards"] = new_guards
             f_node["locked_steps"] = new_locked
             f_node["profile"] = eff_profile
             f_node["params"] = eff_params
             f_node["hooks"] = eff_hooks
-            if label and label.strip() and f_node.get("role") != "hand":
+            if not attached_mode and label and label.strip() and f_node.get("role") != "hand":
                 p_doc["name"] = label.strip()
                 cell["stations"][s_num] = label.strip()
 
         def _update_hand_node(h_sid: str, h_doc: dict[str, Any], f_node: dict[str, Any]) -> None:
+            h_key = str(h_doc["station"])
             h_num = int(h_doc["number"])
             multi = len(ws.stations) > 1
-            comp_hand = self._provision_hand_devices(
+            is_pure_hand = self._is_pure_template_hand(h_doc)
+            comp_hand, gripper_dev, gripper_driver = self._provision_hand_devices(
                 cell=cell,
                 hand_doc=h_doc,
-                hand_id=h_sid,
+                hand_id=h_key,
                 hand_num=h_num,
                 multi_station=multi,
                 profile=eff_profile,
             )
-            if eff_profile.get("controller") == "robot_job":
-                # Keep non-template devices clean; only drop auto-created ServoZ if unbound
+            if is_pure_hand and eff_profile.get("controller") == "robot_job":
                 devs = dict(h_doc.get("devices") or {})
                 if "ServoZ" in devs:
                     devs.pop("ServoZ", None)
@@ -1574,28 +2104,29 @@ class _PickPlaceTemplateBase:
             h_doc.setdefault("vars", {}).setdefault("PickRetry", "Int")
             seq_name = str(f_node.get("sequence") or "")
             s_lo, s_hi = f_node.get("step_range") or [100, 170]
-            peer_sid = str(f_node.get("peer_station") or "")
-            peer_num = int(ws.stations[peer_sid].number) if peer_sid in ws.stations else 1
+            peer_inst = seq_name.split("_", 1)[1] if "_" in seq_name else str(f_node.get("peer_station") or "")
+            peer_num = int(ws.stations[peer_inst].number) if peer_inst in ws.stations else 1
             _remove_hand_subflow(h_doc, f_node)
             h_doc.setdefault("sequences", {})[seq_name] = s_lo
             sub_steps, sub_locked = _build_hand_subflow_steps(
                 kind=self.kind,
                 base_step=s_lo,
-                target_station=peer_sid,
+                target_station=peer_inst,
                 target_st_num=peer_num,
                 profile=eff_profile,
                 params=eff_params,
                 hooks=eff_hooks,
                 comp_hand=comp_hand,
+                gripper_dev=gripper_dev,
+                gripper_driver=gripper_driver,
             )
-            h_doc["steps"] = [*(h_doc.get("steps") or []), *sub_steps]
-            drop_if = (
-                "Hand_Loaded AND NOT VacValve.AtWork"
-                if eff_profile.get("end_effector") == "vacuum"
-                else "Hand_Loaded AND Gripper.AtB"
-            )
-            h_doc["guards"] = [{"if": drop_if, "alarm": {"component": comp_hand, "problem": "掉料报警"}}]
-            _rebuild_hand_main_flow(h_doc)
+            h_doc["steps"] = sorted([*(h_doc.get("steps") or []), *sub_steps], key=lambda item: int(item["step"]))
+            drop_if = self._drop_guard_expr(eff_profile, gripper_dev, gripper_driver)
+            if is_pure_hand:
+                h_doc["guards"] = [{"if": drop_if, "alarm": {"component": comp_hand, "problem": "掉料报警"}}]
+                _rebuild_hand_main_flow(h_doc)
+            else:
+                self._merge_guards(h_doc, [{"if": drop_if, "alarm": {"component": comp_hand, "problem": "掉料报警"}}])
             f_node["locked_steps"] = sub_locked
             f_node["profile"] = eff_profile
             f_node["params"] = eff_params
@@ -1632,16 +2163,47 @@ class _PickPlaceTemplateBase:
                 peer_path = ws.station_files[peer_sid]
                 peer_doc = yaml.safe_load(out_files[peer_path])
                 peer_nodes = list(peer_doc.get("flow_nodes") or [])
-                p_idx = next((i for i, n in enumerate(peer_nodes) if n.get("id") == peer_nid), None)
-                if p_idx is not None and not peer_nodes[p_idx].get("detached"):
-                    p_node = dict(peer_nodes[p_idx])
-                    _update_hand_node(peer_sid, peer_doc, p_node)
-                    peer_nodes[p_idx] = p_node
+                updated_peer = False
+                for p_idx, pn in enumerate(peer_nodes):
+                    if isinstance(pn, dict) and not pn.get("detached") and (pn.get("id") == peer_nid or pn.get("peer_node_id") == target.get("id")):
+                        p_node = dict(pn)
+                        _update_hand_node(peer_sid, peer_doc, p_node)
+                        peer_nodes[p_idx] = p_node
+                        updated_peer = True
+                if updated_peer:
                     peer_doc["flow_nodes"] = peer_nodes
                     out_files[peer_path] = yaml.safe_dump(peer_doc, allow_unicode=True, sort_keys=False)
 
         out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
-        Workspace.from_files(out_files)
+
+        if sync_siblings and profile and target.get("role") != "hand":
+            cur_doc = yaml.safe_load(out_files[st_path]) or {}
+            siblings = [
+                n
+                for n in (cur_doc.get("flow_nodes") or [])
+                if isinstance(n, dict)
+                and not n.get("detached")
+                and n.get("id") != node_id
+                and n.get("template") in {"std.pick_pair", "std.place_pair"}
+            ]
+            for sib in siblings:
+                sib_tpl = STANDARD_PICK_TEMPLATE if sib["template"] == "std.pick_pair" else STANDARD_PLACE_TEMPLATE
+                out_files = sib_tpl.rebuild_station(
+                    out_files,
+                    station_id=station_id,
+                    node_id=str(sib["id"]),
+                    profile=profile,
+                    params=None,
+                    hooks=None,
+                    label=None,
+                    sync_peer=sync_peer,
+                    sync_siblings=False,
+                    _ws=ws,
+                    _validate=False,
+                )
+
+        if _validate:
+            Workspace.from_files(out_files)
         return out_files
 
 

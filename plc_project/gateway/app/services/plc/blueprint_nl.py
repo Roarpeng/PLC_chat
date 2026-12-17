@@ -348,6 +348,79 @@ def compute_step_call_paths(ws: Workspace, station_id: str) -> dict[int, dict[st
     return info
 
 
+def _summarize_step_actions(step_obj: Any) -> str:
+    parts: list[str] = []
+    for stmt in (getattr(step_obj, "do", None) or [])[:4]:
+        raw = stmt.model_dump(exclude_none=True) if hasattr(stmt, "model_dump") else stmt
+        if not isinstance(raw, dict):
+            continue
+        if "call" in raw:
+            args = ", ".join(str(a) for a in (raw.get("args") or []))
+            parts.append(f"{raw['call']}({args})")
+        elif "set" in raw:
+            parts.append(f"{raw['set']} := {raw.get('value')}")
+    return "；".join(parts)
+
+
+def _normalize_candidates(ws: Workspace | None, raw_candidates: Any) -> list[dict[str, Any]]:
+    """Filter out malformed/string candidates and enrich valid step candidates with concrete logic."""
+    if not isinstance(raw_candidates, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    call_path_cache: dict[str, dict[int, dict[str, Any]]] = {}
+
+    for item in raw_candidates:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("station") or "").strip()
+        if not sid:
+            continue
+        raw_step = item.get("step")
+        try:
+            step_no = int(raw_step) if raw_step is not None else 0
+        except (TypeError, ValueError):
+            step_no = 0
+        key = (sid, step_no)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        entry = dict(item)
+        entry["station"] = sid
+        entry["step"] = step_no
+        entry["name"] = str(item.get("name") or "").strip()
+
+        if ws is not None and sid in ws.stations:
+            st = ws.stations[sid]
+            entry["station_name"] = st.name
+            if sid not in call_path_cache:
+                call_path_cache[sid] = compute_step_call_paths(ws, sid)
+            call_paths = call_path_cache[sid]
+            step_obj = next((s for s in st.steps if s.step == step_no), None)
+            if step_obj is not None:
+                if not entry["name"]:
+                    entry["name"] = step_obj.name
+                cp_text = str(item.get("call_path") or call_paths.get(step_no, {}).get("call_path") or "").strip()
+                if cp_text:
+                    entry["call_path"] = cp_text
+                wait_text = str(step_obj.wait or "").strip()
+                if wait_text:
+                    entry["wait"] = wait_text
+                actions_text = _summarize_step_actions(step_obj)
+                if actions_text:
+                    entry["actions"] = actions_text
+                if step_obj.timeout_ms is not None:
+                    entry["timeout_ms"] = step_obj.timeout_ms
+                if not str(entry.get("behavior_diff") or "").strip():
+                    detail_bits = [bit for bit in (f"等待：{wait_text}" if wait_text else "", f"动作：{actions_text}" if actions_text else "") if bit]
+                    entry["behavior_diff"] = "；".join(detail_bits) or f"{cp_text or sid} · 步 {step_no} · {entry['name']}"
+            elif not entry["name"]:
+                entry["name"] = st.name
+        result.append(entry)
+    return result
+
+
 def _enrich_candidate(
     ws: Workspace,
     sid: str,
@@ -480,15 +553,35 @@ def _llm_understand_intent(
     if not status["configured"] or not settings:
         return None, status
 
+    from gateway.app.services.plc import flow_template_service
+
     summary = _build_rich_workspace_summary(ws, scope_info)
+    template_catalog = [
+        {
+            "id": t["id"],
+            "short_badge": t["short_badge"],
+            "name": t["name"],
+            "description": t["description"],
+            "capabilities": [
+                {"key": c["key"], "label": c["label"], "default": c["default"], "options": c.get("options")}
+                for c in t.get("capabilities") or []
+            ],
+            "params": [{"key": p["key"], "label": p["label"], "default": p["default"]} for p in t.get("params") or []],
+        }
+        for t in flow_template_service.list_flow_templates()
+    ]
     system = (
         "你是 AF-PLC 蓝图工作台的修改意图理解守门员。你的职责是**充分理解用户自然语言修改意图后，再映射为结构化蓝图操作 JSON**。\n"
         "严格红线：\n"
         "1. 严禁输出任何 SCL、LAD、XML 代码或变量强制写命令。\n"
         "2. 若指令中有任何分句/需求你无法映射为确定操作，必须填入 `unmapped_clauses` 并追问，绝不允许静默忽略后半句！\n"
         "3. 若定位有歧义（如未说明工站/步骤且上下文不唯一）或缺少关键数值参数，填入 `ambiguities` / `missing_slots` / `questions`。\n"
-        "4. 允许输出多个原子操作（放入 `operations` 列表，支持跨工站/多步骤复合修改）；单步改参数优先用 kind='step' 或 'edit_step'，加设备用 kind='add_device'。\n"
+        "4. **标准工位模板优先**：当用户描述取料/放料、工具休息工位、刀库、取工具/放回工具、工位旋转/保护气缸与机器人安全区/到位交接逻辑时，优先查看 `flow_templates`（如成套双流程 `std.pick_place_station`，或单站工艺 `std.general_work_station`）并用 `instantiate_flow_node`（已有工位用 `mode='attach_existing'` 配对现有工位与机器人/执行器工位）或 `tune_flow_node`（若工位已挂载模板）整体植入/微调，**不要**只建半边取/放或从零手工拼接底层握手端口！仅当模板之外仍有额外特有工艺要求时再附带 `add_device`/`step` 或在 `unmapped_clauses` 中提示差额确认。\n"
+        "5. 允许输出多个原子操作（放入 `operations` 列表，支持跨工站/多步骤复合修改）；单步改参数优先用 kind='step' 或 'edit_step'，加设备用 kind='add_device'。\n"
         "可用 operation 格式：\n"
+        '- {"kind": "instantiate_flow_node", "template_id": "std.pick_place_station", "mode": "attach_existing", "station": "ST01", "hand_station": "ST03", "name": "工具休息工位", "profile": {"controller": "robot_job", "end_effector": "gripper", "has_fixture": true, "part_sensor": "single"}, "params": {}}\n'
+        '- {"kind": "tune_flow_node", "station": "ST01", "node_id": "fn_place_T01", "profile": {...}, "params": {...}}\n'
+        '- {"kind": "detach_flow_node", "station": "ST01", "node_id": "fn_place_T01"}\n'
         '- {"kind": "step", "station": "ST01", "step": 10, "changes": {"name": "...", "wait": "...", "stable_ms": 500, "timeout_ms": 3000, "next": 20}}\n'
         '- {"kind": "edit_step", "station": "ST01", "step": 10, "changes": {"do": [...], "then": [...], "when": [...], "on_timeout": {...}}, "guards": [...]}\n'
         '- {"kind": "insert_step", "station": "ST01", "after_step": 10, "new_step": {"step": 15, "name": "...", "wait": "...", "timeout_ms": 5000, "next": 20}}\n'
@@ -508,6 +601,7 @@ def _llm_understand_intent(
             "prompt": prompt,
             "pending_intent": pending_intent or {},
             "recent_history": (history or [])[-6:],
+            "flow_templates": template_catalog,
             "workspace": summary,
         },
         ensure_ascii=False,
@@ -641,7 +735,48 @@ def _validate_and_classify_operations(
                 affected_stations.add(src_sid)
             if tgt_sid in ws.stations:
                 affected_stations.add(tgt_sid)
+        elif kind in {"tune_flow_node", "detach_flow_node"}:
+            sid = str(item.get("station") or "").strip()
+            if sid not in ws.stations:
+                gaps.append(f"目标工站 {sid or '(未指定)'} 不存在，请从现有工站中选择")
+                for real_sid, st in ws.stations.items():
+                    if st.role != "process":
+                        candidates.append({"station": real_sid, "step": 0, "name": st.name, "behavior_diff": f"{real_sid} · {st.name}"})
+                continue
+            st = ws.stations[sid]
+            if not getattr(st, "flow_nodes", ()):
+                gaps.append(f"{sid} 未挂载标准流程节点")
+                continue
+            stype = ws.station_types.get(sid, "")
+            affected_stations.update(type_instances.get(stype, [sid]) if stype else [sid])
+            high_impact = True
+            if kind == "detach_flow_node":
+                impact_reasons.append(f"拆解 {sid} 的标准流程节点模板为普通步骤")
+            else:
+                impact_reasons.append(f"微调 {sid} 标准流程节点参数与硬件能力开关")
         elif kind == "instantiate_flow_node":
+            mode = str(item.get("mode") or "pair")
+            if mode == "attach_existing":
+                sid = str(item.get("station") or "").strip()
+                if sid not in ws.stations:
+                    gaps.append(f"植入目标工位 {sid or '(未指定)'} 不存在，请先明确要挂载到哪台物理工位")
+                    for real_sid, real_st in ws.stations.items():
+                        if real_st.role != "process":
+                            candidates.append({"station": real_sid, "step": 0, "name": real_st.name, "behavior_diff": f"挂载到已有工位 {real_sid} · {real_st.name}"})
+                    continue
+                st = ws.stations[sid]
+                if st.role == "process":
+                    gaps.append(f"调度节点 {sid} 不支持挂载物理取放模板，请选择物理工位")
+                    continue
+                stype = ws.station_types.get(sid, "")
+                siblings = type_instances.get(stype, [sid]) if stype else [sid]
+                affected_stations.update(siblings)
+                hand_sid = str(item.get("hand_station") or "").strip()
+                if hand_sid and hand_sid != "none":
+                    if hand_sid not in ws.stations:
+                        gaps.append(f"配对执行器工位 {hand_sid} 不存在")
+                        continue
+                    affected_stations.add(hand_sid)
             high_impact = True
             impact_reasons.append(f"从标准流程节点库植入流程「{item.get('name') or item.get('template_id') or '标准流程'}」")
 
@@ -720,10 +855,10 @@ def _resolve_single_nl(
 
     if not files:
         if kind in {"nl", "step"} and prompt:
-            from plc_engine.af.flow_templates import match_templates_by_name
+            from gateway.app.services.plc import flow_template_service
 
-            if any(k in prompt for k in ("流程节点", "标准取料", "标准放料", "取料位", "放料位", "取料站", "放料站", "取料流程", "放料流程")):
-                matches = match_templates_by_name(prompt)
+            if any(k in prompt for k in ("流程节点", "工位节点", "标准工位", "标准取料", "标准放料", "标准取放", "通用作业", "取料位", "放料位", "取放位", "取料站", "放料站", "取料流程", "放料流程")):
+                matches = flow_template_service.match_flow_templates(prompt).get("matches") or []
                 if matches:
                     top = matches[0]
                     return {
@@ -775,12 +910,35 @@ def _resolve_single_nl(
                     "llm_status": llm_status(),
                 }
 
-        if any(k in prompt for k in ("新建", "创建", "添加", "增加", "植入", "挂载")) and any(
-            k in prompt for k in ("流程节点", "标准取料", "标准放料", "取料流程", "放料流程", "取料位", "放料位", "取料站", "放料站")
+        if any(k in prompt for k in ("新建", "创建", "添加", "增加", "植入", "挂载", "套用")) and any(
+            k in prompt for k in ("流程节点", "工位节点", "标准工位", "通用作业", "标准取料", "标准放料", "标准取放", "取放模板", "取料流程", "放料流程", "取料位", "放料位", "取放位", "取料站", "放料站", "工具休息", "休息工位", "休息位", "取工具", "放回工具")
         ):
-            matches = match_templates_by_name(prompt)
+            from gateway.app.services.plc import flow_template_service
+
+            matches = flow_template_service.match_flow_templates(prompt).get("matches") or []
             if matches:
                 top = matches[0]
+                if req_sid and req_sid in ws.stations and ws.stations[req_sid].role != "process":
+                    from gateway.app.services.plc import flow_template_service
+
+                    hand_sid, hand_is_robot = flow_template_service.find_default_hand_station(ws)
+                    inferred = dict(top.get("inferred_profile") or {})
+                    if hand_is_robot:
+                        inferred["controller"] = "robot_job"
+                    return {
+                        "status": "resolved",
+                        "operation": {
+                            "kind": "instantiate_flow_node",
+                            "template_id": top["template_id"],
+                            "name": ws.stations[req_sid].name or prompt,
+                            "prompt": prompt,
+                            "mode": "attach_existing",
+                            "station": req_sid,
+                            **({"hand_station": hand_sid} if hand_sid else {}),
+                            "profile": inferred,
+                        },
+                        "llm_status": llm_status(),
+                    }
                 hand_candidates = [
                     sid
                     for sid, st in ws.stations.items()
@@ -1070,7 +1228,7 @@ def _resolve_single_nl(
             return {
                 "status": "clarify",
                 "message": str(llm_op.get("message") or "请进一步明确修改意图"),
-                "candidates": llm_op.get("candidates") if isinstance(llm_op.get("candidates"), list) else [],
+                "candidates": _normalize_candidates(ws, llm_op.get("candidates")),
                 "llm_status": status,
             }
         return {"status": "resolved", "operation": llm_op, "llm_status": status}
@@ -1124,6 +1282,12 @@ def resolve_nl_intent(
 
     scope_info = _scope_defaults(scope)
     prompt = str(operation.get("prompt") or "").strip()
+    if kind == "step" and not prompt and not operation.get("changes") and isinstance(pending_intent, dict):
+        carried = str(pending_intent.get("original_prompt") or "").strip()
+        if carried:
+            prompt = f"针对 {operation.get('station', '')} 步 {operation.get('step', '')} 继续处理：{carried}".strip()
+            operation = {**operation, "kind": "nl", "prompt": prompt, "use_llm": True}
+            kind = "nl"
     require_llm = bool(operation.get("require_llm"))
     use_llm_gate = require_llm or bool(operation.get("use_llm"))
 
@@ -1156,13 +1320,13 @@ def resolve_nl_intent(
             missing_slots = [str(x) for x in (envelope.get("missing_slots") or []) if str(x).strip()]
             unmapped = [str(x) for x in (envelope.get("unmapped_clauses") or []) if str(x).strip()]
             questions = [str(q) for q in (envelope.get("questions") or []) if str(q).strip()]
-            raw_candidates = [c for c in (envelope.get("candidates") or []) if isinstance(c, dict)]
+            raw_candidates = _normalize_candidates(ws, envelope.get("candidates") or [])
 
             validated_ops, val_gaps, impact_level, impact_reasons, affected_stations, val_candidates = (
                 _validate_and_classify_operations(ws, envelope.get("operations") or [])
             )
             all_unmapped = list(dict.fromkeys(unmapped + val_gaps))
-            all_candidates = raw_candidates or val_candidates
+            all_candidates = raw_candidates or _normalize_candidates(ws, val_candidates)
 
             if ambiguities or missing_slots or all_unmapped or not validated_ops:
                 clarify_parts = []

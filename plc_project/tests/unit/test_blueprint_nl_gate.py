@@ -181,3 +181,121 @@ def test_nl_gate_two_step_confirmation_for_shared_type_and_process(monkeypatch: 
     draft = bp.propose(pid, chat["id"], spec_hash, {"kind": "confirm_plan", "plan_id": plan_resp2["plan_id"]})
     assert draft["state"] == "draft"
     assert "timeout_ms: 7000" in draft["diff"]
+
+
+def test_normalize_candidates_filters_strings_enriches_details_and_carries_pending_intent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dummy = {"model": "deepseek-test", "api_key": "k", "base_url": "https://api.deepseek.com/v1"}
+    monkeypatch.setattr(blueprint_nl, "llm_settings", lambda: dummy)
+    pid, spec_hash = _create_process_project()
+    chat = bp.create_conversation(pid, "候选步骤详情测试")
+
+    turns = iter([
+        # Turn 1: clarify returns mix of invalid strings + valid station/step dicts
+        json.dumps({
+            "understood_summary": "需确认针对哪个工位的步骤调整",
+            "operations": [],
+            "ambiguities": [{"text": "多个工位存在相关步骤", "reason": "请确认目标步骤"}],
+            "missing_slots": [],
+            "unmapped_clauses": [],
+            "questions": ["请先确认要修改哪个工位的步骤？"],
+            "candidates": [
+                "修改步骤",
+                "插入步骤",
+                {"station": "ST01", "step": 10},
+            ],
+        }),
+        # Turn 2: triggered when user clicks '选择此步骤' (kind='step', empty prompt)
+        json.dumps({
+            "understood_summary": "将 ST01 第 10 步超时调整为 7000ms",
+            "operations": [{"kind": "step", "station": "ST01", "step": 10, "changes": {"timeout_ms": 7000}}],
+            "ambiguities": [],
+            "missing_slots": [],
+            "unmapped_clauses": [],
+            "questions": [],
+            "candidates": [],
+        }),
+    ])
+    captured_prompts: list[str] = []
+
+    def fake_llm(messages, *args, **kwargs):
+        captured_prompts.append(json.loads(messages[1]["content"])["prompt"])
+        return (next(turns), {})
+
+    monkeypatch.setattr(blueprint_nl, "chat_completion_raw", fake_llm)
+
+    r1 = bp.propose(
+        pid,
+        chat["id"],
+        spec_hash,
+        {"kind": "nl", "prompt": "把保护气缸伸出超时改为7秒", "require_llm": True, "use_llm": True},
+    )
+    assert r1["kind"] == "clarify"
+    # String candidates must be discarded; valid step candidate enriched from ws
+    assert len(r1["candidates"]) == 1
+    cand = r1["candidates"][0]
+    assert cand["station"] == "ST01"
+    assert cand["step"] == 10
+    assert cand["name"]
+    assert cand["call_path"]
+    assert cand["behavior_diff"]
+
+    # Simulates legacy caller or '选择此步骤' sending kind='step' with empty prompt
+    r2 = bp.propose(
+        pid,
+        chat["id"],
+        spec_hash,
+        {"kind": "step", "station": "ST01", "step": 10, "prompt": ""},
+    )
+    assert r2["kind"] == "confirm_plan"
+    assert "把保护气缸伸出超时改为7秒" in captured_prompts[1]
+
+
+def test_nl_gate_exposes_flow_templates_and_validates_attach_existing(monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = {"model": "deepseek-test", "api_key": "k", "base_url": "https://api.deepseek.com/v1"}
+    monkeypatch.setattr(blueprint_nl, "llm_settings", lambda: dummy)
+    pid, spec_hash = _create_process_project()
+    chat = bp.create_conversation(pid, "植入标准流程模板")
+
+    seen_payloads: list[dict] = []
+
+    def fake_llm(messages, *args, **kwargs):
+        seen_payloads.append(json.loads(messages[1]["content"]))
+        return (
+            json.dumps({
+                "understood_summary": "将工具休息工位 ST01 挂载标准放料流程模板（带定位保护气缸）",
+                "operations": [
+                    {
+                        "kind": "instantiate_flow_node",
+                        "template_id": "std.place_pair",
+                        "mode": "attach_existing",
+                        "station": "ST01",
+                        "hand_station": "none",
+                        "name": "工具休息工位",
+                        "profile": {"has_fixture": True, "part_sensor": "single"},
+                    }
+                ],
+                "ambiguities": [],
+                "missing_slots": [],
+                "unmapped_clauses": [],
+                "questions": [],
+                "candidates": [],
+            }),
+            {},
+        )
+
+    monkeypatch.setattr(blueprint_nl, "chat_completion_raw", fake_llm)
+    res = bp.propose(
+        pid,
+        chat["id"],
+        spec_hash,
+        {"kind": "nl", "prompt": "工具休息工位 ST01 按标准放料逻辑控制保护气缸", "require_llm": True, "use_llm": True},
+    )
+    assert res["kind"] == "confirm_plan"
+    assert "ST01" in res["affected_stations"]
+    assert "ST02" in res["affected_stations"]
+    assert {t["id"] for t in seen_payloads[0]["flow_templates"]} >= {
+        "std.pick_place_station",
+        "std.general_work_station",
+    }

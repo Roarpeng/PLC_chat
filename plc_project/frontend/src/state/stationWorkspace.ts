@@ -100,6 +100,9 @@ export interface FlowTemplateSchema {
   short_badge: string;
   category: string;
   description: string;
+  is_custom?: boolean;
+  base_template_id?: string;
+  keywords?: string[];
   roles: string[];
   capabilities: FlowTemplateCapability[];
   params: FlowTemplateParam[];
@@ -199,11 +202,15 @@ export interface GraphDiffSummary {
 }
 export interface ClarifyCandidate {
   station: string;
+  station_name?: string;
   step: number;
   name: string;
   call_path?: string;
+  wait?: string;
+  actions?: string;
+  timeout_ms?: number | null;
   behavior_diff?: string;
-  location?: string;
+  location?: string | { station?: string; step?: number; field?: string };
   reason?: string;
 }
 export interface ConditionTrace {
@@ -362,6 +369,8 @@ export interface BlueprintRecord {
 }
 export interface BlueprintView {
   level?: "project" | "station"; station?: string; selected_step?: number;
+  projectViewMode?: "workflow" | "wiring" | "process" | "logic" | "timing";
+  stationLogicMode?: "sfc" | "canvas";
   analysisMode?:"process"|"logic"|"timing"|"wiring";
   selected_station?: string; selected_port?: string; selected_link?: string;
   expanded_relations?: string[]; auto_folded_initialized?: boolean;
@@ -961,6 +970,7 @@ export function generateBlueprint(
     answers?: Record<string, string>;
     plan?: Record<string, unknown> | null;
     auto_bind_io?: boolean;
+    auto_apply_flow_templates?: boolean;
     use_llm?: boolean;
     require_llm?: boolean;
     assumptions?: IntakeAssumption[];
@@ -979,8 +989,59 @@ export function generateBlueprint(
   });
 }
 
-export function fetchFlowTemplates(): Promise<{ templates: FlowTemplateSchema[] }> {
-  return requestPlc<{ templates: FlowTemplateSchema[] }>(`${STATION_API}/flow-templates`);
+export function fetchFlowTemplates(
+  options?: { includeSubflows?: boolean },
+): Promise<{ templates: FlowTemplateSchema[] }> {
+  const qs = options?.includeSubflows ? "?include_subflows=true" : "";
+  return requestPlc<{ templates: FlowTemplateSchema[] }>(`${STATION_API}/flow-templates${qs}`);
+}
+
+export function createCustomFlowTemplate(
+  payload: Record<string, unknown>,
+): Promise<{ template: FlowTemplateSchema }> {
+  return requestPlc<{ template: FlowTemplateSchema }>(`${STATION_API}/flow-templates/custom`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCustomFlowTemplate(
+  templateId: string,
+  payload: Record<string, unknown>,
+): Promise<{ template: FlowTemplateSchema }> {
+  return requestPlc<{ template: FlowTemplateSchema }>(
+    `${STATION_API}/flow-templates/custom/${encodeURIComponent(templateId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCustomFlowTemplate(
+  templateId: string,
+): Promise<{ deleted: string }> {
+  return requestPlc<{ deleted: string }>(
+    `${STATION_API}/flow-templates/custom/${encodeURIComponent(templateId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function saveStationAsTemplate(
+  projectId: string,
+  stationId: string,
+  payload: Record<string, unknown>,
+): Promise<{ template: FlowTemplateSchema }> {
+  return requestPlc<{ template: FlowTemplateSchema }>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/stations/${encodeURIComponent(stationId)}/save-as-template`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function matchFlowTemplates(

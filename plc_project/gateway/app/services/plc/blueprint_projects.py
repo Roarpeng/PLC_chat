@@ -556,8 +556,25 @@ def conversation(project_id: str, conversation_id: str) -> dict[str, Any]:
             pending_draft_id = pid
             pending_draft_stale = bool(draft.get("base_hash", "") != current_hash)
             break
+    if isinstance(sidecar.get("candidates"), list):
+        sidecar["candidates"] = [
+            c for c in sidecar["candidates"]
+            if isinstance(c, dict) and str(c.get("station") or "").strip()
+        ]
+    sanitized_messages: list[dict[str, Any]] = []
+    for msg in payload.get("messages") or []:
+        if isinstance(msg, dict) and isinstance(msg.get("candidates"), list):
+            msg = {
+                **msg,
+                "candidates": [
+                    c for c in msg["candidates"]
+                    if isinstance(c, dict) and str(c.get("station") or "").strip()
+                ],
+            }
+        sanitized_messages.append(msg)
     return {
         **payload,
+        "messages": sanitized_messages,
         **sidecar,
         "pending_draft_id": pending_draft_id,
         "pending_draft_stale": pending_draft_stale,
@@ -2439,13 +2456,14 @@ def generate_blueprint(
     answers: dict[str, Any] | None = None,
     plan_override: dict[str, Any] | None = None,
     auto_bind_io: bool = True,
+    auto_apply_flow_templates: bool = False,
     use_llm: bool = True,
     require_llm: bool = False,
     assumptions: list[dict[str, Any]] | None = None,
     label: str = "自然语言生成蓝图",
 ) -> dict[str, Any]:
     """Stage 2: Synthesize, self-heal, optionally auto-bind IO, verify AF V3.0, and commit blueprint."""
-    from gateway.app.services.plc import blueprint_docs, blueprint_intake, blueprint_synthesizer
+    from gateway.app.services.plc import blueprint_docs, blueprint_intake, blueprint_synthesizer, flow_template_service
 
     if require_llm and blueprint_nl.llm_settings() is None and plan_override is None:
         raise SpecError("生成工艺蓝图前请先配置 LLM（DEEPSEEK_API_KEY 或 PLC_LLM_*）。")
@@ -2496,6 +2514,15 @@ def generate_blueprint(
             auto_bind_io=auto_bind_io,
             use_llm=use_llm,
         )
+        applied_flow_templates: list[dict[str, Any]] = []
+        if auto_apply_flow_templates:
+            res_files, applied_flow_templates = flow_template_service.auto_apply_recommended_flow_templates(
+                res["files"],
+                str(meta.get("name") or project_id),
+                prompt or str(intake_session.get("combined_prompt") or ""),
+            )
+            if applied_flow_templates:
+                res["files"] = res_files
         new_hash, preview = _commit_project_files(project_id, root, res["files"], label)
         from .blueprint_evidence import remember
         remember(root,new_hash,intake_session.get("source_turns") or intake_session.get("messages") or [{"role":"user","content":prompt or ""}])
@@ -2543,5 +2570,6 @@ def generate_blueprint(
             "fallback_used": res["fallback_used"],
             "auto_bound_io": auto_bound,
             "auto_binding": auto_binding,
+            "applied_flow_templates": applied_flow_templates,
             "compiled_summary": res["compiled_summary"],
         }

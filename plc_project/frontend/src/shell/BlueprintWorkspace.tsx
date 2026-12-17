@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CoordinationCard,CoordinationIntake } from "./Coordination";
 import { DeviceAnalysis, WaitingPaths } from "./DeviceAnalysis";
-import type {Frame} from "./deviceModel";
+import { MiniTimingBar } from "./CellTimingView";
+import { pickNextStepNumber } from "./cellWorkflowModel";
+import { groups, readable, type Frame } from "./deviceModel";
 import { type Connection } from "@xyflow/react";
 import { GATEWAY_BASE, GatewayError, requestPlc } from "../lib/plcGateway";
 import type { CanvasStateData } from "../canvas/types";
@@ -86,6 +88,7 @@ import {
 import { WorkspaceNavTree, resolveDefaultNavOpen } from "./WorkspaceNavTree";
 import { WorkspaceOverview } from "./WorkspaceOverview";
 import "./blueprint-polish.css";
+import "./cell-views.css";
 
 interface Props {
   /** 打开首页时预填进「工艺描述」的一句话。 */
@@ -484,7 +487,15 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [showRelations, setShowRelations] = useState(false);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [showTargetConfig, setShowTargetConfig] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [flowModalOpen, setFlowModalOpen] = useState(false);
+  const [flowModalDefaults, setFlowModalDefaults] = useState<{
+    mode?: "attach_existing" | "pair" | "attach_hand" | "station_only";
+    targetStation?: string;
+    nodeName?: string;
+  } | null>(null);
+  const [autoApplyFlowTemplates, setAutoApplyFlowTemplates] = useState(true);
   const [tunerNodeId, setTunerNodeId] = useState<string>("");
   const [editorMode, setEditorMode] = useState<"flow" | "raw">("flow");
   // 站内选中一步可进入右侧「步骤编辑」Tab
@@ -530,6 +541,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [candidatesByChat, setCandidatesByChat] = useState<Record<string, ClarifyCandidate[]>>({});
   const [clarifyByChat, setClarifyByChat] = useState<Record<string, ClarifyPayload | null>>({});
   const [confirmPlanByChat, setConfirmPlanByChat] = useState<Record<string, ConfirmPlanPayload | null>>({});
+  const [pendingUserMessage, setPendingUserMessage] = useState<{ chatId: string; text: string } | null>(null);
+  const [pendingIntakeMessage, setPendingIntakeMessage] = useState<string>("");
 
   const [versions, setVersions] = useState<Version[]>([]);
   const [jobs, setJobs] = useState<ExtendedNativeJob[]>([]);
@@ -538,6 +551,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [scanIndex, setScanIndex] = useState(0);
   const [relayoutSignal, setRelayoutSignal] = useState(0);
   const [fitSignal, setFitSignal] = useState(0);
+  const [stationBranchFilter, setStationBranchFilter] = useState<number | null>(null);
+  const [runtimeDebugDrawer, setRuntimeDebugDrawer] = useState(false);
   const [selectedInterface, setSelectedInterface] = useState<string | null>(null);
   const [sourceFile, setSourceFile] = useState("");
   const initialized = useRef(false);
@@ -559,6 +574,92 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const stationNames = new Map(graphProject.stations.map(st => [st.station.toUpperCase(), stationText(st.station)]));
   const explain = (text: string) => explainStations(text, stationNames);
   const currentStep = currentStation?.steps.find((item) => item.step === view.selected_step);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  const stationIoStats = useMemo(() => {
+    const stats: Record<string, { bound: number; total: number }> = {};
+    const rows = bindingView?.rows;
+    if (rows && rows.length > 0) {
+      for (const st of graphProject.stations) {
+        stats[st.station] = { bound: 0, total: 0 };
+      }
+      for (const row of rows) {
+        const matched = graphProject.stations.find(
+          (st) =>
+            row.station === st.station ||
+            row.station === String(st.number) ||
+            row.station === st.name ||
+            row.signal.startsWith(`${st.station}_`),
+        );
+        if (!matched) continue;
+        stats[matched.station].total += 1;
+        if (row.status === "bound") stats[matched.station].bound += 1;
+      }
+      return stats;
+    }
+    for (const st of graphProject.stations) {
+      const sigs = Object.values(graphProject.signals || {}).filter((s) => s.station === st.number);
+      stats[st.station] = {
+        total: sigs.length,
+        bound: sigs.filter((s) => Boolean((s as { address?: string }).address)).length,
+      };
+    }
+    return stats;
+  }, [bindingView?.rows, graphProject.stations, graphProject.signals]);
+  const quickPrompts = useMemo(() => {
+    if (view.level === "station" && currentStation) {
+      const label = stationText(currentStation.station);
+      if (currentStep) {
+        return [
+          `把${label}第 ${currentStep.step} 步超时改为 4000ms`,
+          `在${label}第 ${currentStep.step} 步前增加条件判断`,
+          `为${label}第 ${currentStep.step} 步补充报警或分支说明`,
+        ];
+      }
+      const fns = currentStation.flow_nodes || [];
+      if (fns.some((f) => f.template.includes("pick") || f.template.includes("place"))) {
+        return [
+          `把${label}抓取稳定延时调整为 150ms`,
+          `将${label}末端切换为真空吸盘并开启破真空吹气`,
+          `开启${label}接触力超限保护检查`,
+        ];
+      }
+      if (fns.some((f) => f.template.includes("general_work"))) {
+        return [
+          `把${label}工艺作业时间调整为 1200ms`,
+          `开启${label}作业结果合格 (OK) 信号检测`,
+          `将${label}异常停机策略改为自动松开夹具`,
+        ];
+      }
+      return [
+        `为${label}植入标准取放双流程`,
+        `为${label}增加传感器到位检查步骤`,
+        `检查${label}全部步骤的超时设置`,
+      ];
+    }
+    return [
+      "新增一套标准取放工位与移栽执行器",
+      "新增一个视觉检测通用作业工位",
+      "检查各工站间握手信号与互锁释放条件",
+    ];
+  }, [view.level, currentStation, currentStep, graphProject.stations]);
   const analysisHash=proposal?.candidate_hash||project?.spec_hash||"";
   const applicableReplay=replays?.after.spec_hash===analysisHash&&(!replays.after.project_id||replays.after.project_id===project?.project_id)?replays:null;
   const trace = applicableReplay?.after.trace[scanIndex] || null;
@@ -801,8 +902,38 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     localStorage.setItem(LAST_PROJECT, projectId);
     const restoredDraft = await latestDraft(projectId, active);
     setProposal(restoredDraft);
-    if (active.candidates?.length) {
-      setCandidatesByChat((prev) => ({ ...prev, [active.id]: active.candidates! }));
+    const validCandidates = (active.candidates || []).filter(
+      (c): c is ClarifyCandidate => Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
+    );
+    if (validCandidates.length) {
+      setCandidatesByChat((prev) => ({ ...prev, [active.id]: validCandidates }));
+    } else if (!restoredDraft && active.messages?.length) {
+      const lastMsg = active.messages[active.messages.length - 1] as ExtendedBlueprintConversation["messages"][number] & {
+        kind?: string;
+        understood_summary?: string;
+        questions?: string[];
+        unmapped_clauses?: string[];
+        candidates?: ClarifyCandidate[];
+      };
+      if (lastMsg?.role === "assistant" && lastMsg.kind === "clarify") {
+        const msgCandidates = (lastMsg.candidates || []).filter(
+          (c): c is ClarifyCandidate => Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
+        );
+        if (msgCandidates.length) {
+          setCandidatesByChat((prev) => ({ ...prev, [active.id]: msgCandidates }));
+        }
+        setClarifyByChat((prev) => ({
+          ...prev,
+          [active.id]: prev[active.id] || {
+            kind: "clarify",
+            message: lastMsg.text,
+            understood_summary: lastMsg.understood_summary,
+            questions: lastMsg.questions,
+            unmapped_clauses: lastMsg.unmapped_clauses,
+            candidates: msgCandidates,
+          },
+        }));
+      }
     }
     return { loaded, active };
   }
@@ -823,6 +954,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    setStationBranchFilter(null);
+  }, [view.station, project?.project_id]);
 
   useEffect(() => {
     if (!project) return;
@@ -863,6 +998,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }, [navOpen, dockOpen, view.analysisMode, activeStep]);
 
   useEffect(() => {
+    setStationBranchFilter(null);
+  }, [view.station, project?.project_id]);
+
+  useEffect(() => {
     if (!project) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (importModalOpen) return;
@@ -894,7 +1033,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       station,
       selected_station: station,
       selected_step: undefined,
-      analysisMode: view.analysisMode==="wiring"?"process":view.analysisMode,
+      analysisMode: view.analysisMode==="timing"?"timing":"logic",
+      stationLogicMode: view.stationLogicMode==="canvas"?"canvas":"sfc",
       viewport: undefined,
     });
   }
@@ -919,7 +1059,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       station,
       selected_station: station,
       selected_step: step,
-      analysisMode: view.analysisMode==="wiring"?"process":view.analysisMode,
+      analysisMode: "logic",
+      stationLogicMode: "sfc",
       collapsed: nextCollapsed,
       viewport: undefined,
     });
@@ -1125,24 +1266,44 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
   async function handleIntakeTurn(message: string, selectedOptions?: Record<string, string>) {
     if (!project) return;
-    const res = await postIntakeTurn(project.project_id, message, selectedOptions || {});
-    setLlmStatus(res.llm_status);
-    setIntakeSession(res.session);
-    setIntakeAnalysis(res.preview_analysis ?? null);
-    if (res.status === "llm_required") {
-      setLlmGuideOpen(true);
-      setError(res.message || "请先配置 LLM。");
-      return;
-    }
-    if (res.status === "llm_error") {
-      setError(res.message || "LLM 引导调用失败。");
-      return;
-    }
-    if (message.trim()) {
+    const trimmed = message.trim();
+    if (trimmed) {
       sessionStorage.removeItem(`bp-intake-draft-${project.project_id}`);
       setIntakePrompt("");
+      setPendingIntakeMessage(trimmed);
     }
-    setNotice(res.status === "ready" ? "工艺已梳理，请核对设备与动作。" : "");
+    try {
+      const res = await postIntakeTurn(project.project_id, message, selectedOptions || {});
+      setLlmStatus(res.llm_status);
+      setIntakeSession(res.session);
+      setIntakeAnalysis(res.preview_analysis ?? null);
+      if (res.status === "llm_required") {
+        setLlmGuideOpen(true);
+        setError(res.message || "请先配置 LLM。");
+        if (trimmed) {
+          sessionStorage.setItem(`bp-intake-draft-${project.project_id}`, trimmed);
+          setIntakePrompt(trimmed);
+        }
+        return;
+      }
+      if (res.status === "llm_error") {
+        setError(res.message || "LLM 引导调用失败。");
+        if (trimmed) {
+          sessionStorage.setItem(`bp-intake-draft-${project.project_id}`, trimmed);
+          setIntakePrompt(trimmed);
+        }
+        return;
+      }
+      setNotice(res.status === "ready" ? "工艺已梳理，请核对设备与动作。" : "");
+    } catch (caught) {
+      if (trimmed) {
+        sessionStorage.setItem(`bp-intake-draft-${project.project_id}`, trimmed);
+        setIntakePrompt(trimmed);
+      }
+      throw caught;
+    } finally {
+      setPendingIntakeMessage("");
+    }
   }
 
   async function handleResetIntake() {
@@ -1184,6 +1345,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       answers: intakeAnswers,
       plan: intakeAnalysis?.plan || null,
       auto_bind_io: true,
+      auto_apply_flow_templates: autoApplyFlowTemplates,
       use_llm: true,
       require_llm: true,
       assumptions: intakeSession?.assumptions,
@@ -1268,7 +1430,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       if (result.llm_status) setLlmStatus(result.llm_status);
       setLlmGuideOpen(true);
       setError(result.message);
-      return;
+      return false;
     }
 
     if (operation.kind === "nl" || operation.kind === "create_stations") setPrompt("");
@@ -1276,7 +1438,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: null }));
       setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: null }));
       setNotice(result.message);
-      return;
+      return true;
     }
 
     if ("kind" in result && result.kind === "confirm_plan") {
@@ -1289,13 +1451,17 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         "/conversations",
       ).then((item) => item.conversations);
       setConversations(refreshed);
-      return;
+      setConversation(refreshed.find((item) => item.id === targetChat.id) || targetChat);
+      return true;
     }
 
     if ("kind" in result && result.kind === "clarify") {
-      setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: result }));
+      const validCandidates = (result.candidates || []).filter(
+        (c): c is ClarifyCandidate => Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
+      );
+      setClarifyByChat((prev) => ({ ...prev, [targetChat.id]: { ...result, candidates: validCandidates } }));
       setConfirmPlanByChat((prev) => ({ ...prev, [targetChat.id]: null }));
-      setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: result.candidates || [] }));
+      setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: validCandidates }));
       if (result.partial_proposal) {
         setProposal(result.partial_proposal);
         setDockTab("chat");
@@ -1306,7 +1472,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         "/conversations",
       ).then((item) => item.conversations);
       setConversations(refreshed);
-      return;
+      setConversation(refreshed.find((item) => item.id === targetChat.id) || targetChat);
+      return true;
     }
 
     const draft = result as ExtendedBlueprintProposal;
@@ -1342,8 +1509,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }
 
   async function makeProposal(operation: Record<string, unknown>) {
-    if (!project || !conversation) return;
-    await makeProposalFor(project, conversation, operation);
+    if (!project || !conversation) return true;
+    return await makeProposalFor(project, conversation, operation);
   }
 
   function proposeCoordination(policy:Record<string,unknown>,source:string){
@@ -1353,18 +1520,30 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   function submitPrompt() {
     if (!project || !prompt.trim()) return;
     if (activeClarify?.review) return;
+    const text = prompt.trim();
+    const activeChatId = conversation?.id || "";
+    setPrompt("");
+    if (activeChatId) setPendingUserMessage({ chatId: activeChatId, text });
     void run(async () => {
-      const operation = !project.files["cell.yaml"]
-        ? { kind: "create_stations", prompt, require_llm: true }
-        : {
-            kind: "nl",
-            prompt,
-            require_llm: true,
-            use_llm: true,
-            station: view.level === "station" ? view.station : undefined,
-            step: view.level === "station" ? view.selected_step : undefined,
-          };
-      await makeProposal(operation);
+      try {
+        const operation = !project.files["cell.yaml"]
+          ? { kind: "create_stations", prompt: text, require_llm: true }
+          : {
+              kind: "nl",
+              prompt: text,
+              require_llm: true,
+              use_llm: true,
+              station: view.level === "station" ? view.station : undefined,
+              step: view.level === "station" ? view.selected_step : undefined,
+            };
+        const ok = await makeProposal(operation);
+        if (ok === false) setPrompt(text);
+      } catch (caught) {
+        setPrompt(text);
+        throw caught;
+      } finally {
+        setPendingUserMessage(null);
+      }
     });
   }
 
@@ -1758,7 +1937,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
               <rect width="36" height="36" rx="9" fill="currentColor"/>
               <path d="M8 25 18 7l10 18H17l-3-5h6l-2-4-5 9z" fill="white"/>
             </svg>
-            <strong>AF-PLC 工程蓝图工作台</strong>
+            <strong>工控蓝图 · CraftPLC</strong>
           </div>
           <span className="bp-home__target">Siemens · TIA Portal V19</span>
         </header>
@@ -1998,23 +2177,48 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     relayoutSignal,
     fitSignal,
     refitSignal,
+    stationIoStats,
+    onGoBinding: () => selectStep("binding"),
   };
   const enterStation = enterableStation(view, graphProject);
   const inStation=view.level==="station"&&!!currentStation;
-  const analyze=inStation&&view.analysisMode!=="wiring";
+  const showReactFlowCanvas =
+    !inStation ||
+    (inStation && (activeStep !== "runtime" || !runtimeDebugDrawer));
   const openAnalysis=(sid:string,n:number)=>{
     openStep(sid,n);
     setStepEditorCollapsed(true);
     setDockTab(activeStep === "runtime" ? "runtime" : "chat");
-    setView(prev=>({...prev,analysisMode:"logic"}));
+    if (activeStep === "runtime") setRuntimeDebugDrawer(true);
+    setView(prev=>({...prev,analysisMode:"logic",stationLogicMode:"sfc"}));
   };
+  const handleInsertStationStep = (afterStep: number) => {
+    if (!currentStation) return;
+    const nextNo = pickNextStepNumber(currentStation, afterStep);
+    insertStepAfter(afterStep, nextNo, `在${currentStation.station}第 ${afterStep} 步后插入步 ${nextNo}`);
+  };
+  const stationBranches = currentStation ? groups(currentStation) : [];
   const deviceView=(monitor:boolean)=>currentStation&&<DeviceAnalysis
     key={project.project_id+analysisHash+(monitor?"monitor":"design")}
     project={graphProject} station={currentStation} view={view} pid={project.project_id}
     candidate={!!proposal} hash={analysisHash} replay={applicableReplay} index={scanIndex}
     liveFrames={liveFrames} live={monitor} onIndex={setScanIndex}
+    canvasSlot={
+      <BlueprintCanvas
+        {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+        scan={monitor ? liveScan : trace}
+        replayMeta={monitor ? (liveScan ? { live: true } : null) : canvasProps.replayMeta}
+      />
+    }
+    onOpenCellProcess={() => {
+      returnToProjectOverview();
+    }}
     selectReplay={(value,i)=>{setReplays(value);setScanIndex(i);setStepEditorCollapsed(true)}}
-    onView={changes=>{if("selected_step" in changes)setStepEditorCollapsed(true);setView(v=>({...v,...changes}))}}
+    onView={changes=>{
+      if("selected_step" in changes)setStepEditorCollapsed(true);
+      if(changes.stationLogicMode === "canvas") setRefitSignal((n) => n + 1);
+      setView(v=>({...v,...changes}));
+    }}
     onJump={(station,step)=>{openStep(station,step);setStepEditorCollapsed(true);setDockTab(activeStep === "runtime" ? "runtime" : "chat");}}
     onBack={viewHistory.length?backView:undefined}
     onEdit={monitor?undefined:step=>{setView(v=>({...v,selected_step:step}));setEditorMode("raw");setStepEditorCollapsed(false);setDockOpen(true);setDockTab("editor");}}
@@ -2404,6 +2608,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             onUploadDocument={(file, kind) => run(() => handleUploadDoc(file, kind))}
             onDeleteDocument={(id) => run(() => handleDeleteDoc(id))}
             onGoStep={(step) => selectStep(step)}
+            onSkipToBuilder={() => {
+              selectStep("blueprint");
+              setFlowModalDefaults(null);
+              setFlowModalOpen(true);
+            }}
+            autoApplyFlowTemplates={autoApplyFlowTemplates}
+            onAutoApplyFlowTemplatesChange={setAutoApplyFlowTemplates}
           />
         )}
 
@@ -2430,35 +2641,23 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             )}
             <div className="bp-card">
               <div className="bp-blueprint-topbar">
-                <div className="bp-station-pills">
-                  <button
-                    type="button"
-                    className={view.level === "project" ? "bp-chip-btn is-active" : "bp-chip-btn"}
-                    onClick={returnToProjectOverview}
-                  >
-                    项目总图
-                  </button>
-                  {graphProject.stations.map((st) => (
-                    <button
-                      key={st.station}
-                      type="button"
-                      className={
-                        view.level === "station" && view.station === st.station
-                          ? "bp-chip-btn is-active"
-                          : "bp-chip-btn"
-                      }
-                    onClick={() => enter(st.station)}
-                    title={`进入${stationText(st.station)} · ${stationRoleLabel(st)}`}
-                  >
-                    {stationText(st.station)}
-                    {st.role === "process"
-                      ? "（调度）"
-                      : st.station_type && (st.instances?.length ?? 0) > 1
-                        ? `（实例 ${(st.instances?.findIndex((item) => item.station === st.station) ?? -1) + 1}/${st.instances?.length}）`
-                        : ""}
-                  </button>
-                ))}
-              </div>
+                <nav className="bp-breadcrumb" aria-label="画布层级导航">
+                  {view.level === "station" && currentStation ? (
+                    <>
+                      <button type="button" className="bp-chip-btn" onClick={returnToProjectOverview}>
+                        ← 返回总图
+                      </button>
+                      <span className="bp-breadcrumb__sep">/</span>
+                      <strong className="bp-breadcrumb__current" title={`工站 ${currentStation.station}`}>
+                        {stationText(currentStation.station)}
+                      </strong>
+                    </>
+                  ) : (
+                    <strong className="bp-breadcrumb__current">
+                      项目总图（{graphProject.stations.length} 站 · 可拖拽节点）
+                    </strong>
+                  )}
+                </nav>
 
                 <div className="bp-card__actions">
                   {view.level === "project" && enterStation && (
@@ -2466,47 +2665,68 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       进入{stationText(enterStation)} →
                     </button>
                   )}
-                  {inStation && <button type="button" onClick={()=>{
-                    setView(v=>({...v,analysisMode:analyze?"wiring":"process"}));setStepEditorCollapsed(true)
-                  }}>{analyze?"连线编辑":"返回设备分析"}</button>}
-                  {!analyze&&<><button
-                    type="button"
-                    onClick={() => {
-                      setRelayoutSignal((n) => n + 1);
-                      setNotice("已重新排布蓝图节点");
-                    }}
-                  >
-                    重新布局
-                  </button>
-                  <button type="button" onClick={() => setFitSignal((n) => n + 1)}>
-                    适配视图
-                  </button></>}
                   <button
                     type="button"
                     className="bp-chip-btn"
-                    onClick={() => setFlowModalOpen(true)}
+                    onClick={() => {
+                      setFlowModalDefaults(null);
+                      setFlowModalOpen(true);
+                    }}
                   >
-                    + 流程节点库
+                    + 新建工位节点
                   </button>
-                  {graphProject.stations.length > 0 && (
-                    <button
-                      type="button"
-                      aria-pressed={showQuickAdd}
-                      className={showQuickAdd ? "bp-chip-btn is-active" : ""}
-                      onClick={() => setShowQuickAdd((v) => !v)}
-                    >
-                      {showQuickAdd ? "收起添加元件" : "+ 添加元件"}
-                    </button>
+                  {view.level === "station" && currentStation && (
+                    <>
+                      <button
+                        type="button"
+                        className="bp-chip-btn"
+                        onClick={() => {
+                          const anchorStep =
+                            view.selected_step ??
+                            (stationBranchFilter != null
+                              ? stationBranches.find((b) => b.entry === stationBranchFilter)?.steps.at(-1)?.step
+                              : currentStation.initial_step) ??
+                            currentStation.steps[0]?.step;
+                          if (anchorStep != null) handleInsertStationStep(anchorStep);
+                        }}
+                      >
+                        + 添加步骤
+                      </button>
+                      {currentStation.role !== "process" && (
+                        <button
+                          type="button"
+                          className="bp-chip-btn"
+                          onClick={() => {
+                            setFlowModalDefaults({
+                              mode: "attach_existing",
+                              targetStation: currentStation.station,
+                              nodeName: currentStation.name,
+                            });
+                            setFlowModalOpen(true);
+                          }}
+                        >
+                          + 植入取放双流程
+                        </button>
+                      )}
+                    </>
                   )}
-                  <button
-                    type="button"
-                    aria-pressed={showRelations}
-                    className={showRelations ? "bp-chip-btn is-active" : ""}
-                    onClick={() => setShowRelations((v) => !v)}
-                  >
-                    {showRelations ? "收起关系表" : "关系表"}
-                  </button>
-                  {!analyze && view.level === "station" && (currentStep || hasFlowTuner) && (
+                  {showReactFlowCanvas && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRelayoutSignal((n) => n + 1);
+                          setNotice("已重新排布流程图节点");
+                        }}
+                      >
+                        整齐排布
+                      </button>
+                      <button type="button" onClick={() => setFitSignal((n) => n + 1)}>
+                        适配视图
+                      </button>
+                    </>
+                  )}
+                  {view.level === "station" && (currentStep || hasFlowTuner) && (
                     <button
                       type="button"
                       className={dockOpen && effectiveDockTab === "editor" ? "" : "bp-primary"}
@@ -2528,24 +2748,73 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                           : `步骤编辑 · 步 ${currentStep!.step}`}
                     </button>
                   )}
-                  {project.spec_hash && (
+                  <div className="bp-more-menu-wrap" ref={moreMenuRef}>
                     <button
                       type="button"
-                      aria-pressed={showTargetConfig}
-                      className={showTargetConfig ? "bp-chip-btn is-active" : ""}
-                      onClick={() => setShowTargetConfig((v) => !v)}
+                      aria-haspopup="menu"
+                      aria-expanded={moreMenuOpen}
+                      className={
+                        moreMenuOpen || showQuickAdd || showRelations || showTargetConfig || showSource
+                          ? "bp-chip-btn is-active"
+                          : "bp-chip-btn"
+                      }
+                      onClick={() => setMoreMenuOpen((v) => !v)}
                     >
-                      {showTargetConfig ? "收起目标" : "目标配置"}
+                      更多 ▾
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    aria-pressed={showSource}
-                    className={showSource ? "bp-chip-btn is-active" : ""}
-                    onClick={() => setShowSource((v) => !v)}
-                  >
-                    {showSource ? "收起源码" : "YAML 规格"}
-                  </button>
+                    {moreMenuOpen && (
+                      <div className="bp-more-menu" role="menu" aria-label="更多工程工具">
+                        {graphProject.stations.length > 0 && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={showQuickAdd ? "is-active" : undefined}
+                            onClick={() => {
+                              setShowQuickAdd((v) => !v);
+                              setMoreMenuOpen(false);
+                            }}
+                          >
+                            {showQuickAdd ? "✓ 收起添加元件" : "+ 添加元件"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={showRelations ? "is-active" : undefined}
+                          onClick={() => {
+                            setShowRelations((v) => !v);
+                            setMoreMenuOpen(false);
+                          }}
+                        >
+                          {showRelations ? "✓ 收起关系表" : "关系表"}
+                        </button>
+                        {project.spec_hash && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={showTargetConfig ? "is-active" : undefined}
+                            onClick={() => {
+                              setShowTargetConfig((v) => !v);
+                              setMoreMenuOpen(false);
+                            }}
+                          >
+                            {showTargetConfig ? "✓ 收起目标配置" : "目标配置"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={showSource ? "is-active" : undefined}
+                          onClick={() => {
+                            setShowSource((v) => !v);
+                            setMoreMenuOpen(false);
+                          }}
+                        >
+                          {showSource ? "✓ 收起源码" : "YAML 规格"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="bp-primary"
@@ -2644,23 +2913,67 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                   <span>当前为原始回放。假设条件仅在资源分析页生效。</span>
                   <button type="button" onClick={()=>setResourceAnchor(undefined)}>结束追踪</button>
                 </div></div>}
+              {inStation && currentStation && stationBranches.length > 1 && (
+                <div className="bp-branch-bar" role="group" aria-label="工站分支筛选">
+                  <span className="bp-branch-bar__label">流程视图：</span>
+                  <button
+                    type="button"
+                    className={stationBranchFilter === null ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                    onClick={() => {
+                      setStationBranchFilter(null);
+                      setFitSignal((n) => n + 1);
+                    }}
+                  >
+                    全部流程 ({currentStation.steps.length}步)
+                  </button>
+                  {stationBranches.map((b) => (
+                    <button
+                      key={b.entry}
+                      type="button"
+                      className={stationBranchFilter === b.entry ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                      onClick={() => {
+                        setStationBranchFilter(b.entry);
+                        setFitSignal((n) => n + 1);
+                      }}
+                    >
+                      {readable(currentStation, b.title)} ({b.steps.length}步)
+                    </button>
+                  ))}
+                </div>
+              )}
               {!inStation&&<WaitingPaths project={graphProject} frame={trace||liveScan} live={!!liveScan&&!trace} onOpen={(sid,no)=>{openAnalysis(sid,no);if(liveScan&&!trace)selectStep("runtime")}}/>}
               {graphProject.stations.length ? (
                 <div className="bp-blueprint-body">
-                  {analyze?deviceView(false):<BlueprintCanvas
-                    {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
-                  />}
+                  {inStation ? (
+                    <BlueprintCanvas
+                      {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+                      branchFilter={stationBranchFilter}
+                      onInsertStepAfter={handleInsertStationStep}
+                    />
+                  ) : (
+                    <BlueprintCanvas
+                      {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+                    />
+                  )}
+                  {!inStation && applicableReplay && (
+                    <MiniTimingBar
+                      frames={applicableReplay.after.trace}
+                      index={scanIndex}
+                      onIndex={setScanIndex}
+                      onOpenFullTiming={() => selectStep("delivery")}
+                    />
+                  )}
                 </div>
               ) : (
                 <div className="bp-empty">
-                  当前项目尚未生成可执行工站。可直接从标准流程节点库一键植入（取料 / 放料），或前往「① 需求与资料」访谈生成。
+                  当前项目尚未生成可执行工站。可直接从标准工位模板库一键创建（标准取放工位 / 通用作业工位），或前往「① 需求与资料」访谈生成。
                   <div className="bp-card__actions" style={{ marginTop: "12px", justifyContent: "center" }}>
                     <button
                       type="button"
                       className="bp-primary"
                       onClick={() => setFlowModalOpen(true)}
                     >
-                      + 从标准流程节点库创建
+                      + 新建标准工位节点
                     </button>
                     <button
                       type="button"
@@ -2904,33 +3217,29 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             ) : (
               <div className="bp-card bp-runtime-canvas-card">
                 <div className="bp-blueprint-topbar">
-                  <div className="bp-station-pills">
-                    <button
-                      type="button"
-                      className={view.level === "project" ? "bp-chip-btn is-active" : "bp-chip-btn"}
-                      onClick={returnToProjectOverview}
-                    >
-                      项目总图
-                    </button>
-                    {graphProject.stations.map((st) => (
-                      <button
-                        key={st.station}
-                        type="button"
-                        className={
-                          view.level === "station" && view.station === st.station
-                            ? "bp-chip-btn is-active"
-                            : "bp-chip-btn"
-                        }
-                        onClick={() => enter(st.station)}
-                      >
-                        {stationText(st.station)}
-                      </button>
-                    ))}
-                  </div>
+                  <nav className="bp-breadcrumb" aria-label="调试视图导航">
+                    {view.level === "station" && currentStation ? (
+                      <>
+                        <button type="button" className="bp-chip-btn" onClick={returnToProjectOverview}>
+                          ← 返回总图
+                        </button>
+                        <span className="bp-breadcrumb__sep">/</span>
+                        <strong className="bp-breadcrumb__current">{stationText(currentStation.station)}</strong>
+                      </>
+                    ) : (
+                      <strong className="bp-breadcrumb__current">
+                        实时调试总图（{graphProject.stations.length} 站）
+                      </strong>
+                    )}
+                  </nav>
                   <div className="bp-card__actions">
                     {view.level === "station" && (
-                      <button type="button" onClick={backView}>
-                        返回总图
+                      <button
+                        type="button"
+                        className={runtimeDebugDrawer ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                        onClick={() => setRuntimeDebugDrawer((v) => !v)}
+                      >
+                        {runtimeDebugDrawer ? "返回流程图" : "波形与等待链排查"}
                       </button>
                     )}
                     <button
@@ -2944,7 +3253,38 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </div>
                 {!inStation&&<WaitingPaths project={graphProject} frame={liveScan} live onOpen={openAnalysis}/>}
                 {graphProject.stations.length ? (
-                  inStation?deviceView(true):<BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} scan={liveScan} replayMeta={liveScan?{live:true}:null} />
+                  inStation ? (
+                    runtimeDebugDrawer ? (
+                      deviceView(true)
+                    ) : (
+                      <BlueprintCanvas
+                        {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+                        branchFilter={stationBranchFilter}
+                        scan={liveScan}
+                        replayMeta={liveScan ? { live: true } : null}
+                      />
+                    )
+                  ) : (
+                    <>
+                      <BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} scan={liveScan} replayMeta={liveScan?{live:true}:null} />
+                      {liveFrames.length > 0 && (
+                        <MiniTimingBar
+                          frames={liveFrames}
+                          index={liveFrames.length - 1}
+                          live
+                          onIndex={() => {}}
+                          onOpenFullTiming={() => {
+                            const firstTarget = view.selected_station || graphProject.stations[0]?.station;
+                            if (firstTarget) {
+                              enter(firstTarget);
+                              setRuntimeDebugDrawer(true);
+                              setView((prev) => ({ ...prev, analysisMode: "timing" }));
+                            }
+                          }}
+                        />
+                      )}
+                    </>
+                  )
                 ) : (
                   <div className="bp-empty">
                     当前项目尚未生成可执行工站，请先在「① 需求与资料」生成蓝图并在第 ④ 步生成博途工程。
@@ -3009,6 +3349,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             )}
             {hasFlowTuner && (!currentStep || editorMode === "flow") ? (
               <FlowNodeTuner
+                projectId={project.project_id}
                 station={currentStation}
                 initialNodeId={tunerNodeId || undefined}
                 busy={busy}
@@ -3030,6 +3371,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     setDockTab("chat");
                   })
                 }
+                onSavedTemplate={(tplName) => setNotice(`已将 ${currentStation.station} 保存为自定义模板「${tplName}」`)}
                 onSwitchRawEditor={() => setEditorMode("raw")}
               />
             ) : currentStep ? (
@@ -3065,6 +3407,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             hasBlueprint={hasEffectiveBlueprint}
             activeStep={activeStep}
             busy={busy}
+            error={error}
             specHash={project.spec_hash}
             llmStatus={llmStatus}
             onRefreshLlm={() => void run(refreshLlmStatus)}
@@ -3075,12 +3418,18 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             }}
             intakeSession={intakeSession}
             intakeAnalysis={intakeAnalysis}
+            pendingIntakeMessage={pendingIntakeMessage}
             onIntakeTurn={(msg, opts) => void run(() => handleIntakeTurn(msg, opts))}
             onResetIntake={() => void run(handleResetIntake)}
             onGenerateFromIntake={() => void run(handleGenerateFromIntake)}
             canGenerateFromIntake={canGenerateFromIntake}
             conversations={conversations}
             activeConversation={conversation}
+            pendingUserMessage={
+              pendingUserMessage && conversation && pendingUserMessage.chatId === conversation.id
+                ? pendingUserMessage.text
+                : ""
+            }
             currentScopeLabel={currentScopeLabel}
             currentViewScope={currentViewScope}
             showClosedConversations={showClosedConversations}
@@ -3095,6 +3444,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             prompt={prompt}
             onPromptChange={setPrompt}
             onSubmitPrompt={submitPrompt}
+            quickPrompts={quickPrompts}
             proposal={proposal}
             conflict={conflict}
             rebasedFrom={rebasedFrom}
@@ -3110,11 +3460,34 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             onCancelPlan={() => void run(() => makeProposal({ kind: "cancel_plan" }))}
             activeClarify={activeClarify}
             activeCandidates={activeCandidates}
-            onSelectCandidate={(station, step) =>
-              void run(() =>
-                makeProposal({ kind: "step", station, step, prompt }),
-              )
-            }
+            onSelectCandidate={(station, step) => {
+              const latestUserPrompt =
+                prompt.trim() ||
+                [...(conversation?.messages || [])]
+                  .reverse()
+                  .find((m) => m.role === "user" && m.text.trim() && m.text.trim() !== "step")
+                  ?.text.trim() ||
+                "";
+              const nextPrompt = latestUserPrompt
+                ? `针对 ${station} 步 ${step} 继续处理：${latestUserPrompt}`
+                : `调整 ${station} 步 ${step}`;
+              const activeChatId = conversation?.id || "";
+              if (activeChatId) setPendingUserMessage({ chatId: activeChatId, text: nextPrompt });
+              void run(async () => {
+                try {
+                  await makeProposal({
+                    kind: "nl",
+                    station,
+                    step,
+                    prompt: nextPrompt,
+                    use_llm: true,
+                    require_llm: true,
+                  });
+                } finally {
+                  setPendingUserMessage(null);
+                }
+              });
+            }}
             onLocateStep={(station, step) => openStep(station, step)}
             onScopeReview={(choice) => void run(() => makeProposal({ kind: "review_scope", choice }))}
             onCloseReview={() => void run(() => makeProposal({ kind: "close_review" }))}
@@ -3130,6 +3503,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         open={flowModalOpen}
         busy={busy}
         stations={graphProject.stations}
+        initialMode={flowModalDefaults?.mode}
+        initialTargetStation={flowModalDefaults?.targetStation}
+        initialNodeName={flowModalDefaults?.nodeName}
         onClose={() => setFlowModalOpen(false)}
         onSubmit={(op) =>
           void run(async () => {

@@ -147,3 +147,251 @@ def test_intake_api_endpoints_and_reset(monkeypatch: pytest.MonkeyPatch) -> None
     reset = client.delete(f"/api/v1/plc/af-workspace/projects/{pid}/blueprint/intake")
     assert reset.status_code == 200
     assert reset.json()["data"]["session"]["turn_count"] == 0
+
+
+def test_intake_auto_repairs_internal_workflow_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = {"model": "deepseek-test", "api_key": "k", "base_url": "https://api.deepseek.com/v1"}
+    monkeypatch.setattr(blueprint_intake, "llm_settings", lambda: dummy)
+    monkeypatch.setattr(blueprint_nl, "llm_settings", lambda: dummy)
+    monkeypatch.setattr("gateway.app.services.plc.blueprint_synthesizer.llm_settings", lambda: None)
+
+    broken_group = [
+        {
+            "id": "tool_dock",
+            "name": "工具位",
+            "devices": [{"id": "ToolPresent", "label": "工具在位", "driver": "digital_sensor"}],
+            "instances": [{"id": "ST01", "name": "工具位1", "number": 1, "key": 1}],
+        },
+        {
+            "id": "robot",
+            "name": "机器人",
+            "devices": [
+                {"id": "Robot", "label": "KUKA机器人", "driver": "robot_job"},
+                {"id": "ClampValve", "label": "快换阀", "driver": "valve_1sol"},
+            ],
+            "instances": [{"id": "ST02", "name": "机器人单元", "number": 2, "key": None, "io": {"Robot": [None], "ClampValve": [None, None]}}],
+        },
+        {
+            "id": "job_device",
+            "name": "作业设备",
+            "devices": [{"id": "JobDevice", "label": "作业设备", "driver": "process_device"}],
+            "instances": [{"id": "ST03", "name": "作业设备单元", "number": 3, "key": None}],
+        },
+    ]
+    broken_ops = [
+        {"group": "tool_dock", "action": "all_on", "devices": ["ToolPresent"], "label": "工具在位"},
+        {"group": "robot", "action": "pick", "devices": ["Robot"], "label": "取工具"},
+        {"group": "robot", "action": "lock_ack", "devices": ["Robot", "ClampValve"], "label": "夹紧工具并回执"},
+        {"group": "robot", "action": "run", "devices": ["Robot"], "label": "作业"},
+        {"group": "robot", "action": "release_ack", "devices": ["Robot", "ClampValve"], "label": "松开并回执"},
+        {"group": "robot", "action": "place", "devices": ["Robot"], "label": "放回工具"},
+    ]
+    fixed_ops = [
+        broken_ops[0],
+        broken_ops[1],
+        broken_ops[2],
+        {
+            "group": "job_device",
+            "action": "invoke",
+            "devices": ["JobDevice"],
+            "command": "Start",
+            "arguments": {"job": 1},
+            "requires": {"Ready": True},
+            "feedback": {"Done": True},
+            "timeout_ms": 10000,
+            "label": "启动作业设备",
+        },
+        broken_ops[3],
+        broken_ops[5],
+        broken_ops[4],
+    ]
+
+    calls = iter([
+        json.dumps({
+            "assistant_reply": "整理完成。",
+            "spec_patch": {
+                "project_summary": "自修复测试",
+                "structure": "process",
+                "safety": {"fault_reaction": "abort"},
+                "stations": broken_group,
+                "workflow": {"selector": "JobNo", "groups": broken_group, "operations": broken_ops},
+            },
+            "blocking_gaps": [],
+            "assumptions": [],
+            "ready_to_generate": True,
+        }),
+        json.dumps({
+            "spec_patch": {
+                "workflow": {"selector": "JobNo", "groups": broken_group, "operations": fixed_ops},
+            }
+        }),
+    ])
+    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", lambda *args, **kwargs: (next(calls), {}))
+
+    proj = bp.create_project("Workflow自修测试")
+    res = bp.intake_turn(proj["project_id"], "按作业号去拿工具并执行作业再放回")
+    assert res["status"] == "ready"
+    assert res["session"]["ready_to_generate"] is True
+    assert res["preview_analysis"] is not None
+    assert res["session"]["blocking_gaps"] == []
+
+
+def test_deterministic_fast_repair_converges_without_extra_llm_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = {"model": "deepseek-test", "api_key": "k", "base_url": "https://api.deepseek.com/v1"}
+    monkeypatch.setattr(blueprint_intake, "llm_settings", lambda: dummy)
+    monkeypatch.setattr(blueprint_nl, "llm_settings", lambda: dummy)
+    monkeypatch.setattr("gateway.app.services.plc.blueprint_synthesizer.llm_settings", lambda: None)
+
+    groups = [
+        {
+            "id": "tool_dock",
+            "name": "工具休息工位",
+            "devices": [{"id": "ToolPresent", "label": "工具在位检测", "driver": "digital_sensor"}],
+            "instances": [
+                {"id": "ST01", "name": "工位1", "number": 1, "key": 1, "io": {"ToolPresent": [None]}},
+                {"id": "ST02", "name": "工位2", "number": 2, "key": 2, "io": {"ToolPresent": [None]}},
+            ],
+        },
+        {
+            "id": "robot",
+            "name": "机器人",
+            "devices": [
+                {"id": "Robot", "label": "KUKA机器人", "driver": "robot_job"},
+                {"id": "ClampValve", "label": "快换夹紧/松开阀", "driver": "valve_1sol"},
+            ],
+            "instances": [{"id": "ST03", "name": "机器人单元", "number": 3, "key": None, "io": {"ClampValve": [None, None]}}],
+        },
+        {
+            "id": "job_device",
+            "name": "作业设备",
+            "devices": [{"id": "JobDevice", "label": "工具侧作业设备", "driver": "process_device"}],
+            "instances": [{"id": "ST04", "name": "作业设备单元", "number": 4, "key": None, "io": {"JobDevice": [None]}}],
+        },
+    ]
+    swapped_ops = [
+        {"group": "tool_dock", "action": "all_on", "devices": ["ToolPresent"], "label": "工具在位"},
+        {"group": "robot", "action": "pick", "devices": ["Robot"], "label": "取工具"},
+        {"group": "robot", "action": "lock_ack", "devices": ["Robot", "ClampValve"], "label": "夹紧工具并回执"},
+        {
+            "group": "job_device",
+            "action": "invoke",
+            "devices": ["JobDevice"],
+            "command": "Start",
+            "arguments": {"job": "JobNo"},
+            "requires": {"Ready": True},
+            "feedback": {"Done": True},
+            "timeout_ms": 30000,
+            "label": "启动作业设备",
+        },
+        {"group": "robot", "action": "run", "devices": ["Robot"], "label": "作业"},
+        {"group": "robot", "action": "release_ack", "devices": ["Robot", "ClampValve"], "label": "松开工具并回执"},
+        {"group": "robot", "action": "place", "devices": ["Robot"], "label": "放回工具"},
+    ]
+
+    llm_call_count = 0
+
+    def fake_llm(*args, **kwargs):
+        nonlocal llm_call_count
+        llm_call_count += 1
+        return (
+            json.dumps({
+                "assistant_reply": "梳理完成。",
+                "spec_patch": {
+                    "project_summary": "双工位取工具测试",
+                    "structure": "process",
+                    "safety": {"fault_reaction": "abort"},
+                    "stations": groups,
+                    "workflow": {"selector": "JobNo", "groups": groups, "operations": swapped_ops},
+                },
+                "blocking_gaps": [],
+                "assumptions": [],
+                "ready_to_generate": True,
+            }),
+            {},
+        )
+
+    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", fake_llm)
+    proj = bp.create_project("确定性快修测试")
+    res = bp.intake_turn(proj["project_id"], "按作业号去拿工具并执行作业再放回")
+    assert llm_call_count == 1
+    assert res["status"] == "ready"
+    assert res["session"]["ready_to_generate"] is True
+    assert res["session"]["blocking_gaps"] == []
+    assert res["preview_analysis"] is not None
+    fixed_actions = [op["action"] for op in res["session"]["spec"]["workflow"]["operations"]]
+    assert fixed_actions[-2:] == ["place", "release_ack"]
+
+
+def test_intake_workflow_two_round_carry_forward_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = {"model": "deepseek-test", "api_key": "k", "base_url": "https://api.deepseek.com/v1"}
+    monkeypatch.setattr(blueprint_intake, "llm_settings", lambda: dummy)
+    monkeypatch.setattr(blueprint_nl, "llm_settings", lambda: dummy)
+    monkeypatch.setattr("gateway.app.services.plc.blueprint_synthesizer.llm_settings", lambda: None)
+
+    groups = [
+        {
+            "id": "tool_dock",
+            "name": "工具休息工位",
+            "devices": [{"id": "ToolPresent", "label": "工具在位检测", "driver": "digital_sensor"}],
+            "instances": [
+                {"id": "ST01", "name": "工位1", "number": 1, "key": 1},
+                {"id": "ST02", "name": "工位2", "number": 2, "key": 2},
+            ],
+        },
+        {
+            "id": "job_device",
+            "name": "作业设备",
+            "devices": [{"id": "JobDevice", "label": "作业设备", "driver": "process_device"}],
+            "instances": [{"id": "ST03", "name": "作业设备单元", "number": 3, "key": None}],
+        },
+    ]
+    base_op = {"group": "tool_dock", "action": "all_on", "devices": ["ToolPresent"], "label": "等待工具在位"}
+    bad_invoke = {
+        "group": "job_device",
+        "action": "invoke",
+        "devices": ["JobDevice"],
+        "command": "Start",
+        "arguments": {"job": "bad_param"},
+        "requires": {"Ready": True},
+        "feedback": {"Done": True},
+        "timeout_ms": 10000,
+        "label": "启动作业设备",
+    }
+    good_invoke = {**bad_invoke, "arguments": {"job": "JobNo"}}
+
+    responses = iter([
+        # Main turn: missing JobDevice op altogether
+        json.dumps({
+            "assistant_reply": "整理完成。",
+            "spec_patch": {
+                "project_summary": "多轮递进修复测试",
+                "structure": "process",
+                "safety": {"fault_reaction": "abort"},
+                "stations": groups,
+                "workflow": {"selector": "JobNo", "groups": groups, "operations": [base_op]},
+            },
+            "blocking_gaps": [],
+            "assumptions": [],
+            "ready_to_generate": True,
+        }),
+        # Repair Round 1: adds JobDevice op, but with bad argument string
+        json.dumps({
+            "spec_patch": {
+                "workflow": {"selector": "JobNo", "groups": groups, "operations": [base_op, bad_invoke]},
+            }
+        }),
+        # Repair Round 2: fixes argument using Round 1's carried-forward error
+        json.dumps({
+            "spec_patch": {
+                "workflow": {"selector": "JobNo", "groups": groups, "operations": [base_op, good_invoke]},
+            }
+        }),
+    ])
+    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", lambda *args, **kwargs: (next(responses), {}))
+
+    proj = bp.create_project("递进修复测试")
+    res = bp.intake_turn(proj["project_id"], "按作业号检查工位并启动作业设备")
+    assert res["status"] == "ready"
+    assert res["session"]["ready_to_generate"] is True
+    assert res["session"]["blocking_gaps"] == []
+    assert res["preview_analysis"] is not None

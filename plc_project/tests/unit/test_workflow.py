@@ -280,3 +280,149 @@ def test_interview_contract_uses_late_rows_and_rejects_stale_regeneration(tmp_pa
     with pytest.raises(SpecError, match="点表"):
         projects.generate_blueprint(pid, "", use_llm=False)
     assert projects.read_project(pid)["spec_hash"] == result["spec_hash"]
+
+
+def test_pure_null_io_placeholders_and_valve_1sol_lock_ack_compile_cleanly():
+    from plc_engine.af.station.emit import compile_workspace
+
+    groups = [
+        {
+            "id": "tool_dock",
+            "name": "工具休息工位",
+            "devices": [
+                {"id": "ToolPresent", "label": "工具在位检测", "driver": "digital_sensor"},
+                {"id": "ToolId", "label": "工具ID识别", "driver": "tool_id_pins"},
+            ],
+            "instances": [
+                {"id": "ST01", "name": "工具休息工位1", "number": 1, "key": 1, "io": {"ToolPresent": [None], "ToolId": [None, None, None]}},
+                {"id": "ST02", "name": "工具休息工位2", "number": 2, "key": 2, "io": {"ToolPresent": [None], "ToolId": [None, None, None]}},
+            ],
+        },
+        {
+            "id": "robot",
+            "name": "机器人",
+            "devices": [
+                {"id": "Robot", "label": "KUKA机器人", "driver": "robot_job"},
+                {"id": "ClampValve", "label": "快换夹紧/松开阀", "driver": "valve_1sol"},
+            ],
+            "instances": [
+                {"id": "ST03", "name": "机器人单元", "number": 3, "key": None, "io": {"Robot": [None], "ClampValve": [None, None]}},
+            ],
+        },
+        {
+            "id": "job_device",
+            "name": "作业设备",
+            "devices": [{"id": "JobDevice", "label": "工具侧作业设备", "driver": "process_device"}],
+            "instances": [{"id": "ST04", "name": "作业设备单元", "number": 4, "key": None, "io": {"JobDevice": [None]}}],
+        },
+    ]
+    ops = [
+        {"group": "tool_dock", "action": "all_on", "devices": ["ToolPresent"], "label": "等待工具在位"},
+        {"group": "tool_dock", "action": "identify", "devices": ["ToolId"], "label": "识别工具编号"},
+        {"group": "robot", "action": "pick", "devices": ["Robot"], "label": "取工具"},
+        {"group": "robot", "action": "lock_ack", "devices": ["Robot", "ClampValve"], "label": "夹紧工具并回执"},
+        {
+            "group": "job_device",
+            "action": "invoke",
+            "devices": ["JobDevice"],
+            "command": "Start",
+            "arguments": {"job": 1},
+            "requires": {"Ready": True},
+            "feedback": {"Done": True},
+            "timeout_ms": 10000,
+            "label": "启动作业设备",
+        },
+        {"group": "robot", "action": "run", "devices": ["Robot"], "label": "执行作业"},
+        {"group": "robot", "action": "place", "devices": ["Robot"], "label": "放回工具"},
+        {"group": "robot", "action": "release_ack", "devices": ["Robot", "ClampValve"], "label": "松开工具并回执"},
+    ]
+    spec = {
+        "structure": "process",
+        "safety": {"fault_reaction": "abort"},
+        "stations": groups,
+        "workflow": {"selector": "JobNo", "groups": groups, "operations": ops},
+    }
+    res = synth.synthesize_blueprint(
+        "ToolCell",
+        "按作业号取工具并作业",
+        facts={"io_entries": []},
+        plan_override=preview(spec, {"io_entries": []})["plan"],
+        use_llm=False,
+    )
+    ws = Workspace.from_files(res["files"])
+    comp = compile_workspace(ws)
+    assert len(comp.blocks) > 0
+
+
+def test_invoke_accepts_host_job_ref_and_rejects_arbitrary_strings() -> None:
+    from plc_engine.af.station.emit import compile_workspace
+
+    groups = [
+        {
+            "id": "job_device",
+            "name": "作业设备",
+            "devices": [{"id": "JobDevice", "label": "工具侧作业设备", "driver": "process_device"}],
+            "instances": [{"id": "ST01", "name": "作业设备单元", "number": 1, "key": None, "io": {"JobDevice": [None]}}],
+        }
+    ]
+    for job_arg in ("JobNo", "Host.JobNo"):
+        spec = {
+            "structure": "process",
+            "safety": {"fault_reaction": "abort"},
+            "stations": groups,
+            "workflow": {
+                "selector": "none",
+                "groups": groups,
+                "operations": [
+                    {
+                        "group": "job_device",
+                        "action": "invoke",
+                        "devices": ["JobDevice"],
+                        "command": "Start",
+                        "arguments": {"job": job_arg},
+                        "requires": {"Ready": True},
+                        "feedback": {"Done": True},
+                        "timeout_ms": 10000,
+                        "label": "启动作业设备",
+                    }
+                ],
+            },
+        }
+        res = synth.synthesize_blueprint(
+            "HostJobRef",
+            "启动作业设备执行上位机下发作业号",
+            facts={"io_entries": []},
+            plan_override=preview(spec, {"io_entries": []})["plan"],
+            use_llm=False,
+        )
+        assert "Host.JobNo" in res["files"]["stations/T01.yaml"]
+        assert "ActiveJobNo" in res["files"]["stations/ST00.yaml"]
+        ws = Workspace.from_files(res["files"])
+        comp = compile_workspace(ws)
+        assert len(comp.blocks) > 0
+
+    bad_spec = {
+        "structure": "process",
+        "safety": {"fault_reaction": "abort"},
+        "stations": groups,
+        "workflow": {
+            "selector": "none",
+            "groups": groups,
+            "operations": [
+                {
+                    "group": "job_device",
+                    "action": "invoke",
+                    "devices": ["JobDevice"],
+                    "command": "Start",
+                    "arguments": {"job": "not_a_host_var"},
+                    "requires": {"Ready": True},
+                    "feedback": {"Done": True},
+                    "timeout_ms": 10000,
+                    "label": "启动作业设备",
+                }
+            ],
+        },
+    }
+    with pytest.raises(SpecError):
+        preview(bad_spec, {"io_entries": []})
+

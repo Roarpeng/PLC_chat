@@ -69,6 +69,7 @@ export interface BlueprintChatDockProps {
   hasBlueprint: boolean;
   activeStep: DockStepId;
   busy: boolean;
+  error?: string;
   specHash: string;
   llmStatus?: LlmStatus | null;
   onRefreshLlm: () => void;
@@ -78,6 +79,7 @@ export interface BlueprintChatDockProps {
   onIntakePromptChange: (value: string) => void;
   intakeSession: IntakeSession | null;
   intakeAnalysis: BlueprintAnalysis | null;
+  pendingIntakeMessage?: string;
   onIntakeTurn: (message: string, selectedOptions?: Record<string, string>) => void;
   onResetIntake: () => void;
   onGenerateFromIntake?: () => void;
@@ -86,6 +88,7 @@ export interface BlueprintChatDockProps {
   // 建站后：多议题工程对话
   conversations: ExtendedBlueprintConversation[];
   activeConversation: ExtendedBlueprintConversation | null;
+  pendingUserMessage?: string;
   currentScopeLabel: string;
   currentViewScope: BlueprintConversation["scope"];
   showClosedConversations: boolean;
@@ -100,6 +103,7 @@ export interface BlueprintChatDockProps {
   prompt: string;
   onPromptChange: (value: string) => void;
   onSubmitPrompt: () => void;
+  quickPrompts?: string[];
   proposal: ExtendedBlueprintProposal | null;
   conflict: ConflictState | null;
   rebasedFrom: {
@@ -132,6 +136,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
     hasBlueprint,
     activeStep,
     busy,
+    error,
     specHash,
     llmStatus,
     onRefreshLlm,
@@ -139,12 +144,14 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
     onIntakePromptChange,
     intakeSession,
     intakeAnalysis,
+    pendingIntakeMessage,
     onIntakeTurn,
     onResetIntake,
     onGenerateFromIntake,
     canGenerateFromIntake,
     conversations,
     activeConversation,
+    pendingUserMessage,
     currentScopeLabel,
     currentViewScope,
     showClosedConversations,
@@ -157,6 +164,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
     prompt,
     onPromptChange,
     onSubmitPrompt,
+    quickPrompts,
     proposal,
     conflict,
     rebasedFrom,
@@ -219,6 +227,10 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [
     hasBlueprint,
+    busy,
+    error,
+    pendingIntakeMessage,
+    pendingUserMessage,
     intakeSession?.messages?.length,
     activeConversation?.id,
     activeConversation?.messages?.length,
@@ -324,7 +336,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
             </div>
           )}
 
-          {(intakeSession?.messages || []).length === 0 ? (
+          {(intakeSession?.messages || []).length === 0 && !pendingIntakeMessage && !busy ? (
             <div className="bp-chat-empty">
               描述设备组成、工位动作顺序、互锁与完成条件。系统会先逐轮核对缺口，确认后再生成蓝图。
             </div>
@@ -353,7 +365,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
                       {explainIntake(gap.reason)}
                     </div>
                   )}
-                  {gap.options.length > 0 && (
+                  {gap.options.length > 0 ? (
                     <div className="bp-clarify-options">
                       {gap.options.map((opt) => (
                         <button
@@ -370,7 +382,24 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
                         </button>
                       ))}
                     </div>
-                  )}
+                  ) : gap.id === "workflow" ? (
+                    <div className="bp-clarify-options">
+                      <button
+                        type="button"
+                        className="bp-opt-btn"
+                        disabled={busy || llmUnconfigured}
+                        onClick={() =>
+                          onIntakeTurn(
+                            "请根据已确认的全部工艺要求自动修正当前工序结构冲突（对齐设备驱动、补全未参与动作的设备或清理冗余占位组），使工序预检通过。",
+                            {},
+                          )
+                        }
+                      >
+                        <strong>{busy ? "正在整理并修复工序…" : "自动整理并修复工序"}</strong>
+                        <span>按已确认需求重新梳理内部设备动作与引脚占位</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -390,7 +419,32 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
               </div>
             </div>
           )}
+
+          {pendingIntakeMessage && (
+            <div className="bp-chat-msg is-user is-pending">
+              <div className="bp-chat-msg__meta">
+                <strong>你</strong>
+                <span>发送中</span>
+              </div>
+              <div className="bp-chat-msg__body">{pendingIntakeMessage}</div>
+            </div>
+          )}
+
+          {busy && (
+            <div className="bp-chat-msg is-assistant is-pending" role="status" aria-live="polite">
+              <div className="bp-chat-msg__meta">
+                <strong>工艺助手</strong>
+              </div>
+              <div className="bp-chat-msg__body">正在分析工艺并校验工序结构，请稍候…</div>
+            </div>
+          )}
         </div>
+
+        {error && (
+          <div className="bp-error" role="alert" style={{ margin: "0 12px 8px" }}>
+            {error}
+          </div>
+        )}
 
         <div className="bp-chat-input">
           <div className="bp-chat-input__status">
@@ -453,6 +507,21 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
   const activeSummary = activeConversation
     ? summarizeConversationBadges(activeConversation, specHash)
     : { hasDraft: false, stale: false, closed: false };
+
+  const validCandidates = activeCandidates.filter(
+    (item) =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof item.station === "string" &&
+      item.station.trim().length > 0,
+  );
+  const showEmptyHint =
+    (!activeConversation || activeConversation.messages.length === 0) &&
+    !proposal &&
+    !pendingUserMessage &&
+    !busy &&
+    !activeClarify &&
+    validCandidates.length === 0;
 
   return (
     <section className="bp-chat-dock" aria-label="工程多对话助手">
@@ -672,15 +741,18 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
       )}
 
       <div className="bp-chat-thread" ref={threadRef}>
-        {(!activeConversation || activeConversation.messages.length === 0) && !proposal ? (
+        {showEmptyHint ? (
           <div className="bp-chat-empty">
             <p>围绕「{currentScopeLabel}」描述你想调整的控制逻辑，系统会先生成草案与差异预览。</p>
             <div className="bp-chip-row">
-              {[
-                "将当前等待稳定时间改为 500ms",
-                "为当前工站补充超时报警分支",
-                "检查站间互锁与释放条件",
-              ].map((sample) => (
+              {(quickPrompts && quickPrompts.length > 0
+                ? quickPrompts
+                : [
+                    "将当前等待稳定时间改为 500ms",
+                    "为当前工站补充超时报警分支",
+                    "检查站间互锁与释放条件",
+                  ]
+              ).map((sample) => (
                 <button
                   key={sample}
                   type="button"
@@ -709,6 +781,25 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
               <div className="bp-chat-msg__body">{explain(msg.text)}</div>
             </div>
           ))
+        )}
+
+        {pendingUserMessage && (
+          <div className="bp-chat-msg is-user is-pending">
+            <div className="bp-chat-msg__meta">
+              <strong>你</strong>
+              <span>发送中</span>
+            </div>
+            <div className="bp-chat-msg__body">{pendingUserMessage}</div>
+          </div>
+        )}
+
+        {busy && (
+          <div className="bp-chat-msg is-assistant is-pending" role="status" aria-live="polite">
+            <div className="bp-chat-msg__meta">
+              <strong>工程助手</strong>
+            </div>
+            <div className="bp-chat-msg__body">正在理解需求并规划蓝图修改，请稍候…</div>
+          </div>
         )}
 
         {activeClarify?.review && (
@@ -759,8 +850,12 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
 
         {activeClarify && !activeClarify.review && (
           <div className="bp-clarify-card" role="status" aria-label="需要补充理解的细节">
-            {activeClarify.understood_summary && (
+            {activeClarify.understood_summary ? (
               <div>{explain(activeClarify.understood_summary)}</div>
+            ) : (
+              !(activeClarify.questions || []).length &&
+              !(activeClarify.unmapped_clauses || []).length &&
+              activeClarify.message && <div>{explain(activeClarify.message)}</div>
             )}
             {(activeClarify.unmapped_clauses || []).length > 0 && (
               <div className="bp-clarify-warn">
@@ -778,17 +873,45 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
           </div>
         )}
 
-        {activeCandidates.length > 0 && (
+        {validCandidates.length > 0 && (
           <div className="bp-candidates" aria-label="歧义候选目标">
             <p>存在多个匹配路径，请选择目标生成草案：</p>
-            {activeCandidates.map((item) => (
-              <div key={`${item.station}:${item.step}`} className="bp-candidate-row">
-                <div>
+            {validCandidates.map((item) => (
+              <div key={`${item.station}:${item.step ?? 0}`} className="bp-candidate-row">
+                <div className="bp-candidate-info">
                   <strong>
-                    {item.call_path ? `${item.call_path} · ` : ""}
-                    {stationText(item.station)} · 步 {item.step} · {item.name}
+                    {item.station_name || stationText(item.station)}（{item.station}）
+                    {item.step !== undefined && item.step !== null ? ` · 步 ${item.step}` : ""}
+                    {item.name ? ` · ${item.name}` : ""}
                   </strong>
-                  {item.behavior_diff && <div className="bp-muted">{item.behavior_diff}</div>}
+                  {item.call_path && (
+                    <div className="bp-candidate-meta">{explain(item.call_path)}</div>
+                  )}
+                  {(item.wait || item.actions || item.timeout_ms != null) && (
+                    <div className="bp-candidate-detail">
+                      {item.wait && (
+                        <div>
+                          <span>等待条件：</span>
+                          <code>{item.wait}</code>
+                        </div>
+                      )}
+                      {item.actions && (
+                        <div>
+                          <span>当前动作：</span>
+                          <code>{item.actions}</code>
+                        </div>
+                      )}
+                      {item.timeout_ms != null && (
+                        <div>
+                          <span>超时时间：</span>
+                          <code>{item.timeout_ms} ms</code>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(item.behavior_diff || item.reason) && (
+                    <div className="bp-muted">{explain(item.behavior_diff || item.reason || "")}</div>
+                  )}
                 </div>
                 <div className="bp-card__actions">
                   <button type="button" onClick={() => onLocateStep(item.station, item.step)}>
@@ -888,6 +1011,12 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
           </section>
         )}
       </div>
+
+      {error && (
+        <div className="bp-error" role="alert" style={{ margin: "0 12px 8px" }}>
+          {error}
+        </div>
+      )}
 
       <div className="bp-chat-input">
         <div className="bp-chat-input__head">

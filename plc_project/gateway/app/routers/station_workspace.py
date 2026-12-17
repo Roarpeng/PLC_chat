@@ -216,14 +216,83 @@ class FlowTemplatePreviewIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class CustomFlowTemplateIn(BaseModel):
+    id: str = ""
+    name: str = Field(min_length=1, max_length=120)
+    short_badge: str = Field(default="CUSTOM v1", max_length=32)
+    category: str = Field(default="自定义工位模板", max_length=60)
+    description: str = Field(default="", max_length=500)
+    base_template_id: str = "std.pick_place_station"
+    keywords: list[str] | str = Field(default_factory=list)
+    default_profile: dict[str, Any] = Field(default_factory=dict)
+    default_params: dict[str, Any] = Field(default_factory=dict)
+    default_hooks: dict[str, Any] = Field(default_factory=dict)
+
+
+class SaveStationAsTemplateIn(BaseModel):
+    name: str = Field(default="", max_length=120)
+    short_badge: str = Field(default="CUSTOM v1", max_length=32)
+    description: str = Field(default="", max_length=500)
+    keywords: list[str] | str = Field(default_factory=list)
+
+
 @router.get("/flow-templates")
-def get_flow_templates() -> dict[str, Any]:
-    return _response({"templates": flow_template_service.list_flow_templates()})
+def get_flow_templates(include_subflows: bool = False) -> dict[str, Any]:
+    return _response({"templates": flow_template_service.list_flow_templates(include_subflows=include_subflows)})
+
+
+@router.get("/flow-templates/custom")
+def get_custom_flow_templates() -> dict[str, Any]:
+    return _response({"templates": flow_template_service.list_custom_templates()})
+
+
+@router.post("/flow-templates/custom")
+def create_custom_flow_template(body: CustomFlowTemplateIn) -> dict[str, Any]:
+    try:
+        return _response({"template": flow_template_service.create_custom_template(body.model_dump())})
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.put("/flow-templates/custom/{template_id}")
+def update_custom_flow_template(template_id: str, body: CustomFlowTemplateIn) -> dict[str, Any]:
+    try:
+        return _response({"template": flow_template_service.update_custom_template(template_id, body.model_dump())})
+    except SpecError as exc:
+        status = 404 if exc.code == "dangling_ref" else 422
+        raise _blueprint_error(exc, status) from exc
+
+
+@router.delete("/flow-templates/custom/{template_id}")
+def delete_custom_flow_template(template_id: str) -> dict[str, Any]:
+    try:
+        return _response(flow_template_service.delete_custom_template(template_id))
+    except SpecError as exc:
+        status = 404 if exc.code == "dangling_ref" else 422
+        raise _blueprint_error(exc, status) from exc
+
+
+@router.post("/projects/{project_id}/stations/{station_id}/save-as-template")
+def save_station_as_flow_template(
+    project_id: str,
+    station_id: str,
+    body: SaveStationAsTemplateIn,
+) -> dict[str, Any]:
+    try:
+        rec = bp.read_project(project_id)
+        tpl = flow_template_service.save_station_as_custom_template(
+            rec.get("files") or {},
+            station_id,
+            body.model_dump(),
+        )
+        return _response({"template": tpl})
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
 
 
 @router.post("/flow-templates/match")
-def match_flow_templates(body: FlowTemplateMatchIn) -> dict[str, Any]:
-    return _response(flow_template_service.match_flow_templates(body.name, body.prompt))
+def match_flow_templates(body: FlowTemplateMatchIn, include_subflows: bool = False) -> dict[str, Any]:
+    return _response(flow_template_service.match_flow_templates(body.name, body.prompt, include_subflows=include_subflows))
 
 
 @router.post("/flow-templates/preview")
@@ -807,6 +876,7 @@ class BlueprintGenerateIn(BaseModel):
     answers: dict[str, Any] = Field(default_factory=dict)
     plan: dict[str, Any] | None = None
     auto_bind_io: bool = True
+    auto_apply_flow_templates: bool = False
     use_llm: bool = True
     require_llm: bool = False
     assumptions: list[dict[str, Any]] | None = None
@@ -880,6 +950,7 @@ def generate_blueprint_craft(project_id: str, body: BlueprintGenerateIn) -> dict
                 answers=body.answers,
                 plan_override=body.plan,
                 auto_bind_io=body.auto_bind_io,
+                auto_apply_flow_templates=body.auto_apply_flow_templates,
                 use_llm=body.use_llm,
                 require_llm=body.require_llm,
                 assumptions=body.assumptions,

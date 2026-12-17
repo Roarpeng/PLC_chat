@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import {CaptureQuality} from "./CaptureQuality";
+import { buildStationDesignTiming } from "./cellTimelineModel";
 import {
   blueprintApi,
   type BlueprintView,
@@ -54,6 +55,8 @@ type Props = {
   index: number;
   liveFrames: Frame[];
   live: boolean;
+  canvasSlot?: ReactNode;
+  onOpenCellProcess?: () => void;
   selectReplay: (value: ReplayComparePayload | null, index: number) => void;
   onIndex: (n: number) => void;
   onView: (patch: Partial<BlueprintView>) => void;
@@ -63,7 +66,6 @@ type Props = {
   onBack?: () => void;
 };
 const modes = [
-  ["process", "工艺"],
   ["logic", "逻辑"],
   ["timing", "时序"],
 ] as const;
@@ -324,7 +326,8 @@ export function DeviceAnalysis(props: Props) {
     onEdit,
   } = props;
   const sid = st.station,
-    mode = view.analysisMode === "wiring" ? "process" : view.analysisMode || "process";
+    mode: "logic" | "timing" = view.analysisMode === "timing" ? "timing" : "logic",
+    logicSubMode: "sfc" | "canvas" = view.stationLogicMode === "canvas" && props.canvasSlot ? "canvas" : "sfc";
   const [records, setRecords] = useState<Summary[]>([]);
   const [failure, fail] = useState("");
   const [pending, busy] = useState(false);
@@ -359,12 +362,29 @@ export function DeviceAnalysis(props: Props) {
     st.steps.find((s) => s.step === st.initial_step) ??
     st.steps[0];
   const group = entries.find((g) => g.steps.includes(step)) ?? entries[0];
+  const groupFlowNode = useMemo(() => {
+    if (!group) return null;
+    const fns = st.flow_nodes || [];
+    return (
+      fns.find((fn) =>
+        group.steps.some((s) => s.step >= fn.step_range[0] && s.step <= fn.step_range[1] && s.step !== 999),
+      ) || null
+    );
+  }, [st.flow_nodes, group]);
+  const designTiming = useMemo(
+    () => (group ? buildStationDesignTiming(project, st, group) : null),
+    [project, st, group],
+  );
   const focus = (step: number) => {
     setFollow(false);
     setSelected("");
     onView({ selected_step: step });
   };
   const available = !!frame;
+  const [timingSource, setTimingSource] = useState<"design" | "replay">(available ? "replay" : "design");
+  useEffect(() => {
+    setTimingSource(available ? "replay" : "design");
+  }, [available, sid]);
   const change = (n: number) => {
     const next = Math.max(0, Math.min(frames.length - 1, n));
     if (live) freeze(frames[next]?.scan ?? null);
@@ -509,7 +529,38 @@ export function DeviceAnalysis(props: Props) {
       if (seq === latest.current) busy(false);
     }
   }
-  if (!step || !group) return <p>此工站还没有可执行步骤。</p>;
+  if (!step || !group) {
+    if (mode === "logic" && logicSubMode === "canvas" && props.canvasSlot) {
+      return (
+        <section className="da da-full" ref={root} aria-label="设备执行分析">
+          <div className="da-bar">
+            <div className="da-modes" role="group" aria-label="设备分析视图">
+              {modes.map(([id, title]) => (
+                <button key={id} aria-pressed={id === mode} onClick={() => onView({ analysisMode: id })}>
+                  {title}
+                </button>
+              ))}
+            </div>
+            <div className="da-submodes" role="group" aria-label="逻辑视图模式">
+              <button type="button" aria-pressed={false} onClick={() => onView({ stationLogicMode: "sfc" })}>
+                SFC 步序
+              </button>
+              <button type="button" aria-pressed={true} onClick={() => onView({ stationLogicMode: "canvas" })}>
+                连线画布
+              </button>
+            </div>
+            {props.onBack && <button onClick={props.onBack}>← 返回上一步</button>}
+          </div>
+          <div className="da-canvas-host" aria-label="步骤连线画布">
+            {props.canvasSlot}
+          </div>
+        </section>
+      );
+    }
+    return <p>此工站还没有可执行步骤。</p>;
+  }
+  const activeStep = step;
+  const activeGroup = group;
   const current = state?.step === step.step;
   const sampled = !!state?.observations;
   const linked = connections(project, st, step, frame);
@@ -598,10 +649,10 @@ export function DeviceAnalysis(props: Props) {
               values={v}
               st={st}
               selected={key}
-              choose={(ref) => {
-                setSelected(ref);
-                if (mode === "process") onView({ analysisMode: "logic" });
-              }}
+                choose={(ref) => {
+                  setSelected(ref);
+                  onView({ analysisMode: "logic" });
+                }}
             />
           ) : (
             <code>{step.wait}</code>
@@ -795,12 +846,6 @@ export function DeviceAnalysis(props: Props) {
       </div>
     </aside>
   );
-  const groupFlowNode = useMemo(() => {
-    const fns = st.flow_nodes || [];
-    return fns.find((fn) =>
-      group.steps.some((s) => s.step >= fn.step_range[0] && s.step <= fn.step_range[1] && s.step !== 999),
-    ) || null;
-  }, [st.flow_nodes, group.steps]);
   const flowCollapsed =
     Boolean(groupFlowNode && !groupFlowNode.detached) &&
     !(expandedFlowIds[groupFlowNode?.id || ""] ?? false) &&
@@ -1138,7 +1183,7 @@ export function DeviceAnalysis(props: Props) {
     </section>
   );
   return (
-    <section className="da" ref={root} aria-label="设备执行分析">
+    <section className="da da-full" ref={root} aria-label="设备执行分析">
       <div className="da-bar">
         <div className="da-modes" role="group" aria-label="设备分析视图">
           {modes.map(([id, title]) => (
@@ -1147,6 +1192,29 @@ export function DeviceAnalysis(props: Props) {
             </button>
           ))}
         </div>
+        {mode === "logic" && props.canvasSlot && (
+          <div className="da-submodes" role="group" aria-label="逻辑视图模式">
+            <button
+              type="button"
+              aria-pressed={logicSubMode === "sfc"}
+              onClick={() => onView({ stationLogicMode: "sfc" })}
+            >
+              SFC 步序
+            </button>
+            <button
+              type="button"
+              aria-pressed={logicSubMode === "canvas"}
+              onClick={() => onView({ stationLogicMode: "canvas" })}
+            >
+              连线画布
+            </button>
+          </div>
+        )}
+        {st.role === "process" && props.onOpenCellProcess && (
+          <button type="button" className="bp-chip-btn" onClick={props.onOpenCellProcess}>
+            ↑ 在单元「工艺」查看整线泳道
+          </button>
+        )}
         {live ? (
           <span className={"da-tag " + (frames.length ? "pass" : "")}>
             {frames.length ? "已核验 · 只读采样" : "未核验 · 仅显示设计"}
@@ -1262,136 +1330,271 @@ export function DeviceAnalysis(props: Props) {
         <button onClick={() => freeze(null)}>采样已过期 · 返回最新</button>
       )}
       {!live&&<CaptureQuality frame={frame} onJump={n=>{change(n-1);setFollow(true)}}/>}
-      <div className="da-title">
-        <strong>
-          {st.name}　<span>第 {step.step} 步</span>　{readable(st, step.name)}
-        </strong>
-        {available && (
-          <b className={"da-tag " + (state?.alarm ? "alarm" : current && label === false ? "hold" : "")}>
-            {state?.alarm ||
-              (!state
-                ? "缺测"
-                : !current
-                  ? "当前在第 " + state.step + " 步"
-                  : state.state === "idle"
-                    ? "待命"
-                    : enteredNow
-                      ? "刚进入"
-                      : step.wait && label === false
-                        ? "等待中"
-                        : step.wait && label == null
-                          ? "未知"
-                          : "当前步骤")}
-          </b>
-        )}
-        {onEdit && (
-          <button
-            onClick={() => {
-              setFollow(false);
-              onEdit(step.step);
-            }}
-          >
-            编辑步骤
-          </button>
-        )}
-      </div>
-      {current && !enteredNow && !state?.alarm && label === false && unmet && !unmet.startsWith("Port.") && (
-        <div className="da-reason">
-          <strong>
-            {labelOf(st, unmet)} · 预期 {v[unmet] ? 0 : 1}，观测 {display(v[unmet])}
-          </strong>
-          {contact.length === 1 && (
-            <span>
-              {contact[0].id}　{contact[0].signal?.address}
-            </span>
-          )}
-          <small>
-            本步自 #{frames[enteredAt].scan} 起{live ? "持续被观测" : "保持至此"}
-          </small>
-          <button
-            onClick={() => {
-              setSelected(unmet);
-              onView({ analysisMode: "logic" });
-            }}
-          >
-            查看依据 ↗
-          </button>
+      {mode === "logic" && logicSubMode === "canvas" && props.canvasSlot ? (
+        <div className="da-canvas-host" aria-label="步骤连线画布">
+          {props.canvasSlot}
         </div>
-      )}
-      {enteredNow && (
-        <p className="da-note">
-          本次扫描从第 {state.evaluated_step} 步转入，显示本帧输入供对照。下一次扫描才执行本步。
-        </p>
-      )}
-      {state?.alarm && !current && <p className="da-warn">当前报警　{state.alarm}</p>}
-      {st.reserved && <p className="da-warn">此位置已预留，尚未接入调度。</p>}
-      {mode === "timing" &&
-        (!available ? (
-          <div className="da-empty">
-            <h4>还没有可用时序</h4>
-            <p>
-              {candidate
-                ? "请在验证与生成博途页面回放当前草案。"
-                : "选择已保存的回放或导入扫描 JSON。未采集的值不会展示为 0。"}
-            </p>
+      ) : (
+        <>
+          <div className="da-title">
+            <strong>
+              {st.name}　<span>第 {activeStep.step} 步</span>　{readable(st, activeStep.name)}
+            </strong>
+            {available && (
+              <b className={"da-tag " + (state?.alarm ? "alarm" : current && label === false ? "hold" : "")}>
+                {state?.alarm ||
+                  (!state
+                    ? "缺测"
+                    : !current
+                      ? "当前在第 " + state.step + " 步"
+                      : state.state === "idle"
+                        ? "待命"
+                        : enteredNow
+                          ? "刚进入"
+                          : activeStep.wait && label === false
+                            ? "等待中"
+                            : activeStep.wait && label == null
+                              ? "未知"
+                              : "当前步骤")}
+              </b>
+            )}
+            {onEdit && (
+              <button
+                onClick={() => {
+                  setFollow(false);
+                  onEdit(activeStep.step);
+                }}
+              >
+                编辑步骤
+              </button>
+            )}
           </div>
-        ) : (
-          tracks
-        ))}
-      {mode !== "timing" && (
-        <div className={"da-grid " + mode}>
-          {nav}
-          {mode === "process" ? (
-            flow
-          ) : (
-            <div>
-              <div className="da-box">
-                <h4>执行顺序</h4>
-                <div className="da-events">
-                  {group.steps.map((s) => (
-                    <button key={s.step} aria-pressed={step.step === s.step} onClick={() => focus(s.step)}>
-                      {s.step} · {s.name}
-                    </button>
-                  ))}
-                </div>
-                <Actions label="进入时执行" items={step.do} />
-                {step.requirement && <p className="da-note">依据 · {step.requirement}</p>}
-              </div>
-              {predicates}
-              <div className="da-box">
-                <Actions label="满足后执行" items={step.then} />
-                {step.next != null ? (
-                  <button onClick={() => focus(step.next!)}>
-                    下一步 · {labelSteps(project, sid, step.next)} ↗
+          {current && !enteredNow && !state?.alarm && label === false && unmet && !unmet.startsWith("Port.") && (
+            <div className="da-reason">
+              <strong>
+                {labelOf(st, unmet)} · 预期 {v[unmet] ? 0 : 1}，观测 {display(v[unmet])}
+              </strong>
+              {contact.length === 1 && (
+                <span>
+                  {contact[0].id}　{contact[0].signal?.address}
+                </span>
+              )}
+              <small>
+                本步自 #{frames[enteredAt].scan} 起{live ? "持续被观测" : "保持至此"}
+              </small>
+              <button
+                onClick={() => {
+                  setSelected(unmet);
+                  onView({ analysisMode: "logic", stationLogicMode: "sfc" });
+                }}
+              >
+                查看依据 ↗
+              </button>
+            </div>
+          )}
+          {enteredNow && (
+            <p className="da-note">
+              本次扫描从第 {state.evaluated_step} 步转入，显示本帧输入供对照。下一次扫描才执行本步。
+            </p>
+          )}
+          {state?.alarm && !current && <p className="da-warn">当前报警　{state.alarm}</p>}
+          {st.reserved && <p className="da-warn">此位置已预留，尚未接入调度。</p>}
+          {mode === "timing" && (
+            <>
+              <div className="da-timing-head">
+                <div className="da-submodes" role="group" aria-label="工位时序来源">
+                  <button
+                    type="button"
+                    aria-pressed={!available || timingSource === "design"}
+                    onClick={() => setTimingSource("design")}
+                  >
+                    设计态预期时序
                   </button>
-                ) : (
-                  <span>{step.return ? "返回调用方" : "按分支决定去向"}</span>
+                  <button
+                    type="button"
+                    disabled={!available}
+                    aria-pressed={available && timingSource === "replay"}
+                    onClick={() => available && setTimingSource("replay")}
+                  >
+                    {available ? `${live ? "实时采样" : "实测回放"} (${frames.length})` : "实测回放（暂无）"}
+                  </button>
+                </div>
+                {designTiming && (!available || timingSource === "design") && (
+                  <small>
+                    分支「{designTiming.branchTitle}」· 预计 {designTiming.totalMs} ms · 涉及{" "}
+                    {designTiming.tracks.length} 路信号
+                  </small>
                 )}
-                {step.call && st.sequences?.[step.call] != null && (
-                  <button onClick={() => focus(st.sequences[step.call!])}>调用 {step.call}</button>
+              </div>
+              {(!available || timingSource === "design") && designTiming ? (
+                <>
+                  {entries.length > 1 && (
+                    <div className="da-timing-branches">
+                      <small>切换分支：</small>
+                      {entries.map((g) => (
+                        <button
+                          key={g.entry}
+                          type="button"
+                          aria-pressed={g.entry === activeGroup.entry}
+                          onClick={() => focus(g.entry)}
+                        >
+                          {readable(st, g.title)} ({g.steps.length}步)
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="da-design-timing" aria-label="设计态步序与数字量时序图">
+                    <div className="da-dt-grid">
+                      <div className="da-dt-row">
+                        <div className="da-dt-row__label">
+                          <strong>步序进度</strong>
+                          <code>总计 {designTiming.totalMs} ms</code>
+                        </div>
+                        <div className="da-dt-row__wave" style={{ display: "flex", alignItems: "center", padding: "4px 6px", gap: 4 }}>
+                          {designTiming.steps.map((s) => {
+                            const widthPct = Math.max(8, (s.nominalMs / Math.max(1, designTiming.totalMs)) * 100);
+                            const isChosen = s.step === activeStep.step;
+                            return (
+                              <button
+                                key={s.step}
+                                type="button"
+                                aria-pressed={isChosen}
+                                className={isChosen ? "chosen" : undefined}
+                                style={{
+                                  flex: `${widthPct} 1 0`,
+                                  padding: "4px 6px",
+                                  textAlign: "left",
+                                  borderColor: s.isZoneOccupied ? "#dc2626" : undefined,
+                                  background: isChosen ? "#eff6ff" : s.isZoneOccupied ? "#fef2f2" : "#ffffff",
+                                }}
+                                onClick={() => focus(s.step)}
+                                title={`${s.step} · ${s.readableName} | 预计 ${s.nominalMs}ms${s.timeoutMs ? ` | 超时 ${s.timeoutMs}ms` : ""}`}
+                              >
+                                <strong style={{ display: "block", fontSize: 12 }}>
+                                  {s.step} · {s.readableName}
+                                </strong>
+                                <small style={{ fontSize: 11 }}>
+                                  {s.nominalMs}ms{s.timeoutMs ? ` / ${s.timeoutMs}ms` : ""}
+                                </small>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      {!designTiming.tracks.length ? (
+                        <div style={{ padding: "12px 14px" }}>
+                          <small>该分支暂无 Port.* 或设备 IO 信号跳变。</small>
+                        </div>
+                      ) : (
+                        designTiming.tracks.map((track) => {
+                          const total = Math.max(1, designTiming.totalMs);
+                          const pathPoints: string[] = [];
+                          track.segments.forEach((seg, idx) => {
+                            const x1 = (seg.startMs / total) * 1000;
+                            const x2 = (seg.endMs / total) * 1000;
+                            const y =
+                              seg.state === "high"
+                                ? 6
+                                : seg.state === "active"
+                                  ? 10
+                                  : seg.state === "wait"
+                                    ? 18
+                                    : 28;
+                            if (idx === 0) pathPoints.push(`M ${x1} ${y}`);
+                            else pathPoints.push(`V ${y}`);
+                            pathPoints.push(`H ${x2}`);
+                          });
+                          return (
+                            <div key={track.key} className="da-dt-row">
+                              <div className="da-dt-row__label">
+                                <span title={track.label}>{track.label}</span>
+                                <code>{track.key}</code>
+                              </div>
+                              <div className="da-dt-row__wave">
+                                <svg viewBox="0 0 1000 34" preserveAspectRatio="none" width="100%" height="36">
+                                  {designTiming.steps.map((s) => {
+                                    const sx = (s.startMs / total) * 1000;
+                                    const sw = (s.nominalMs / total) * 1000;
+                                    return (
+                                      <rect
+                                        key={s.step}
+                                        x={sx}
+                                        y={0}
+                                        width={sw}
+                                        height={34}
+                                        fill={s.step === activeStep.step ? "rgba(29, 78, 216, 0.08)" : "transparent"}
+                                        stroke="#eef2f6"
+                                        strokeWidth="1"
+                                        style={{ cursor: "pointer" }}
+                                        onClick={() => focus(s.step)}
+                                      />
+                                    );
+                                  })}
+                                  {pathPoints.length > 0 && (
+                                    <path
+                                      d={pathPoints.join(" ")}
+                                      fill="none"
+                                      stroke={track.kind === "port_out" ? "#1d4ed8" : track.kind === "port_in" ? "#0f766e" : "#4b5563"}
+                                      strokeWidth="2"
+                                      vectorEffect="non-scaling-stroke"
+                                    />
+                                  )}
+                                </svg>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                tracks
+              )}
+              <div className="da-grid split">
+                <div>{predicates}</div>
+                {connected}
+              </div>
+            </>
+          )}
+          {mode === "logic" && (
+            <div className="da-grid logic">
+              {nav}
+              {flow}
+              <div className="da-detail">
+                <div className="da-box da-step-card-summary">
+                  <div className="da-between">
+                    <h4>步 {activeStep.step} 动作与依据</h4>
+                    {activeStep.next != null ? (
+                      <button type="button" onClick={() => focus(activeStep.next!)}>
+                        下一步 · {labelSteps(project, sid, activeStep.next)} ↗
+                      </button>
+                    ) : activeStep.return ? (
+                      <small>↩ 返回调用方</small>
+                    ) : null}
+                  </div>
+                  <Actions label="进入时执行" items={activeStep.do} />
+                  <Actions label="满足后执行" items={activeStep.then} />
+                  {activeStep.requirement && <p className="da-note">依据 · {activeStep.requirement}</p>}
+                  {activeStep.call && st.sequences?.[activeStep.call] != null && (
+                    <button type="button" onClick={() => focus(st.sequences[activeStep.call!])}>
+                      调用 {activeStep.call}
+                    </button>
+                  )}
+                </div>
+                {predicates}
+                {source}
+                {points.length === 1 && (
+                  <div className="da-point">
+                    {points[0].id}　{points[0].signal?.address || points[0].location}
+                  </div>
                 )}
+                {connected}
+                {guards}
               </div>
             </div>
           )}
-          <div className="da-detail">
-            {mode === "process" && predicates}
-            {mode === "logic" && source}
-            {mode === "process" && points.length === 1 && (
-              <div className="da-point">
-                {points[0].id}　{points[0].signal?.address || points[0].location}{" "}
-                <button onClick={() => onView({ analysisMode: "logic" })}>查看接线 ↗</button>
-              </div>
-            )}
-            {connected}
-            {guards}
-          </div>
-        </div>
-      )}
-      {mode === "timing" && available && (
-        <div className="da-grid split">
-          <div>{predicates}</div>
-          {connected}
-        </div>
+        </>
       )}
     </section>
   );

@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
+  BaseEdge,
   Controls,
+  EdgeLabelRenderer,
   Handle,
   MarkerType,
   Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  getSmoothStepPath,
   useEdgesState,
   useNodesState,
   useReactFlow,
   type Connection,
   type Edge,
+  type EdgeProps,
   type FinalConnectionState,
   type Node,
   type NodeProps,
@@ -25,6 +29,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import { scanStationBlocked } from "../state/runtimeDebug";
 import { stationLabel, stationLookup } from "./stationLabels";
+import { groups, readable } from "./deviceModel";
+import { computeStationFlowLayout } from "./cellWorkflowModel";
 import type {
   BlueprintDiagnostic,
   BlueprintProject,
@@ -56,6 +62,8 @@ export interface BlueprintCanvasProps {
   onSelectStation?: (station: string, port?: string) => void;
   onSelectLink?: (linkId: string) => void;
   onTuneFlowNode?: (station: string, nodeId: string) => void;
+  onInsertStepAfter?: (afterStep: number) => void;
+  branchFilter?: number | null;
   onConnect: (connection: Connection) => void;
   onLocate: (reference: string) => void;
   relayoutSignal?: number;
@@ -63,6 +71,9 @@ export interface BlueprintCanvasProps {
   fitSignal?: number;
   /** 画布尺寸变了（编辑器打开 / 收起）：每加一次就立即校正一次视口，保证选中的步骤还在画面里。 */
   refitSignal?: number;
+  /** 总览节点 IO 绑定进度 */
+  stationIoStats?: Record<string, { bound: number; total: number }>;
+  onGoBinding?: (stationId?: string) => void;
 }
 
 type DiffKind = "added" | "modified" | "removed";
@@ -83,6 +94,8 @@ type StationNodeData = {
   diagnostics: BlueprintDiagnostic[];
   compatibleHandles: Set<string> | null;
   connectingActive: boolean;
+  ioStat?: { bound: number; total: number };
+  onGoBinding?: (stationId?: string) => void;
   onSelect: (station: string, port?: string) => void;
   onEnter: (station: string) => void;
   onLocate: (reference: string) => void;
@@ -186,6 +199,15 @@ type StepNodeData = {
   flowDetached?: boolean;
   onCollapseFlow?: () => void;
   onTuneFlow?: () => void;
+  isEntry?: boolean;
+  isDispatcher?: boolean;
+  isFaultStep?: boolean;
+  readableName?: string;
+  readableWait?: string;
+  readableDo?: string;
+  readableThen?: string;
+  readableWhenIfs?: string[];
+  onInsertAfter?: () => void;
   onStep: (step: number) => void;
   onLocate: (reference: string) => void;
 };
@@ -419,6 +441,8 @@ export function StationNode({ data }: NodeProps) {
     diagnostics,
     compatibleHandles,
     connectingActive,
+    ioStat,
+    onGoBinding,
     onSelect,
     onEnter,
     onLocate,
@@ -575,24 +599,81 @@ export function StationNode({ data }: NodeProps) {
         </div>
       )}
 
-      {(station.flow_nodes || []).length > 0 && (
+      {((station.flow_nodes || []).length > 0 || (ioStat && ioStat.total > 0)) && (
         <div className="bp-chip-row" style={{ marginBottom: 6 }}>
-          {(station.flow_nodes || []).map((fn) => {
-            const shortBadge = fn.template.includes("pick")
-              ? `STD-PICK v${fn.version}`
-              : fn.template.includes("place")
-                ? `STD-PLACE v${fn.version}`
-                : `${fn.template} v${fn.version}`;
-            return (
-              <span
-                key={fn.id}
-                className={`ft-tpl-pill${fn.detached ? " is-detached" : ""}`}
-                title={fn.label || shortBadge}
-              >
-                {fn.detached ? `${shortBadge} · 已拆解` : shortBadge}
-              </span>
-            );
-          })}
+          {(() => {
+            const fns = station.flow_nodes || [];
+            const hasPick = fns.some((f) => f.template === "std.pick_pair" && !f.detached);
+            const hasPlace = fns.some((f) => f.template === "std.place_pair" && !f.detached);
+            const dualMerged = hasPick && hasPlace;
+            const rendered: React.ReactNode[] = [];
+            if (dualMerged) {
+              const pickFn = fns.find((f) => f.template === "std.pick_pair");
+              const placeFn = fns.find((f) => f.template === "std.place_pair");
+              const needPair =
+                (pickFn?.role === "standalone" || !pickFn?.peer_station) &&
+                (placeFn?.role === "standalone" || !placeFn?.peer_station);
+              rendered.push(
+                <span
+                  key="merged-pick-place"
+                  className="ft-tpl-pill"
+                  title={`取料 步 ${pickFn?.step_range.join("–")} + 放料 步 ${placeFn?.step_range.join("–")}`}
+                >
+                  标准取放 v1
+                </span>,
+              );
+              if (needPair) {
+                rendered.push(
+                  <span key="need-pair" className="bp-badge bp-badge--pending" title="尚未绑定远端执行器/机器人">
+                    待配对执行器
+                  </span>,
+                );
+              }
+            }
+            fns.forEach((fn) => {
+              if (dualMerged && (fn.template === "std.pick_pair" || fn.template === "std.place_pair") && !fn.detached) {
+                return;
+              }
+              const shortBadge = fn.template.includes("general_work")
+                ? `通用作业 v${fn.version}`
+                : fn.template.includes("pick_place")
+                  ? `标准取放 v${fn.version}`
+                  : fn.template.includes("pick")
+                    ? `STD-PICK v${fn.version}`
+                    : fn.template.includes("place")
+                      ? `STD-PLACE v${fn.version}`
+                      : `${fn.template} v${fn.version}`;
+              rendered.push(
+                <span
+                  key={fn.id}
+                  className={`ft-tpl-pill${fn.detached ? " is-detached" : ""}`}
+                  title={fn.label || shortBadge}
+                >
+                  {fn.detached ? `${shortBadge} · 已拆解` : shortBadge}
+                </span>,
+              );
+            });
+            if (ioStat && ioStat.total > 0) {
+              const allBound = ioStat.bound >= ioStat.total;
+              rendered.push(
+                <button
+                  key="io-progress"
+                  type="button"
+                  className={`bp-badge ${allBound ? "bp-badge--ready" : "bp-badge--pending"}`}
+                  style={{ cursor: onGoBinding ? "pointer" : "default" }}
+                  title={`物理 IO 绑定进度：${ioStat.bound}/${ioStat.total}，点击前往 ③ 绑定`}
+                  onClick={(e) => {
+                    if (!onGoBinding) return;
+                    e.stopPropagation();
+                    onGoBinding(station.station);
+                  }}
+                >
+                  IO {ioStat.bound}/{ioStat.total}
+                </button>,
+              );
+            }
+            return rendered;
+          })()}
         </div>
       )}
 
@@ -1013,12 +1094,23 @@ function StepNode({ data }: NodeProps) {
     flowDetached,
     onCollapseFlow,
     onTuneFlow,
+    isEntry,
+    isDispatcher,
+    isFaultStep,
+    readableName,
+    readableWait,
+    readableDo,
+    readableThen,
+    readableWhenIfs,
+    onInsertAfter,
     onStep,
     onLocate,
   } = data as unknown as StepNodeData;
 
-  const doSummary = summarizeStatements(step.do);
-  const thenSummary = summarizeStatements(step.then);
+  const rawDo = summarizeStatements(step.do);
+  const rawThen = summarizeStatements(step.then);
+  const doSummary = readableDo || rawDo;
+  const thenSummary = readableThen || rawThen;
   const isBlocked = active && (blocked ?? (observed === false || observed === null));
   const isFault = active && fault === true;
 
@@ -1026,6 +1118,9 @@ function StepNode({ data }: NodeProps) {
     <div
       className={[
         "bp-node bp-node--step",
+        isEntry ? "bp-node--step-entry" : "",
+        isDispatcher ? "bp-node--step-dispatcher" : "",
+        isFaultStep ? "bp-node--step-fault" : "",
         active ? "bp-node--active" : "",
         selected ? "bp-node--selected" : "",
         isBlocked || isFault ? "bp-node--fault" : "",
@@ -1051,6 +1146,9 @@ function StepNode({ data }: NodeProps) {
         <div className="bp-step__top">
           <small>STEP {step.step}</small>
           <div className="bp-step__badges">
+            {isEntry && <span className="bp-badge bp-badge--ready">入口</span>}
+            {isDispatcher && !isEntry && <span className="bp-badge bp-badge--pending">条件分流</span>}
+            {isFaultStep && <span className="bp-badge bp-badge--timeout">异常出口</span>}
             {step.call && <span className="bp-badge bp-badge--call">调用 {step.call}</span>}
             {step.return && <span className="bp-badge bp-badge--return">返回</span>}
             {step.timeout_ms != null && (
@@ -1093,7 +1191,7 @@ function StepNode({ data }: NodeProps) {
             )}
           </div>
         </div>
-        <strong>{step.name}</strong>
+        <strong>{readableName || step.name}</strong>
       </div>
 
       {isFault && alarm && (
@@ -1113,14 +1211,17 @@ function StepNode({ data }: NodeProps) {
       )}
 
       {doSummary && (
-        <p>
+        <p title={rawDo && doSummary !== rawDo ? `原始：${rawDo}` : undefined}>
           <b>进入时执行</b> {doSummary}
         </p>
       )}
 
       {(step.wait || step.after || step.stable_ms > 0) && (
-        <p className={isBlocked ? "bp-node__blocked" : ""}>
-          <b>每扫检查</b> {step.wait || "保持计时"}
+        <p
+          className={isBlocked ? "bp-node__blocked" : ""}
+          title={step.wait && readableWait && readableWait !== step.wait ? `原始条件：${step.wait}` : undefined}
+        >
+          <b>每扫检查</b> {readableWait || step.wait || "保持计时"}
           {step.after ? ` · 持续 ${step.after}` : ""}
           {step.stable_ms > 0 ? ` · 连续 ${step.stable_ms} ms` : ""}
           {active && observed === null ? " · 观测：未知" : ""}
@@ -1158,8 +1259,16 @@ function StepNode({ data }: NodeProps) {
         <div className="bp-step__when">
           <b>优先分支 ({step.when.length})</b>
           {step.when.map((handler, idx) => (
-            <div key={idx} className="bp-step__when-item">
-              <span>{idx + 1} · {handler.if}</span>
+            <div
+              key={idx}
+              className="bp-step__when-item"
+              title={
+                readableWhenIfs?.[idx] && readableWhenIfs[idx] !== handler.if
+                  ? `原始条件：${handler.if}`
+                  : undefined
+              }
+            >
+              <span>{idx + 1} · {readableWhenIfs?.[idx] || handler.if}</span>
               <code>
                 {handler.goto != null
                   ? `→ 步 ${handler.goto}`
@@ -1177,7 +1286,7 @@ function StepNode({ data }: NodeProps) {
       )}
 
       {thenSummary && (
-        <p>
+        <p title={rawThen && thenSummary !== rawThen ? `原始：${rawThen}` : undefined}>
           <b>满足后执行</b> {thenSummary}
         </p>
       )}
@@ -1207,11 +1316,104 @@ function StepNode({ data }: NodeProps) {
         </div>
       )}
 
+      {selected && onInsertAfter && step.next != null && (
+        <div className="bp-node__refs" style={{ justifyContent: "flex-end", marginTop: 4 }}>
+          <button
+            type="button"
+            className="bp-chip-btn"
+            style={{ fontSize: 11, padding: "2px 8px" }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInsertAfter();
+            }}
+          >
+            + 后插步
+          </button>
+        </div>
+      )}
+
       <Handle id="next" type="source" position={Position.Bottom} />
       <Handle id="branch" type="source" position={Position.Right} style={{ top: "48%" }} />
       <Handle id="call" type="source" position={Position.Right} style={{ top: "75%" }} />
       <Handle id="timeout" type="source" position={Position.Left} style={{ top: "75%" }} />
     </div>
+  );
+}
+
+function FlowInsertEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  markerEnd,
+  style,
+  label,
+  labelStyle,
+  data,
+}: EdgeProps) {
+  const [edgePath, labelX, labelY] = getSmoothStepPath({
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+    borderRadius: 10,
+  });
+  const edgeData = data as { afterStep?: number; onInsertAfter?: (afterStep: number) => void } | undefined;
+
+  return (
+    <>
+      <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} style={style} />
+      <EdgeLabelRenderer>
+        <div
+          className="nopan nodrag"
+          style={{
+            position: "absolute",
+            transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 3,
+            pointerEvents: "all",
+          }}
+        >
+          {label && (
+            <span
+              style={{
+                background: "rgba(255,255,255,0.92)",
+                border: "1px solid #cbd2dc",
+                borderRadius: 4,
+                padding: "1px 6px",
+                fontSize: 10,
+                color: (labelStyle?.fill as string) || "#1d4ed8",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {String(label)}
+            </span>
+          )}
+          {edgeData?.afterStep != null && edgeData?.onInsertAfter && (
+            <button
+              type="button"
+              className="wf-edge-plus"
+              style={{ width: 18, height: 18, fontSize: 12 }}
+              title={`在步 ${edgeData.afterStep} 后插入新步骤`}
+              aria-label={`在步 ${edgeData.afterStep} 后插入新步骤`}
+              onClick={(e) => {
+                e.stopPropagation();
+                edgeData.onInsertAfter?.(edgeData.afterStep!);
+              }}
+            >
+              +
+            </button>
+          )}
+        </div>
+      </EdgeLabelRenderer>
+    </>
   );
 }
 
@@ -1226,6 +1428,10 @@ const nodeTypes = {
   step: StepNode,
 };
 
+const edgeTypes = {
+  flowInsert: FlowInsertEdge,
+};
+
 function computeProjectGraph(
   props: BlueprintCanvasProps,
   selectedStation: string | undefined,
@@ -1234,6 +1440,7 @@ function computeProjectGraph(
   connectingActive: boolean,
   onSelectStationInternal: (station: string, port?: string) => void,
   onSelectLinkInternal: (linkId: string) => void,
+  showHostEdges = false,
 ): { nodes: Node[]; edges: Edge[]; expandedRelations: string[] } {
   const { project, baseProject, view, proposal, scan, objectStates, diagnostics = [] } = props;
   const collapsed = new Set(view.collapsed || []);
@@ -1435,6 +1642,8 @@ function computeProjectGraph(
         diagnostics: stDiags,
         compatibleHandles,
         connectingActive,
+        ioStat: props.stationIoStats?.[station.station],
+        onGoBinding: props.onGoBinding,
         onSelect: onSelectStationInternal,
         onEnter: props.onEnter,
         onLocate: props.onLocate,
@@ -1659,7 +1868,7 @@ function computeProjectGraph(
           data: { kind: "io", reference, onSelect: () => onSelectLinkInternal(edgeId) },
         });
       }
-    } else if (reference.startsWith("Host.") && nodes.some(n => n.id === "host:main")) {
+    } else if (showHostEdges && reference.startsWith("Host.") && nodes.some(n => n.id === "host:main")) {
       for (const sid of new Set(detail.uses.map(u => u.station))) {
         const targetStation = stationByName.get(sid);
         if (!targetStation) continue;
@@ -1802,32 +2011,58 @@ function computeStepGraph(
     }
   }
 
-  const visibleSteps = station.steps.filter(
+  const visibleStepsUnfiltered = station.steps.filter(
     step => !hiddenToSubflow.has(step.step) && !hiddenToFlowGroup.has(step.step),
   );
   const removedGhostSteps = baseStation
     ? baseStation.steps.filter(s => removedSteps.has(s.step) && !hiddenToSubflow.has(s.step) && !hiddenToFlowGroup.has(s.step))
     : [];
 
-  const occupied: { x: number; y: number; w: number; h: number }[] = [];
-  for (const [key, pos] of Object.entries(view.positions || {})) {
-    if (key.startsWith(`${station.station}:`)) occupied.push({ x: pos.x, y: pos.y, w: 270, h: 220 });
+  // Optional branch filter in station Flowchart
+  let allowedStepSet: Set<number> | null = null;
+  if (props.branchFilter != null) {
+    const branchGroup = groups(station).find((g) => g.entry === props.branchFilter);
+    if (branchGroup) {
+      allowedStepSet = new Set<number>(branchGroup.steps.map((s) => s.step));
+      const initial = station.initial_step ?? station.steps[0]?.step;
+      if (initial != null) allowedStepSet.add(initial);
+      for (const s of branchGroup.steps) {
+        if (s.on_timeout?.goto != null) allowedStepSet.add(s.on_timeout.goto);
+      }
+    }
   }
-  const registerBox = (pos: { x: number; y: number }) => {
-    occupied.push({ x: pos.x, y: pos.y, w: 270, h: 220 });
-    return pos;
-  };
+
+  const visibleSteps = allowedStepSet
+    ? visibleStepsUnfiltered.filter((s) => allowedStepSet!.has(s.step))
+    : visibleStepsUnfiltered;
+  const filteredFlowGroups = allowedStepSet
+    ? flowGroups.filter((fg) => fg.steps.some((s) => allowedStepSet!.has(s.step)))
+    : flowGroups;
+
+  const expectedNodeIds = new Set<string>([
+    ...filteredFlowGroups.map((fg) => fg.id),
+    ...(allowedStepSet
+      ? Array.from(subflowInfo.entries())
+          .filter(([, info]) => info.steps.some((s) => allowedStepSet!.has(s.step)))
+          .map(([id]) => id)
+      : Array.from(subflowInfo.keys())),
+    ...visibleSteps.map((s) => `step:${s.step}`),
+    ...removedGhostSteps.map((s) => `step:${s.step}`),
+  ]);
+  const layoutPositions = computeStationFlowLayout(
+    station,
+    expectedNodeIds,
+    hiddenToFlowGroup,
+    hiddenToSubflow,
+  );
 
   const scanStation = scan?.stations[station.station];
   const nodes: Node[] = [];
 
   // Composite FlowGroupNodes
-  let subIdx = 0;
-  for (const fg of flowGroups) {
+  for (const fg of filteredFlowGroups) {
     const posKey = `${station.station}:${fg.id}`;
-    const preferred = { x: 80 + (subIdx % 4) * 320, y: 70 + Math.floor(subIdx / 4) * 240 };
-    const pos = view.positions?.[posKey] || registerBox(findNonOverlappingPos(preferred, occupied));
-    subIdx += 1;
+    const pos = view.positions?.[posKey] || layoutPositions.get(fg.id) || { x: 60, y: 230 };
     const activeInGroup = fg.steps.some((s) => scanStation?.step === s.step);
     const blockedInGroup = activeInGroup && (scanStation?.state === "fault" || scanStationBlocked(scanStation));
     const hasDiff = fg.steps.some((s) => addedSteps.has(s.step) || modifiedStepNotes.has(s.step));
@@ -1861,10 +2096,9 @@ function computeStepGraph(
 
   // SubflowNodes
   for (const [subflowId, info] of subflowInfo) {
+    if (!expectedNodeIds.has(subflowId)) continue;
     const posKey = `${station.station}:${subflowId}`;
-    const preferred = { x: 80 + (subIdx % 4) * 320, y: 70 + Math.floor(subIdx / 4) * 240 };
-    const pos = view.positions?.[posKey] || registerBox(findNonOverlappingPos(preferred, occupied));
-    subIdx += 1;
+    const pos = view.positions?.[posKey] || layoutPositions.get(subflowId) || { x: 60, y: 230 };
     const activeInSubflow = info.steps.some(s => scanStation?.step === s.step);
     const blockedInSubflow = activeInSubflow && (scanStation?.state === "fault" || scanStationBlocked(scanStation));
     const hasDiff = info.steps.some(s => addedSteps.has(s.step) || modifiedStepNotes.has(s.step));
@@ -1905,17 +2139,20 @@ function computeStepGraph(
     ...removedGhostSteps.map(step => ({ step, diff: "removed" as DiffKind })),
   ];
 
-  allStepsToRender.forEach(({ step, diff }, index) => {
+  const initialStepNo = station.initial_step ?? station.steps[0]?.step;
+  allStepsToRender.forEach(({ step, diff }) => {
     const id = `step:${step.step}`;
     const posKey = `${station.station}:${id}`;
-    const preferred = { x: 80 + ((index + subIdx) % 4) * 320, y: 70 + Math.floor((index + subIdx) / 4) * 260 };
-    const pos = view.positions?.[posKey] || registerBox(findNonOverlappingPos(preferred, occupied));
+    const pos = view.positions?.[posKey] || layoutPositions.get(id) || { x: 60, y: 230 };
     const refs = extractStepRefs(step).map(ref => ({ ref, count: refCountInProject(project, ref) }));
     const isActive = scanStation?.step === step.step;
     const owningFlow = stepToFlowNode.get(step.step);
     const flowExpandKey = owningFlow ? `${station.station}:${owningFlow.id}` : "";
     const isFirstFlowStep = owningFlow ? step.step === owningFlow.step_range[0] : false;
     const flowLocked = owningFlow ? !owningFlow.detached && (owningFlow.locked_steps || []).includes(step.step) : false;
+    const isEntry = step.step === initialStepNo;
+    const isDispatcher = step.when.length > 0;
+    const isFaultStep = step.step === station.fault_step || step.step === station.stop_step || step.step === 999;
     nodes.push({
       id,
       type: "step",
@@ -1923,6 +2160,15 @@ function computeStepGraph(
       data: {
         station: station.station,
         step,
+        isEntry,
+        isDispatcher,
+        isFaultStep,
+        readableName: readable(station, step.name),
+        readableWait: step.wait ? readable(station, step.wait) : undefined,
+        readableDo: step.do.length ? readable(station, summarizeStatements(step.do)) : undefined,
+        readableThen: step.then.length ? readable(station, summarizeStatements(step.then)) : undefined,
+        readableWhenIfs: step.when.map((h) => readable(station, h.if)),
+        onInsertAfter: props.onInsertStepAfter ? () => props.onInsertStepAfter?.(step.step) : undefined,
         active: isActive,
         selected: view.selected_step === step.step,
         diff,
@@ -1977,6 +2223,8 @@ function computeStepGraph(
     label: string,
     kind: "sequence" | "branch" | "call" | "timeout",
     diff?: DiffKind,
+    sourceStepNo?: number,
+    isReturnToIdle?: boolean,
   ) => {
     if (!source || !target || source === target) return;
     const dedupKey = `${source}->${target}:${kind}:${label}`;
@@ -1993,22 +2241,35 @@ function computeStepGraph(
         ? COLORS.modified
         : diff === "removed"
           ? COLORS.removed
-          : COLORS[kind];
+          : isReturnToIdle
+            ? "#94a3b8"
+            : COLORS[kind];
+    const useInsertEdge =
+      kind === "sequence" &&
+      !isReturnToIdle &&
+      !diff &&
+      sourceStepNo != null &&
+      Boolean(props.onInsertStepAfter);
     edges.push({
       id,
       source,
       target,
       sourceHandle,
       targetHandle: "in",
+      type: useInsertEdge ? "flowInsert" : "smoothstep",
       label,
       animated: diff === "added" || diff === "modified",
       markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
       style: {
         stroke,
-        strokeWidth: kind === "sequence" ? 2 : 1.6,
-        strokeDasharray: diff === "removed" || kind === "branch" || kind === "timeout" ? "5 4" : undefined,
+        strokeWidth: kind === "sequence" && !isReturnToIdle ? 2 : 1.5,
+        strokeDasharray: diff === "removed" || kind === "branch" || kind === "timeout" || isReturnToIdle ? "5 4" : undefined,
+        opacity: isReturnToIdle ? 0.72 : 1,
       },
       labelStyle: { fill: stroke, fontSize: 10 },
+      data: useInsertEdge
+        ? { afterStep: sourceStepNo, onInsertAfter: props.onInsertStepAfter }
+        : undefined,
     });
   };
 
@@ -2024,14 +2285,21 @@ function computeStepGraph(
             ? "modified"
             : undefined
         : undefined;
+      const isReturn = step.next === initialStepNo && step.step !== initialStepNo;
       pushEdge(
         `next:${step.step}`,
         src,
         resolveNodeId(step.next),
         "next",
-        step.wait ? `满足 ${step.wait}` : "顺序",
+        isReturn
+          ? "↩ 返回待命"
+          : step.wait
+            ? `满足 ${readable(station, step.wait)}`
+            : "顺序执行",
         "sequence",
         nextDiff,
+        step.step,
+        isReturn,
       );
     }
     if (prev?.next != null && prev.next !== step.next && proposal && baseStation) {
@@ -2051,7 +2319,7 @@ function computeStepGraph(
           src,
           resolveNodeId(handler.goto),
           "branch",
-          `${idx + 1} · ${handler.if}`,
+          `${idx + 1} · ${readable(station, handler.if)}`,
           "branch",
         );
       } else if (handler.call && station.sequences[handler.call] !== undefined) {
@@ -2192,6 +2460,8 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
   const [localSelectedPort, setLocalSelectedPort] = useState<string | undefined>(undefined);
   const [connectingFrom, setConnectingFrom] = useState<OnConnectStartParams | null>(null);
   const [connectError, setConnectError] = useState<{ message: string; x: number; y: number } | null>(null);
+  const [showHostEdges, setShowHostEdges] = useState(false);
+  const [guardsOpen, setGuardsOpen] = useState(false);
   const [expandedFlowNodes, setExpandedFlowNodes] = useState<Record<string, boolean>>({});
   const setExpandedFlowNode = useCallback((key: string, expanded: boolean) => {
     setExpandedFlowNodes((prev) => ({ ...prev, [key]: expanded }));
@@ -2311,8 +2581,9 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
             Boolean(connectingFrom),
             handleSelectStation,
             handleSelectLink,
+            showHostEdges,
           ),
-    [props, view.level, selectedStation, selectedPort, compatibleHandles, connectingFrom, handleSelectStation, handleSelectLink],
+    [props, view.level, selectedStation, selectedPort, compatibleHandles, connectingFrom, handleSelectStation, handleSelectLink, showHostEdges],
   );
 
   const stepGraph = useMemo(
@@ -2432,10 +2703,15 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
     if (relayoutSignal === undefined || relayoutSignal === lastRelayoutRef.current) return;
     lastRelayoutRef.current = relayoutSignal;
     const nextPositions: Record<string, { x: number; y: number }> = { ...(view.positions || {}) };
-    activeGraph.nodes.forEach((node, idx) => {
-      const key = view.level === "station" ? `${view.station}:${node.id}` : node.id;
-      nextPositions[key] = { x: 90 + (idx % 4) * 340, y: 70 + Math.floor(idx / 4) * 270 };
-    });
+    if (view.level === "station" && view.station) {
+      for (const key of Object.keys(nextPositions)) {
+        if (key.startsWith(`${view.station}:`)) delete nextPositions[key];
+      }
+    } else {
+      activeGraph.nodes.forEach((node, idx) => {
+        nextPositions[node.id] = { x: 90 + (idx % 4) * 340, y: 70 + Math.floor(idx / 4) * 270 };
+      });
+    }
     onView({ ...view, positions: nextPositions, viewport: undefined });
     nextFrame(() => {
       void focusGraph(200);
@@ -2541,6 +2817,7 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         defaultViewport={view.viewport || { x: 0, y: 0, zoom: 1 }}
@@ -2579,22 +2856,51 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
 
         {view.level === "station" && currentStationGuards.length > 0 && (
           <Panel position="top-left" className="bp-guards-banner">
-            <strong>常驻监视（Guards）</strong>
-            <small>生效范围：全程监视（故障步 / no_guard 除外）</small>
-            <ul>
-              {currentStationGuards.map((g, idx) => (
-                <li key={idx}>
-                  <code>{g.if}</code> →{" "}
-                  {g.goto != null
-                    ? `跳至步 ${g.goto}`
-                    : g.call
-                      ? `调用 ${g.call}`
-                      : g.alarm
-                        ? `报警 ${g.alarm.component}.${g.alarm.problem}`
-                        : "执行动作"}
-                </li>
-              ))}
-            </ul>
+            <button
+              type="button"
+              className="bp-chip-btn"
+              aria-expanded={guardsOpen}
+              onClick={() => setGuardsOpen((v) => !v)}
+            >
+              🛡 常驻安全监视 ({currentStationGuards.length}) {guardsOpen ? "▴" : "▾"}
+            </button>
+            {guardsOpen && (
+              <>
+                <small style={{ display: "block", marginTop: 4 }}>
+                  生效范围：全程监视（故障步 / no_guard 除外）
+                </small>
+                <ul>
+                  {currentStationGuards.map((g, idx) => (
+                    <li key={idx} title={g.if}>
+                      <span>
+                        {stepGraph.station ? readable(stepGraph.station, g.if) : g.if}
+                      </span>{" "}
+                      →{" "}
+                      {g.goto != null
+                        ? `跳至步 ${g.goto}`
+                        : g.call
+                          ? `调用 ${g.call}`
+                          : g.alarm
+                            ? `报警 ${g.alarm.component}.${g.alarm.problem}`
+                            : "执行动作"}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </Panel>
+        )}
+
+        {view.level !== "station" && (
+          <Panel position="top-right">
+            <button
+              type="button"
+              className={`bp-chip-btn${showHostEdges ? " is-active" : ""}`}
+              onClick={() => setShowHostEdges((v) => !v)}
+              title="切换总图上 Host 主控状态引用虚线的显示"
+            >
+              {showHostEdges ? "隐藏 Host 连线" : "显示 Host 连线"}
+            </button>
           </Panel>
         )}
 

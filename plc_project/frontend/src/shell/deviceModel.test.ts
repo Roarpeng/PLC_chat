@@ -203,4 +203,30 @@ describe("device analysis", () => {
       expect(clean).not.toContain("等待链");
     },
   );
+  it("converges station views to Logic and Timing and renders design timing without replay", () => {
+    const html = renderToStaticMarkup(
+      createElement(DeviceAnalysis, {
+        pid: "p",
+        hash: "rev",
+        project,
+        station: bay,
+        view: { analysisMode: "timing", selected_step: 33 },
+        index: 0,
+        candidate: false,
+        live: false,
+        liveFrames: [],
+        replay: null,
+        onView: () => {},
+        onIndex: () => {},
+        selectReplay: () => {},
+        onJump: () => {},
+      }),
+    );
+    expect(html).toContain("设计态预期时序");
+    expect(html).toContain("步序进度");
+    expect(html).not.toContain(">工艺<");
+    expect(html).toContain(">逻辑<");
+    expect(html).toContain(">时序<");
+    expect(html).not.toContain("undefined");
+  });
 });

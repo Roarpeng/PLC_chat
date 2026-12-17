@@ -54,7 +54,7 @@ class Operation(Strict):
         "invoke",
     ]
     command: str | None = None
-    arguments: dict[str, int | float | bool] = Field(default_factory=dict)
+    arguments: dict[str, int | float | bool | str] = Field(default_factory=dict)
     requires: dict[str, bool] = Field(default_factory=dict)
     feedback: dict[str, bool] = Field(default_factory=dict)
     devices: list[str] = Field(min_length=1)
@@ -80,13 +80,13 @@ devices 每项只写 id (英文短标识), label (中文用途), driver。每个
 instances 每个实例仅有 id (ST加数字)，name，number (全局唯一正整数)，key (任务选择值，选一组时各实例不同；固定共享工位为 null)，io。
 io 为 {设备id: [点表原符号名或null,...]}，每个实例单独填写。无明确来源、留空和预留为null，不能按相似用途猜测，不能填备用点。按用户明确的分组和输出覆盖规则，按工位名称和注释区分同类器件。
 顺序严格如下：digital_sensor [检测输入]；actuator_2pos [伸出或夹紧到位,缩回或松开到位,伸出或夹紧输出,缩回或松开输出]；
-tool_id_pins [编码1,编码2,夹紧确认]；analog_in [原始输入]；robot_job 只用通讯接口，不写IO。地址指定时查表换成对应符号名。
-operations 是顺序动作数组，每项使用 group (引用类型id)、action、devices (本组设备id字符串数组)、label (中文动作名)、source_quote (用户原句中逐字一致的连续片段，不能拼接或改写，不能确定就留空)。同组共用步序，禁止逐实例重复展开。
-其他单元件动作可用 invoke，必须按 driver_capabilities 的声明填写 command、arguments（具名数字或布尔常量）、requires（动作前布尔条件映射）、feedback（完成布尔反馈映射）、timeout_ms。各映射均为全部满足。没有明确命令参数、反馈极性或超时时先追问。机器人和双控执行件沿用已有服务，不使用 invoke。
+valve_1sol [工作到位,原位到位,工作输出]；process_device [就绪,完成,合格,不合格,触发启动]；tool_id_pins [编码1,编码2,夹紧确认]；analog_in [原始输入]；robot_job 只用通讯接口，不写io（或留空 {}）。未提供点表时可直接省略该设备的 io 字段，不要猜长度写 [null]。地址指定时查表换成对应符号名。
+operations 是顺序动作数组，每项使用 group (引用类型id)、action、devices (本组设备id字符串数组)、label (中文动作名)、source_quote (用户原句中逐字一致的连续片段，不能拼接或改写，不能确定就留空)。同组共用步序，禁止逐实例重复展开。声明在 groups 中的每台设备必须至少出现在一条 operations 中；不再使用的冗余设备或占位组请从 groups 中移除。
+其他单元件动作可用 invoke，必须按 driver_capabilities 的声明填写 command、arguments（具名数字、布尔常量或 Host.JobNo / Host.ToolNo / Host.TaskNo）、requires（动作前布尔条件映射）、feedback（完成布尔反馈映射）、timeout_ms。各映射均为全部满足。没有明确命令参数、反馈极性或超时时先追问。机器人和双控执行件沿用已有服务，不使用 invoke。
 动作可任意编排、重复。每个动作代表一次完整服务，按工艺拆分：
 all_on / all_off 等待所列数字传感器全1/全0，不一致则等。identify [识别器] 等待编号与所选任务相符。
 extend / retract [双控执行件] 伸出/缩回并等双到位。pick / place [机器人] 发取/放请求并等待机器人到达交接位。
-lock_ack / release_ack [机器人,双控执行件,可选在位传感器] 在机器人等待时夹紧/松开，核实反馈、回执并等待机器人离开。只用于PLC负责快换。取放请求与对应回执之间可插入其它工位的条件检查。
+lock_ack / release_ack [机器人, 双控执行件(actuator_2pos) 或 单控电磁阀(valve_1sol), 可选在位传感器] 在机器人等待时夹紧/松开，核实反馈、回执并等待机器人离开。只用于PLC负责快换。取放请求与对应回执之间可插入其它工位的条件检查。
 run [机器人,零或多台模拟量] 在作业中同步采集所有列出的原始值并上传，结束时锁存，home [机器人] 回等待点。
 不支持的动作不能删掉、改成定时完成或假装完成，请放入 blocking_gaps。向工程师显示的文案只使用设备中文名。
 """
@@ -147,6 +147,9 @@ def _resolve_tags(member, parts, pool, used, *, shared, prompt):
     for dev in parts:
         pins = dev["signals"]
         requested = member.io.get(dev["id"], [None] * len(pins))
+        if len(requested) != len(pins) and all(not tag for tag in requested):
+            # Pure null/empty placeholder list (e.g. Robot:[null] or pre-IO-table placeholders): normalize to exact pin count.
+            requested = [None] * len(pins)
         require(
             len(requested) == len(pins),
             f"{member.name} 的 {dev['label']} 需要 {len(pins)} 个引脚，缺少的用 null 预留",
@@ -388,9 +391,12 @@ def check_types(op, drivers):
     if kind in ("all_on", "all_off"):
         valid = set(drivers) == {"digital_sensor"}
     elif kind in ("lock_ack", "release_ack"):
-        valid = drivers[:2] == ["robot_job", "actuator_2pos"] and set(drivers[2:]) <= {
-            "digital_sensor"
-        }
+        valid = (
+            len(drivers) >= 2
+            and drivers[0] == "robot_job"
+            and drivers[1] in ("actuator_2pos", "valve_1sol")
+            and set(drivers[2:]) <= {"digital_sensor"}
+        )
     elif kind == "run":
         valid = drivers[0] == "robot_job" and set(drivers[1:]) <= {"analog_in"}
     elif kind in ("extend", "retract"):
@@ -427,7 +433,7 @@ def station_logic(group, devices, instances, reaction, selector, status, registr
     guards = []
     drop = []
     for dev in devices:
-        if dev["driver"] in ("robot_job", "actuator_2pos"):
+        if dev["driver"] in ("robot_job", "actuator_2pos", "valve_1sol"):
             bad = "Fault" if dev["driver"] == "robot_job" else "Error"
             name = dev["id"]
             guards.append(
@@ -521,12 +527,16 @@ def station_logic(group, devices, instances, reaction, selector, status, registr
             phase = actor + (".WaitClamp" if locking else ".WaitRelease")
             occupied = "".join(" AND " + s + ".Active" for s in sensors)
             clear = "".join(" AND NOT " + s + ".Active" for s in sensors)
-            a, b = ("A", "B") if locking else ("B", "A")
+            if by_name[cyl]["driver"] == "valve_1sol":
+                cmd, ok_st, bad_st = ("Work", "AtWork", "AtHome") if locking else ("Home", "AtHome", "AtWork")
+            else:
+                cmd, other = ("A", "B") if locking else ("B", "A")
+                ok_st, bad_st = f"At{cmd}", f"At{other}"
             step("确认交接条件", phase + occupied)
             step(
                 op.label,
-                f"{phase} AND {cyl}.At{a} AND NOT {cyl}.At{b}" + (occupied if locking else ""),
-                [invoke(cyl, a)],
+                f"{phase} AND {cyl}.{ok_st} AND NOT {cyl}.{bad_st}" + (occupied if locking else ""),
+                [invoke(cyl, cmd)],
                 finish=[invoke(actor, "Clamped" if locking else "Released")],
                 device=cyl,
             )
@@ -625,9 +635,31 @@ def schedule(plan, component):
     keys = {"TaskNo": "DInt"}
     if selector != "none":
         keys[selector] = "Int"
-    uses_job = any(svc["name"] == "run" for group in plan["stations"] for svc in group["services"])
+    uses_job = any(
+        svc["name"] == "run"
+        or (
+            svc["name"] == "invoke"
+            and any(
+                v in ("JobNo", "Host.JobNo")
+                for v in ((svc.get("operation") or {}).get("arguments") or {}).values()
+            )
+        )
+        for group in plan["stations"]
+        for svc in group["services"]
+    )
     if uses_job:
         keys["JobNo"] = "Int"
+    uses_tool = any(
+        svc["name"] == "invoke"
+        and any(
+            v in ("ToolNo", "Host.ToolNo")
+            for v in ((svc.get("operation") or {}).get("arguments") or {}).values()
+        )
+        for group in plan["stations"]
+        for svc in group["services"]
+    )
+    if uses_tool:
+        keys["ToolNo"] = "Int"
     snapshot = [assign("Active" + k, "Host." + k) for k in keys]
     idle = {
         "step": 0,

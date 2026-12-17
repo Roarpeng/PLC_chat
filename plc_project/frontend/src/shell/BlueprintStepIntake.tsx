@@ -103,8 +103,11 @@ export interface BlueprintStepIntakeProps {
   onUploadDocument: (files: File[], docKind: DocKind) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
   onGoStep: (step: "blueprint" | "binding") => void;
+  onSkipToBuilder?: () => void;
   /** 工作台模式下对话由右侧 Chat 栏承载，左侧仅保留结构预览、生成按钮与资料池。 */
   chatDocked?: boolean;
+  autoApplyFlowTemplates?: boolean;
+  onAutoApplyFlowTemplatesChange?: (value: boolean) => void;
 }
 
 export function BlueprintStepIntake({
@@ -128,7 +131,10 @@ export function BlueprintStepIntake({
   onUploadDocument,
   onDeleteDocument,
   onGoStep,
+  onSkipToBuilder,
   chatDocked = false,
+  autoApplyFlowTemplates = true,
+  onAutoApplyFlowTemplatesChange,
 }: BlueprintStepIntakeProps) {
   const [docKind, setDocKind] = useState<DocKind>("auto");
   const [dragOver, setDragOver] = useState(false);
@@ -172,11 +178,18 @@ export function BlueprintStepIntake({
             <span className="bp-eyebrow">01　工艺</span>
             <h2>{chatDocked ? "工艺结构预览与生成" : intakeSession?.turn_count ? "核对设备与动作" : "设备怎样协作？"}</h2>
           </div>
-          {hasBlueprint && (
-            <button type="button" onClick={() => onGoStep("blueprint")}>
-              查看当前蓝图 →
-            </button>
-          )}
+          <div className="bp-card__actions">
+            {hasBlueprint && (
+              <button type="button" onClick={() => onGoStep("blueprint")}>
+                查看当前蓝图 →
+              </button>
+            )}
+            {!hasBlueprint && onSkipToBuilder && (
+              <button type="button" className="bp-chip-btn" disabled={busy} onClick={onSkipToBuilder}>
+                跳过访谈，直接搭建工位 →
+              </button>
+            )}
+          </div>
         </div>
 
         {!chatDocked && (
@@ -265,7 +278,7 @@ export function BlueprintStepIntake({
                 <span className="bp-eyebrow">{DOMAIN_LABEL[gap.domain] || gap.domain}</span>
                 <p>{explain(gap.question)}</p>
                 {gap.reason && <div className="bp-muted" style={{ marginBottom: 6 }}>{explain(gap.reason)}</div>}
-                {gap.options.length > 0 && (
+                {gap.options.length > 0 ? (
                   <div className="bp-clarify-options">
                     {gap.options.map((opt) => (
                       <button
@@ -280,7 +293,24 @@ export function BlueprintStepIntake({
                       </button>
                     ))}
                   </div>
-                )}
+                ) : gap.id === "workflow" && onIntakeTurn ? (
+                  <div className="bp-clarify-options">
+                    <button
+                      type="button"
+                      className="bp-opt-btn"
+                      disabled={busy || llmUnconfigured}
+                      onClick={() =>
+                        void onIntakeTurn(
+                          "请根据已确认的全部工艺要求自动修正当前工序结构冲突（对齐设备驱动、补全未参与动作的设备或清理冗余占位组），使工序预检通过。",
+                          {},
+                        )
+                      }
+                    >
+                      <strong>{busy ? "正在整理并修复工序…" : "自动整理并修复工序"}</strong>
+                      <span>按已确认需求重新梳理内部设备动作与引脚占位</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>
@@ -343,6 +373,17 @@ export function BlueprintStepIntake({
             blockingGaps.length ? `还有 ${blockingGaps.length} 项需要确认。${chatDocked ? "请在右侧选择或补充说明。" : "请选择上方选项或补充说明。"}` :
             "先在右侧说明有哪些设备、动作顺序和完成条件。"}
         </div>}
+        {onAutoApplyFlowTemplatesChange && (
+          <label className="bp-toggle-inline" style={{ marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={autoApplyFlowTemplates}
+              onChange={(e) => onAutoApplyFlowTemplatesChange(e.target.checked)}
+            />
+            <span>自动为取放 / 休息工位植入标准 00–70 取放流程模板（STD-PICK / STD-PLACE）</span>
+          </label>
+        )}
         <div className="bp-card__actions">
           {!chatDocked && (onIntakeTurn ? (
             <>

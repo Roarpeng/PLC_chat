@@ -1,28 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   fetchFlowTemplates,
+  saveStationAsTemplate,
   type BlueprintStation,
   type FlowNodeInstance,
   type FlowTemplateSchema,
 } from "../state/stationWorkspace";
 
 export interface FlowNodeTunerProps {
+  projectId?: string;
   station: BlueprintStation;
   initialNodeId?: string;
   busy: boolean;
   draftPending: boolean;
   onTune: (operation: Record<string, unknown>) => void;
   onDetach: (stationId: string, nodeId: string) => void;
+  onSavedTemplate?: (templateName: string) => void;
   onSwitchRawEditor?: () => void;
 }
 
 export function FlowNodeTuner({
+  projectId,
   station,
   initialNodeId,
   busy,
   draftPending,
   onTune,
   onDetach,
+  onSavedTemplate,
   onSwitchRawEditor,
 }: FlowNodeTunerProps) {
   const nodes = station.flow_nodes || [];
@@ -31,6 +36,12 @@ export function FlowNodeTuner({
   );
   const [schemas, setSchemas] = useState<FlowTemplateSchema[]>([]);
   const [confirmDetach, setConfirmDetach] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [saveBadge, setSaveBadge] = useState("CUSTOM v1");
+  const [saveKeywords, setSaveKeywords] = useState("");
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     if (initialNodeId && nodes.some((n) => n.id === initialNodeId)) {
@@ -42,7 +53,7 @@ export function FlowNodeTuner({
   }, [initialNodeId, nodes, selectedNodeId]);
 
   useEffect(() => {
-    fetchFlowTemplates()
+    fetchFlowTemplates({ includeSubflows: true })
       .then((res) => setSchemas(res.templates || []))
       .catch(() => {
         // Fallback smoothly to instance keys
@@ -80,7 +91,31 @@ export function FlowNodeTuner({
   }
 
   const isPick = activeNode.template.includes("pick");
-  const shortBadge = activeSchema?.short_badge || (isPick ? `STD-PICK v${activeNode.version}` : `STD-PLACE v${activeNode.version}`);
+  const isWork = activeNode.template.includes("general_work");
+  const shortBadge =
+    activeSchema?.short_badge ||
+    (isWork ? `STD-WORK v${activeNode.version}` : isPick ? `STD-PICK v${activeNode.version}` : `STD-PLACE v${activeNode.version}`);
+
+  async function handleSaveAsTemplate() {
+    if (!projectId) return;
+    setSaveBusy(true);
+    setSaveError("");
+    try {
+      const res = await saveStationAsTemplate(projectId, station.station, {
+        name: saveName.trim() || `${station.name || station.station}模板`,
+        short_badge: saveBadge.trim() || "CUSTOM v1",
+        keywords: saveKeywords,
+      });
+      setSaveOpen(false);
+      setSaveName("");
+      setSaveKeywords("");
+      onSavedTemplate?.(res.template.name);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "保存自定义模板失败");
+    } finally {
+      setSaveBusy(false);
+    }
+  }
   const paramDefs = activeSchema?.params || Object.keys(params).map((k) => ({
     key: k,
     label: k,
@@ -110,19 +145,28 @@ export function FlowNodeTuner({
   return (
     <div className="ft-tuner" aria-label="标准流程节点微调面板">
       {nodes.length > 1 && (
-        <div className="ft-tuner__selector">
-          <label htmlFor="ft-tuner-node-select">当前流程块</label>
-          <select
-            id="ft-tuner-node-select"
-            value={activeNode.id}
-            onChange={(e) => setSelectedNodeId(e.target.value)}
-          >
-            {nodes.map((node) => (
-              <option key={node.id} value={node.id}>
-                {node.label || node.template}（步 {node.step_range[0]}–{node.step_range[1]}）
-              </option>
-            ))}
-          </select>
+        <div className="ft-tuner__selector" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+          <div className="bp-chip-row" role="tablist" aria-label="工站内置流程切换">
+            {nodes.map((node) => {
+              const tabLabel = node.template.includes("pick")
+                ? "取料流程"
+                : node.template.includes("place")
+                  ? "放料流程"
+                  : node.label || node.template;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeNode.id === node.id}
+                  className={activeNode.id === node.id ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                  onClick={() => setSelectedNodeId(node.id)}
+                >
+                  {tabLabel}（步 {node.step_range[0]}–{node.step_range[1]}）
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -287,11 +331,68 @@ export function FlowNodeTuner({
             </div>
           )}
 
-          <div className="ft-tuner__actions">
+          <div className="ft-tuner__actions" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
             <button type="button" className="bp-primary" disabled={busy} onClick={handleTuneSubmit}>
               {busy ? "正在生成…" : "生成微调提案"}
             </button>
+            {projectId && (
+              <button
+                type="button"
+                className="bp-chip-btn"
+                disabled={busy || saveBusy}
+                onClick={() => {
+                  if (!saveName) setSaveName(`${station.name || station.station}标准模板`);
+                  setSaveOpen((v) => !v);
+                }}
+              >
+                {saveOpen ? "收起存模板" : "存为自定义模板"}
+              </button>
+            )}
           </div>
+
+          {saveOpen && projectId && (
+            <div className="bp-mini-card" style={{ padding: 10, display: "grid", gap: 6, marginTop: 8 }}>
+              <strong style={{ fontSize: 12 }}>将当前工站参数保存为可复用模板</strong>
+              {saveError && <div className="bp-error">{saveError}</div>}
+              <input
+                type="text"
+                aria-label="新模板名称"
+                placeholder="模板名称"
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+              />
+              <div className="bp-inline-row" style={{ gap: 6 }}>
+                <input
+                  type="text"
+                  aria-label="模板徽标"
+                  placeholder="徽标（如 CUSTOM v1）"
+                  value={saveBadge}
+                  onChange={(e) => setSaveBadge(e.target.value)}
+                  style={{ maxWidth: 110 }}
+                />
+                <input
+                  type="text"
+                  aria-label="触发关键词"
+                  placeholder="自动匹配关键词（逗号分隔）"
+                  value={saveKeywords}
+                  onChange={(e) => setSaveKeywords(e.target.value)}
+                />
+              </div>
+              <div className="bp-inline-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                <button type="button" onClick={() => setSaveOpen(false)} disabled={saveBusy}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="bp-primary"
+                  disabled={saveBusy}
+                  onClick={() => void handleSaveAsTemplate()}
+                >
+                  {saveBusy ? "保存中…" : "确认保存"}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="ft-tuner__escape">
             {!confirmDetach ? (

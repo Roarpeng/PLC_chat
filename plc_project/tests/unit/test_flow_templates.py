@@ -73,16 +73,20 @@ def test_registry_extensibility_and_name_auto_matching() -> None:
     assert hits[0].template_id == "std.press_fit"
 
     pick_hits = match_templates_by_name("真空上料取料位")
-    assert pick_hits[0]["template_id"] == "std.pick_pair"
+    assert pick_hits[0]["template_id"] == "std.pick_place_station"
     assert pick_hits[0]["inferred_profile"]["end_effector"] == "vacuum"
     assert pick_hits[0]["inferred_profile"]["has_fixture"] is True
 
     place_hits = match_templates_by_name("带治具下料放料站")
-    assert place_hits[0]["template_id"] == "std.place_pair"
+    assert place_hits[0]["template_id"] == "std.pick_place_station"
     assert place_hits[0]["inferred_profile"]["has_fixture"] is True
 
+    work_hits = match_templates_by_name("视觉检测拧紧工位")
+    assert work_hits[0]["template_id"] == "std.general_work_station"
+    assert work_hits[0]["inferred_profile"]["has_result_ok"] is True
+
     rob_hits = match_templates_by_name("机器人取料工位")
-    assert rob_hits[0]["template_id"] == "std.pick_pair"
+    assert rob_hits[0]["template_id"] == "std.pick_place_station"
     assert rob_hits[0]["inferred_profile"]["controller"] == "robot_job"
 
 
@@ -144,23 +148,35 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
     ).json()["data"]
     cid = conv["id"]
 
-    # Check template endpoints
+    # Default catalog hides standalone half-side templates and exposes station-level ones
     tpl_res = client.get("/api/v1/plc/af-workspace/flow-templates")
     assert tpl_res.status_code == 200
-    assert {t["id"] for t in tpl_res.json()["data"]["templates"]} >= {"std.pick_pair", "std.place_pair"}
+    tpl_ids = {t["id"] for t in tpl_res.json()["data"]["templates"]}
+    assert tpl_ids >= {"std.pick_place_station", "std.general_work_station"}
+    assert "std.pick_pair" not in tpl_ids
+    assert "std.place_pair" not in tpl_ids
+
+    sub_res = client.get("/api/v1/plc/af-workspace/flow-templates?include_subflows=true")
+    assert sub_res.status_code == 200
+    assert {t["id"] for t in sub_res.json()["data"]["templates"]} >= {
+        "std.pick_place_station",
+        "std.general_work_station",
+        "std.pick_pair",
+        "std.place_pair",
+    }
 
     match_res = client.post("/api/v1/plc/af-workspace/flow-templates/match", json={"name": "真空取料位"})
     assert match_res.status_code == 200
-    assert match_res.json()["data"]["top_match"]["template_id"] == "std.pick_pair"
+    assert match_res.json()["data"]["top_match"]["template_id"] == "std.pick_place_station"
 
     preview_res = client.post(
         "/api/v1/plc/af-workspace/flow-templates/preview",
         json={"template_id": "auto", "name": "真空取料位", "mode": "pair"},
     )
     assert preview_res.status_code == 200
-    assert len(preview_res.json()["data"]["steps"]) == 8
+    assert len(preview_res.json()["data"]["steps"]) == 16
 
-    # 1. Propose & apply Pick pair from blank project
+    # 1. Propose & apply atomic Pick+Place station from blank project
     p1 = client.post(
         f"/api/v1/plc/af-workspace/projects/{pid}/proposals",
         json={
@@ -183,7 +199,7 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
     assert a1.status_code == 200
     head1 = a1.json()["data"]["spec_hash"]
 
-    # 2. Attach Place station to same Hand ST10 (1-to-2)
+    # 2. Attach second Pick+Place station to same Hand ST10 (1-to-2)
     p2 = client.post(
         f"/api/v1/plc/af-workspace/projects/{pid}/proposals",
         json={
@@ -191,7 +207,7 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
             "base_hash": head1,
             "operation": {
                 "kind": "instantiate_flow_node",
-                "template_id": "std.place_pair",
+                "template_id": "std.pick_place_station",
                 "name": "下料放料站",
                 "mode": "attach_hand",
                 "hand_station": "ST10",
@@ -208,9 +224,9 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
     assert a2.status_code == 200
     rec2 = bp.read_project(pid)
     assert [s["station"] for s in rec2["project"]["stations"]] == ["ST01", "ST02", "ST10"]
-    assert len(rec2["project"]["stations"][2]["flow_nodes"]) == 2
+    assert len(rec2["project"]["stations"][2]["flow_nodes"]) == 4
 
-    # 3. Verify safety skeleton lock on Step 60 of ST01
+    # 3. Verify safety skeleton lock on Pick Step 160 of ST01
     bad_edit = client.post(
         f"/api/v1/plc/af-workspace/projects/{pid}/proposals",
         json={
@@ -219,7 +235,7 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
             "operation": {
                 "kind": "edit_step",
                 "station": "ST01",
-                "step": 60,
+                "step": 160,
                 "changes": {"wait": "TRUE"},
             },
         },
@@ -231,7 +247,7 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
         json={
             "conversation_id": cid,
             "base_hash": rec2["spec_hash"],
-            "operation": {"kind": "delete_step", "station": "ST01", "step": 60},
+            "operation": {"kind": "delete_step", "station": "ST01", "step": 160},
         },
     )
     assert bad_del.status_code == 422
@@ -265,7 +281,8 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
     assert "Fixture" not in (st01.get("devices") or {})
     step140 = next(s for s in st10["steps"] if s["step"] == 140)
     assert step140["stable_ms"] == 180
-    assert "Host.Start" in (st01["steps"][0].get("wait") or "")
+    step100 = next(s for s in st01["steps"] if s["step"] == 100)
+    assert "Host.Start" in (step100.get("wait") or "")
 
     # 5. Detach escape hatch allows deleting or mutating Step 60 freely
     p4 = client.post(
@@ -297,11 +314,11 @@ def test_nl_fast_paths_for_flow_templates() -> None:
     )
     assert res_blank["status"] == "resolved"
     assert res_blank["operation"]["kind"] == "instantiate_flow_node"
-    assert res_blank["operation"]["template_id"] == "std.pick_pair"
+    assert res_blank["operation"]["template_id"] == "std.pick_place_station"
 
-    pick = get_template("std.pick_pair")
-    assert pick is not None
-    files = pick.instantiate({}, "NLCell", name="取料工位", mode="pair")
+    tpl = get_template("std.pick_place_station")
+    assert tpl is not None
+    files = tpl.instantiate({}, "NLCell", name="取放工位", mode="pair")
     ws = Workspace.from_files(files)
     res_tune = blueprint_nl.resolve_nl_intent(
         ws,
@@ -312,3 +329,198 @@ def test_nl_fast_paths_for_flow_templates() -> None:
     assert res_tune["status"] == "resolved"
     assert res_tune["operation"]["kind"] == "tune_flow_node"
     assert res_tune["operation"]["params"]["stable_ms"] == 160
+
+
+def _sample_tool_dock_cell_files() -> dict[str, str]:
+    from gateway.app.services.plc import blueprint_synthesizer as synth
+
+    groups = [
+        {
+            "id": "tool_dock",
+            "name": "工具休息工位",
+            "devices": [
+                {"id": "ToolPresent", "label": "工具在位检测", "driver": "digital_sensor"},
+                {"id": "ToolId", "label": "工具ID识别", "driver": "tool_id_pins"},
+            ],
+            "instances": [
+                {"id": "ST01", "name": "工具休息工位1", "number": 1, "key": 1, "io": {"ToolPresent": [None], "ToolId": [None, None, None]}},
+                {"id": "ST02", "name": "工具休息工位2", "number": 2, "key": 2, "io": {"ToolPresent": [None], "ToolId": [None, None, None]}},
+            ],
+        },
+        {
+            "id": "robot",
+            "name": "机器人",
+            "devices": [
+                {"id": "Robot", "label": "KUKA机器人", "driver": "robot_job"},
+                {"id": "ClampValve", "label": "快换夹紧/松开阀", "driver": "valve_1sol"},
+            ],
+            "instances": [
+                {"id": "ST03", "name": "机器人单元", "number": 3, "key": None, "io": {"ClampValve": [None, None]}},
+            ],
+        },
+    ]
+    ops = [
+        {"group": "tool_dock", "action": "all_on", "devices": ["ToolPresent"], "label": "等待工具在位"},
+        {"group": "tool_dock", "action": "identify", "devices": ["ToolId"], "label": "识别工具编号"},
+        {"group": "robot", "action": "pick", "devices": ["Robot"], "label": "取工具"},
+        {"group": "robot", "action": "lock_ack", "devices": ["Robot", "ClampValve"], "label": "夹紧工具并回执"},
+        {"group": "robot", "action": "run", "devices": ["Robot"], "label": "执行作业"},
+        {"group": "robot", "action": "place", "devices": ["Robot"], "label": "放回工具"},
+        {"group": "robot", "action": "release_ack", "devices": ["Robot", "ClampValve"], "label": "松开工具并回执"},
+    ]
+    spec = {
+        "structure": "process",
+        "safety": {"fault_reaction": "abort"},
+        "stations": groups,
+        "workflow": {"selector": "JobNo", "groups": groups, "operations": ops},
+    }
+    from gateway.app.services.plc import blueprint_intake
+
+    preview_res = blueprint_intake._build_preview_analysis(
+        spec,
+        "KUKA机器人到工具休息工位取工具和放回工具",
+        {"io_entries": []},
+        "DockCell",
+        synth.default_registry_text(),
+    )
+    return synth._compile_plan_to_files(preview_res["plan"], "", "DockCell")
+
+
+def test_tool_dock_keywords_attach_existing_multi_instance_and_auto_apply() -> None:
+    dock_hits = match_templates_by_name("工具休息工位 旋转气缸保护 KUKA机器人")
+    assert dock_hits[0]["template_id"] == "std.pick_place_station"
+    assert dock_hits[0]["inferred_profile"]["has_fixture"] is True
+    assert dock_hits[0]["inferred_profile"]["controller"] == "robot_job"
+
+    pick_hits = match_templates_by_name("机器人拿取工具位")
+    assert pick_hits[0]["template_id"] == "std.pick_place_station"
+    assert pick_hits[0]["inferred_profile"]["controller"] == "robot_job"
+
+    base_files = _sample_tool_dock_cell_files()
+    updated_files, applied = flow_template_service.auto_apply_recommended_flow_templates(
+        base_files,
+        "DockCell",
+        "KUKA机器人到工具休息工位取工具和放回工具，带旋转气缸保护",
+    )
+    assert [a["template_id"] for a in applied] == ["std.pick_place_station"]
+    ws = Workspace.from_files(updated_files)
+    assert {n.template for n in ws.stations["ST01"].flow_nodes} == {"std.pick_pair", "std.place_pair"}
+    assert [s.step for s in ws.stations["ST01"].steps][:5] == [0, 10, 12, 14, 16]
+    assert any(s.step == 120 for s in ws.stations["ST01"].steps)
+    assert any(s.step == 260 for s in ws.stations["ST01"].steps)
+    assert len(ws.stations["ST03"].flow_nodes) == 4  # Pick/Place for ST01 & ST02
+
+    tuned_files = flow_template_service.tune_flow_node(
+        updated_files,
+        {
+            "station": "ST01",
+            "node_id": "fn_place_T01",
+            "params": {"t_req_ms": 6200},
+            "sync_peer": True,
+        },
+    )
+    ws_tuned = Workspace.from_files(tuned_files)
+    assert any(s.step == 10 for s in ws_tuned.stations["ST01"].steps)
+    step_210 = next(s for s in ws_tuned.stations["ST01"].steps if s.step == 210)
+    assert step_210.timeout_ms == 6200
+    assert len(compile_workspace(ws_tuned).blocks) > 0
+
+
+def test_pick_place_multi_instance_and_general_work_and_custom_crud() -> None:
+    pp = get_template("std.pick_place_station")
+    assert pp is not None
+    files_multi = pp.instantiate(
+        {},
+        "MultiDockCell",
+        name="工具休息站",
+        mode="pair",
+        instance_count=3,
+        profile={"controller": "robot_job", "has_fixture": True, "part_sensor": "single"},
+    )
+    ws_multi = Workspace.from_files(files_multi)
+    assert {"ST01", "ST02", "ST03", "ST10"}.issubset(ws_multi.stations.keys())
+    assert {n.template for n in ws_multi.stations["ST01"].flow_nodes} == {"std.pick_pair", "std.place_pair"}
+    assert len(ws_multi.stations["ST10"].flow_nodes) == 6  # 3 Pick + 3 Place
+    assert len(compile_workspace(ws_multi).blocks) > 0
+
+    work = get_template("std.general_work_station")
+    assert work is not None
+    files_work = work.instantiate(
+        {},
+        "WorkCell",
+        name="视觉拍照检测工位",
+        mode="station_only",
+        instance_count=2,
+        profile={"has_fixture": False, "has_part_sensor": True, "has_result_ok": True},
+    )
+    ws_work = Workspace.from_files(files_work)
+    assert {"ST01", "ST02"}.issubset(ws_work.stations.keys())
+    assert "Fixture" not in ws_work.stations["ST01"].devices
+    assert "WorkOk" in ws_work.stations["ST01"].devices
+    assert len(compile_workspace(ws_work).blocks) > 0
+
+    # Rebuild work station with fixture enabled & release on fault
+    files_work_rebuilt = work.rebuild_station(
+        files_work,
+        station_id="ST01",
+        node_id="fn_work_T01",
+        profile={"has_fixture": True, "fault_fixture_policy": "release"},
+        params={"work_dwell_ms": 1200},
+    )
+    ws_rebuilt = Workspace.from_files(files_work_rebuilt)
+    assert "Fixture" in ws_rebuilt.stations["ST01"].devices
+    assert next(s for s in ws_rebuilt.stations["ST01"].steps if s.step == 20).stable_ms == 1200
+    assert len(compile_workspace(ws_rebuilt).blocks) > 0
+
+    # REST Custom Template CRUD + Save station as template
+    client = TestClient(app)
+    created_res = client.post(
+        "/api/v1/plc/af-workspace/flow-templates/custom",
+        json={
+            "name": "定制真空换爪位",
+            "short_badge": "VAC-DOCK",
+            "base_template_id": "std.pick_place_station",
+            "keywords": ["换爪位", "定制换爪"],
+            "default_profile": {"end_effector": "vacuum", "has_fixture": False},
+        },
+    )
+    assert created_res.status_code == 200
+    custom_tpl = created_res.json()["data"]["template"]
+    cid = custom_tpl["id"]
+    assert custom_tpl["is_custom"] is True
+
+    m_custom = match_templates_by_name("定制换爪工站")
+    assert m_custom[0]["template_id"] == cid
+
+    upd_res = client.put(
+        f"/api/v1/plc/af-workspace/flow-templates/custom/{cid}",
+        json={"name": "定制真空换爪位Pro", "base_template_id": "std.pick_place_station", "keywords": ["换爪Pro"]},
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.json()["data"]["template"]["name"] == "定制真空换爪位Pro"
+
+    # Save an applied project's station as custom template
+    proj = client.post("/api/v1/plc/af-workspace/projects", json={"name": "SaveTplCell", "source": "blank"}).json()["data"]
+    pid = proj["project_id"]
+    conv = client.post(f"/api/v1/plc/af-workspace/projects/{pid}/conversations", json={"title": "c", "scope": "project"}).json()["data"]
+    prop = client.post(
+        f"/api/v1/plc/af-workspace/projects/{pid}/proposals",
+        json={
+            "conversation_id": conv["id"],
+            "base_hash": "",
+            "operation": {"kind": "instantiate_flow_node", "template_id": "std.general_work_station", "name": "拧紧站", "mode": "station_only"},
+        },
+    ).json()["data"]
+    client.post(f"/api/v1/plc/af-workspace/projects/{pid}/proposals/{conv['id']}/{prop['proposal_id']}/apply", json={})
+
+    saved_res = client.post(
+        f"/api/v1/plc/af-workspace/projects/{pid}/stations/ST01/save-as-template",
+        json={"name": "产线标准拧紧模板", "keywords": ["产线拧紧"]},
+    )
+    assert saved_res.status_code == 200
+    saved_tpl = saved_res.json()["data"]["template"]
+    assert saved_tpl["base_template_id"] == "std.general_work_station"
+
+    del_res = client.delete(f"/api/v1/plc/af-workspace/flow-templates/custom/{cid}")
+    assert del_res.status_code == 200
+    assert get_template(cid) is None

@@ -10,6 +10,12 @@
 
 [工艺访谈与自动生成验收](docs/34-workflow-generation.md)记录任务选位、设备操作、采集与点表匹配的适用范围及从新建开始的两次 V19 离线验证。
 
+## 统一总览与工位级标准模板 · 2026-12-17
+
+- **全铺工程总览与统一可拖拽总图**：首页「工程总览」移除固定宽度限制并改为全视口 6 列自适应铺开布局（上排 3 卡、下排 2 卡全宽填充）；第 ② / ⑤ 步项目总图取消 `[作业流转 | 系统连线]` 双栏拆分与重复顶部工位胶囊行，回归统一全铺可拖拽 `<BlueprintCanvas />`（支持拖拽落位持久化、卡片 `IO x/y` 绑定进度胶囊直达第 ③ 步、默认隐藏 Host 虚线并保留开关），低频工具收纳至 `更多 ▾` 菜单。
+- **工位级模板库与自定义模板增改删**：禁用半边独立取/放创建，默认目录仅暴露成套双流程「标准取放工位（`std.pick_place_station` / `STD-P&P v1`，同步植入 00–70 取料 + 放料）」与「通用作业工位（`std.general_work_station` / `STD-WORK v1`，00–40 + 999）」，支持 `1–8` 同类多实例生成、可选接入调度站及自定义模板完整 CRUD / 将已调优工站「存为自定义模板」。
+- **工站内可读垂直 SFC 与智能对话提示**：站内默认全屏垂直分层 SFC 流程图以中文人话展示动作/等待/分支条件（原始变量保留在 Tooltip），顶部可折叠「常驻安全监视（Guards）」栏，右侧空对话区依据当前总图/工站/步骤上下文推送精准建议；第 ① 步提供「跳过访谈，直接搭建工位 →」直达入口。详见[工位级标准模板与全铺总览说明](docs/43-station-templates-and-fullbleed-overview.md)。
+
 ## 工作台交互与标准流程节点库 · 2026-12-16
 
 工作台已升级为左侧可折叠工程目录树（`224px` ↔ `48px`）、5 卡片工程总览首页、右侧可隐藏单停靠栏（多对话与内联草案审查），并将第 ② 步和第 ⑤ 步的项目总图与节点分析视图全部铺满可用工作区。
@@ -96,7 +102,7 @@ plc_project/
 │   ├── canvas_tia_transpiler.py  # 画布 1:1 SCL 转译、回写打包(最小破坏/draft-only)
 │   ├── pcec.py                   # PCEC 变更事务:状态机/基线哈希/事务账本
 │   ├── af/                       # AF 内核(V1.2/V3.0 [uu][ee][t] 编号与结构规则)
-│   ├── af/flow_templates/        # 可扩展标准流程节点模板库（首期：标准取放 H2S/S2H）
+│   ├── af/flow_templates/        # 可扩展工位级模板库（标准取放双流程 STD-P&P / 通用作业 STD-WORK / 自定义模板）
 │   ├── af/station/               # 工站确定性编译器:单元 YAML → AF V3.0 SCL/OB/PLC_IO.xml(docs/29, 31)
 │   ├── standalone_api.py         # 100% 脱离博图的跨平台离线分析/翻译/审计 API
 │   └── tia/                      # 【兼容占位】
@@ -199,3 +205,5 @@ python -m tools.build_station_v19 --workspace ../af-workspace --output <目录> 
 | 39 | [共享资源、占用冲突与异常恢复](docs/39-resource-recovery.md) |
 | 40 | [工艺约束、AF 互锁与复核复位](docs/40-coordination.md) |
 | 41 | [多步占用、手动干涉和重新上电](docs/41-nested-recovery.md) |
+| 42 | [工作台交互升级与可扩展标准流程节点库](docs/42-workbench-and-flow-templates.md) |
+| 43 | [统一可拖拽总图、工位级标准模板与全铺工程总览](docs/43-station-templates-and-fullbleed-overview.md) |

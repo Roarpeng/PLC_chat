@@ -288,6 +288,147 @@ def _validate_intake_state(
     return gaps, domain_status, pct, ready
 
 
+def _validate_and_preview_workflow(
+    spec: dict[str, Any],
+    spec_patch: dict[str, Any],
+    turn_count: int,
+    combined_prompt: str,
+    clean_msg: str,
+    facts: dict[str, Any] | None,
+    project_name: str,
+    reg_text: str,
+) -> dict[str, Any]:
+    if turn_count > 1 and spec.get("workflow") and not (spec_patch or {}).get("workflow"):
+        raise SpecError("补充条件尚未合入现有工序，请重新核对完整流程。")
+    if coordination.requested(combined_prompt) and not spec.get("coordination"):
+        raise SpecError("共享资源或恢复约束尚未落实，请明确区域、参与方、申请与占用步骤、释放反馈、优先级、时限和复位策略。")
+    workflow.check_coverage(spec, combined_prompt)
+    return _build_preview_analysis(
+        spec, combined_prompt or clean_msg, facts, project_name, reg_text,
+    )
+
+
+def _deterministic_repair_workflow(spec: dict[str, Any], error_text: str) -> dict[str, Any] | None:
+    """Apply safe, zero-cost structural fixes to spec.workflow when the fix is unambiguous."""
+    wf = spec.get("workflow")
+    if not isinstance(wf, dict):
+        return None
+    raw_groups = wf.get("groups")
+    raw_ops = wf.get("operations")
+    if not isinstance(raw_groups, list) or not isinstance(raw_ops, list):
+        return None
+    if "缺少对应的交接请求" not in (error_text or ""):
+        return None
+
+    wf_copy = copy.deepcopy(wf)
+    ops = wf_copy.get("operations") or []
+    drivers: dict[tuple[str, str], str] = {}
+    for group in wf_copy.get("groups") or []:
+        if not isinstance(group, dict):
+            continue
+        gid = str(group.get("id") or "")
+        for dev in group.get("devices") or []:
+            if isinstance(dev, dict):
+                drivers[(gid, str(dev.get("id") or ""))] = str(dev.get("driver") or "")
+
+    pending: dict[tuple[str, str], str] = {}
+    changed = False
+    i = 0
+    while i < len(ops):
+        op = ops[i]
+        if not isinstance(op, dict):
+            i += 1
+            continue
+        devs = op.get("devices")
+        if not isinstance(devs, list) or not devs:
+            i += 1
+            continue
+        actor = (str(op.get("group") or ""), str(devs[0]))
+        if drivers.get(actor) != "robot_job":
+            i += 1
+            continue
+        action = op.get("action")
+        if action in ("lock_ack", "release_ack"):
+            if pending.get(actor) == action:
+                pending.pop(actor, None)
+                i += 1
+                continue
+            expected_prev = "pick" if action == "lock_ack" else "place"
+            if actor not in pending and i + 1 < len(ops) and isinstance(ops[i + 1], dict):
+                nxt = ops[i + 1]
+                nxt_devs = nxt.get("devices")
+                nxt_actor = (
+                    str(nxt.get("group") or ""),
+                    str(nxt_devs[0]) if isinstance(nxt_devs, list) and nxt_devs else "",
+                )
+                if nxt.get("action") == expected_prev and nxt_actor == actor:
+                    ops[i], ops[i + 1] = ops[i + 1], ops[i]
+                    changed = True
+                    i += 2
+                    continue
+        elif action in ("pick", "place"):
+            pending[actor] = "lock_ack" if action == "pick" else "release_ack"
+        i += 1
+
+    return {"workflow": wf_copy} if changed else None
+
+
+def _try_repair_intake_workflow(
+    merged_spec: dict[str, Any],
+    error_text: str,
+    combined_prompt: str,
+    settings: dict[str, Any],
+    available_drivers: list[str],
+    catalog: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Attempt one silent LLM structural repair on spec.workflow before surfacing a gap to user."""
+    repair_sys = (
+        "你是 AF V3.0 工站工序 JSON 结构修复助手。当前 workflow 未通过后台预检。\n"
+        "严禁输出任何 SCL/LAD/XML 代码，仅输出严格 JSON 对象："
+        '{"spec_patch": {"workflow": {...}}} 或完整的 {"spec_patch": {...}}。\n'
+        "常见修复原则：\n"
+        "1. groups 中的每台设备必须在 operations 中至少使用一次；未被任何动作或条件用到的设备请补充对应操作（如 process_device 用 invoke），或从 groups 移除冗余占位；\n"
+        "2. invoke.arguments 允许填写具名数字/布尔常量或主机任务变量（Host.JobNo / Host.ToolNo / Host.TaskNo）；\n"
+        "3. 未提供点表时可省略 io 或留空 {}；robot_job 不写离散 io；\n"
+        "4. lock_ack/release_ack 仅允许 [robot_job, actuator_2pos 或 valve_1sol, 可选 digital_sensor]，且配对顺序必须为 pick 必须在 lock_ack 之前、place 必须在 release_ack 之前；\n"
+        "5. 不要丢失用户已确认的工艺逻辑、选位方式和故障策略。"
+    )
+    repair_sys += workflow.INSTRUCTIONS
+    repair_payload = json.dumps(
+        {
+            "validation_error": error_text,
+            "current_spec": merged_spec,
+            "combined_prompt": combined_prompt,
+            "driver_capabilities": {k: catalog["drivers"][k]["capabilities"] for k in available_drivers},
+        },
+        ensure_ascii=False,
+    )
+    try:
+        raw, _usage = chat_completion_raw(
+            [{"role": "system", "content": repair_sys}, {"role": "user", "content": repair_payload}],
+            settings,
+            timeout_s=60.0,
+            max_tokens=8000,
+            json_mode=True,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if not raw or _CODEGEN_FORBIDDEN_RE.search(raw):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    patch = parsed.get("spec_patch")
+    if isinstance(patch, dict):
+        return patch
+    if isinstance(parsed.get("workflow"), dict):
+        return {"workflow": parsed["workflow"]}
+    return None
+
+
 def _build_preview_analysis(
     spec: dict[str, Any],
     prompt_text: str,
@@ -552,23 +693,102 @@ def run_intake_turn(
         str(m["content"]) for m in sources if str(m.get("content") or "").strip()
     )
     session["combined_prompt"] = combined_prompt
+    parsed_patch = parsed.get("spec_patch") or {}
     try:
-        if session["turn_count"] > 1 and merged_spec.get("workflow") and not (parsed.get("spec_patch") or {}).get("workflow"):
-            raise SpecError("补充条件尚未合入现有工序，请重新核对完整流程。")
-        if coordination.requested(combined_prompt) and not merged_spec.get("coordination"):
-            raise SpecError("共享资源或恢复约束尚未落实，请明确区域、参与方、申请与占用步骤、释放反馈、优先级、时限和复位策略。")
-        workflow.check_coverage(merged_spec, combined_prompt)
-        preview_analysis = _build_preview_analysis(
-            merged_spec, combined_prompt or clean_msg, facts, project_name, reg_text,
+        preview_analysis = _validate_and_preview_workflow(
+            merged_spec, parsed_patch, session["turn_count"], combined_prompt, clean_msg, facts, project_name, reg_text,
         )
     except (ValueError, KeyError, TypeError, SpecError) as exc:
+        working_spec = merged_spec
+        last_exc: Exception = exc
+        repaired = False
         preview_analysis = None
-        gaps.insert(0, {"id":"workflow", "domain":"stations", "question":str(exc),
-                        "reason":"工序预检未通过，请补充或更正上述信息。", "options":[]})
-        ready = session["ready_to_generate"] = False
-        session["domain_status"]["stations"] = "incomplete"
-        session["completeness_pct"] = min(pct, 90)
-        reply = messages[-1]["content"] = "已保留需求，生成前还需核对工序。"
+
+        def _attempt(candidate_patch: dict[str, Any]) -> tuple[bool, dict[str, Any], Exception | None]:
+            cand_spec = _merge_spec(working_spec, candidate_patch)
+            cand_gaps, cand_dom, cand_pct, cand_ready = _validate_intake_state(
+                cand_spec, llm_gaps, merged_assumptions, set(catalog["drivers"])
+            )
+            try:
+                cand_preview = _validate_and_preview_workflow(
+                    cand_spec,
+                    candidate_patch,
+                    session["turn_count"],
+                    combined_prompt,
+                    clean_msg,
+                    facts,
+                    project_name,
+                    reg_text,
+                )
+            except (ValueError, KeyError, TypeError, SpecError) as retry_exc:
+                return False, cand_spec, retry_exc
+            nonlocal merged_spec, gaps, domain_status, pct, ready, preview_analysis
+            merged_spec = cand_spec
+            gaps = cand_gaps
+            domain_status = cand_dom
+            pct = cand_pct
+            ready = cand_ready
+            preview_analysis = cand_preview
+            session["spec"] = merged_spec
+            session["blocking_gaps"] = gaps
+            session["domain_status"] = domain_status
+            session["completeness_pct"] = pct
+            session["ready_to_generate"] = ready
+            return True, cand_spec, None
+
+        det_patch = _deterministic_repair_workflow(working_spec, str(last_exc))
+        if det_patch is not None:
+            repaired, cand_spec, retry_exc = _attempt(det_patch)
+            if not repaired and retry_exc is not None and str(retry_exc) != str(last_exc):
+                working_spec = cand_spec
+                last_exc = retry_exc
+
+        if not repaired and working_spec.get("workflow"):
+            for _round in range(2):
+                repair_patch = _try_repair_intake_workflow(
+                    working_spec, str(last_exc), combined_prompt, settings, available_drivers, catalog,
+                )
+                if repair_patch is None:
+                    break
+                repaired, cand_spec, retry_exc = _attempt(repair_patch)
+                if repaired:
+                    break
+                assert retry_exc is not None
+                det_after = _deterministic_repair_workflow(cand_spec, str(retry_exc))
+                if det_after is not None:
+                    working_spec = cand_spec
+                    repaired, cand_spec, post_det_exc = _attempt(det_after)
+                    if repaired:
+                        break
+                    if post_det_exc is not None:
+                        retry_exc = post_det_exc
+                if str(retry_exc) == str(last_exc):
+                    break
+                working_spec = cand_spec
+                last_exc = retry_exc
+
+        if not repaired:
+            preview_analysis = None
+            session["spec"] = working_spec
+            gaps, domain_status, pct, ready = _validate_intake_state(
+                working_spec, llm_gaps, merged_assumptions, set(catalog["drivers"])
+            )
+            gaps.insert(
+                0,
+                {
+                    "id": "workflow",
+                    "domain": "stations",
+                    "question": str(last_exc),
+                    "reason": "工序预检未通过，可点击下方按钮自动整理修复，或补充/更正相关工序说明。",
+                    "options": [],
+                },
+            )
+            session["blocking_gaps"] = gaps
+            ready = session["ready_to_generate"] = False
+            domain_status["stations"] = "incomplete"
+            session["domain_status"] = domain_status
+            session["completeness_pct"] = min(pct, 90)
+            reply = messages[-1]["content"] = f"已保留需求，但工序预检未通过：{last_exc}"
     session["preview_analysis"] = preview_analysis
     session["updated_at"] = _now_iso()
     _write_json(_session_path(project_root), session)

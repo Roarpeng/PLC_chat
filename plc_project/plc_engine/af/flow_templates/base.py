@@ -116,6 +116,8 @@ class FlowTemplateSpec(Protocol):
     params: tuple[ParamField, ...]
     hooks: tuple[HookSlotSpec, ...]
     match_rules: NameMatchRule
+    catalog_visible: bool
+    is_custom: bool
 
     def default_profile(self) -> dict[str, Any]: ...
     def default_params(self) -> dict[str, Any]: ...
@@ -160,19 +162,33 @@ class FlowTemplateRegistry:
         self._templates[template.id] = template
         return template
 
+    def unregister(self, template_id: str) -> bool:
+        return self._templates.pop(template_id, None) is not None
+
     def get(self, template_id: str) -> FlowTemplateSpec | None:
         return self._templates.get(template_id)
 
-    def list_templates(self) -> list[FlowTemplateSpec]:
-        return list(self._templates.values())
+    def list_templates(self, *, include_subflows: bool = False) -> list[FlowTemplateSpec]:
+        items = list(self._templates.values())
+        if include_subflows:
+            return items
+        return [tpl for tpl in items if getattr(tpl, "catalog_visible", True)]
 
-    def match_by_name(self, name: str, prompt: str = "") -> list[FlowTemplateMatch]:
+    def match_by_name(
+        self,
+        name: str,
+        prompt: str = "",
+        *,
+        include_subflows: bool = False,
+    ) -> list[FlowTemplateMatch]:
         text = f"{name or ''} {prompt or ''}".strip()
         if not text:
             return []
         low = text.lower()
         matches: list[FlowTemplateMatch] = []
         for tpl in self._templates.values():
+            if not include_subflows and not getattr(tpl, "catalog_visible", True):
+                continue
             rule = tpl.match_rules
             matched: list[str] = []
             score = 0.0
@@ -218,7 +234,13 @@ class FlowTemplateRegistry:
                     reason=reason,
                 )
             )
-        matches.sort(key=lambda item: item.confidence, reverse=True)
+        matches.sort(
+            key=lambda item: (
+                item.confidence,
+                1 if getattr(self._templates.get(item.template_id), "is_custom", False) else 0,
+            ),
+            reverse=True,
+        )
         return matches
 
 

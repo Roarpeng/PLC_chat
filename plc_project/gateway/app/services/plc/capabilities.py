@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from plc_engine.af.station.spec import SpecError
+
+_HOST_REF_TYPES: dict[str, tuple[str, str]] = {
+    "JobNo": ("Host.JobNo", "Int"),
+    "Host.JobNo": ("Host.JobNo", "Int"),
+    "ToolNo": ("Host.ToolNo", "Int"),
+    "Host.ToolNo": ("Host.ToolNo", "Int"),
+    "TaskNo": ("Host.TaskNo", "DInt"),
+    "Host.TaskNo": ("Host.TaskNo", "DInt"),
+}
 
 
 def declarations(spec):
@@ -43,15 +53,27 @@ def validate(op, driver, cap):
         raise SpecError(f"{driver} 未声明动作 {op.command}")
     if set(action["params"]) != set(op.arguments):
         raise SpecError(f"{op.label} 参数必须为 {list(action['params'])}")
+    resolved: dict[str, Any] = {}
     for key, typ in action["params"].items():
         v = op.arguments[key]
         integer = {"Int": (-32768, 32767), "DInt": (-2147483648, 2147483647), "UInt": (0, 65535)}
-        if typ == "Bool":
+        if isinstance(v, str):
+            ref = _HOST_REF_TYPES.get(v.strip())
+            ok = ref is not None and (ref[1] == typ or (ref[1] == "Int" and typ in ("Int", "DInt")))
+            if ok and ref is not None:
+                resolved[key] = ref[0]
+        elif typ == "Bool":
             ok = type(v) is bool
+            if ok:
+                resolved[key] = v
         elif typ in integer:
             ok = type(v) is int and integer[typ][0] <= v <= integer[typ][1]
+            if ok:
+                resolved[key] = v
         elif typ in ("Real", "LReal"):
             ok = type(v) in (int, float) and math.isfinite(v) and abs(v) < 3.4e38
+            if ok:
+                resolved[key] = v
         else:
             ok = False
         if not ok:
@@ -61,7 +83,7 @@ def validate(op, driver, cap):
             raise SpecError(f"{op.label} 的条件 {key} 必须引用该驱动声明的布尔反馈")
     if not set(op.feedback) - {"Error", "Timeout", "Fault", "Impossible", "Overload"}:
         raise SpecError("仅凭无报警不能判定动作完成")
-    return [op.arguments[k] for k in action["params"]]
+    return [resolved[k] for k in action["params"]]
 
 
 def describe(ws):

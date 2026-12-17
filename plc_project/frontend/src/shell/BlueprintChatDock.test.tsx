@@ -274,4 +274,242 @@ describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
     expect(html).toContain("确认应用到工程版本");
     expect(html).toContain("查看建站访谈记录 (2)");
   });
+
+  it("renders auto-repair recovery button when workflow blocking gap has no preset options", () => {
+    const stuckIntake: IntakeSession = {
+      session_id: "sess-stuck",
+      project_id: "prj-stuck",
+      turn_count: 2,
+      messages: [{ role: "assistant", content: "已保留需求，但工序预检未通过：缺少操作" }],
+      spec: {},
+      domain_status: { architecture: "complete", stations: "incomplete" },
+      blocking_gaps: [
+        {
+          id: "workflow",
+          domain: "stations",
+          question: "没有参与任何动作或条件的元件：工具侧作业设备",
+          reason: "工序预检未通过",
+          options: [],
+        },
+      ],
+      assumptions: [],
+      ready_to_generate: false,
+      completeness_pct: 90,
+    };
+
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={false}
+        activeStep="intake"
+        busy={false}
+        specHash=""
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={stuckIntake}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[]}
+        activeConversation={null}
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={null}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+
+    expect(html).toContain("没有参与任何动作或条件的元件：工具侧作业设备");
+    expect(html).toContain("自动整理并修复工序");
+  });
+
+  it("renders immediate pending status bubble and inline error banner during intake processing", () => {
+    const stuckIntake: IntakeSession = {
+      session_id: "sess-busy",
+      project_id: "prj-busy",
+      turn_count: 1,
+      messages: [{ role: "user", content: "按作业号取放工具并运行" }],
+      spec: {},
+      domain_status: { architecture: "complete", stations: "incomplete" },
+      blocking_gaps: [
+        {
+          id: "workflow",
+          domain: "stations",
+          question: "松开工具并回执 缺少对应的交接请求",
+          reason: "工序预检未通过",
+          options: [],
+        },
+      ],
+      assumptions: [],
+      ready_to_generate: false,
+      completeness_pct: 90,
+    };
+
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={false}
+        activeStep="intake"
+        busy={true}
+        error="无法连接后台网关（gateway:8000）"
+        specHash=""
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={stuckIntake}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[]}
+        activeConversation={null}
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={null}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+
+    expect(html).toContain("正在整理并修复工序…");
+    expect(html).toContain("正在分析工艺并校验工序结构，请稍候…");
+    expect(html).toContain("无法连接后台网关（gateway:8000）");
+  });
+
+  it("renders optimistic user bubble immediately in Mode B and filters malformed candidates while showing rich step details", () => {
+    const emptyConv: ExtendedBlueprintConversation = {
+      id: "c-opt",
+      project_id: "p1",
+      title: "工具位放回逻辑",
+      scope: "project",
+      status: "open",
+      drafts: [],
+      messages: [],
+    };
+
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={true}
+        activeStep="blueprint"
+        busy={true}
+        specHash="aaaa11112222"
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={null}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[emptyConv]}
+        activeConversation={emptyConv}
+        pendingUserMessage="工具休息工位增加旋转气缸松开保护步骤"
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={null}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[
+          "修改步骤" as unknown as never,
+          {
+            station: "ST01",
+            station_name: "工具休息工位1",
+            step: 18,
+            name: "确认工具放回在位",
+            call_path: "主流程 (18 · 确认工具放回在位)",
+            wait: "ToolPresent.Active",
+            actions: "ClampValve.Home()",
+            timeout_ms: 5000,
+            behavior_diff: "在确认工具放回在位前插入旋转气缸伸出步骤",
+          },
+        ]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+
+    expect(html).not.toContain("描述你想调整的控制逻辑，系统会先生成草案与差异预览");
+    expect(html).toContain("工具休息工位增加旋转气缸松开保护步骤");
+    expect(html).toContain("正在理解需求并规划蓝图修改，请稍候…");
+    expect(html).not.toContain("· 步 ·");
+    expect(html).toContain("工具休息工位1（ST01） · 步 18 · 确认工具放回在位");
+    expect(html).toContain("等待条件：");
+    expect(html).toContain("ToolPresent.Active");
+    expect(html).toContain("当前动作：");
+    expect(html).toContain("ClampValve.Home()");
+    expect(html).toContain("5000 ms");
+  });
 });

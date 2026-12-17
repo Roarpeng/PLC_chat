@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  createCustomFlowTemplate,
+  deleteCustomFlowTemplate,
   fetchFlowTemplates,
   matchFlowTemplates,
   previewFlowTemplate,
+  updateCustomFlowTemplate,
   type BlueprintStation,
   type FlowTemplateMatch,
   type FlowTemplatePreview,
@@ -15,40 +18,73 @@ export interface FlowTemplateModalProps {
   stations: BlueprintStation[];
   initialTemplates?: FlowTemplateSchema[];
   initialNodeName?: string;
+  initialMode?: "attach_existing" | "pair" | "attach_hand" | "station_only";
+  initialTargetStation?: string;
+  initialHandStation?: string;
   onClose: () => void;
   onSubmit: (operation: Record<string, unknown>) => void;
+}
+
+const PICK_PLACE_NAME_RE =
+  /(?:取放|取料|放料|上料|下料|移栽|搬运|抓取|落料|休息工?位|工具休息|工具位|工具座|换爪|刀库|pick|place|dock|load|unload)/i;
+const GENERAL_WORK_NAME_RE =
+  /(?:加工|拧紧|焊接|检测|拍照|视觉|装配|压装|点胶|测试|贴标|打标|打磨|work|inspect|test|weld|press|assemble)/i;
+
+function isWorkTemplate(tpl?: FlowTemplateSchema | null): boolean {
+  if (!tpl) return false;
+  return tpl.id === "std.general_work_station" || tpl.base_template_id === "std.general_work_station";
 }
 
 export function quickLocalMatch(name: string, templates: FlowTemplateSchema[]): FlowTemplateMatch | null {
   const text = name.trim().toLowerCase();
   if (!text) return null;
-  const pickTpl = templates.find((t) => t.id === "std.pick_pair");
-  const placeTpl = templates.find((t) => t.id === "std.place_pair");
+
   let chosen: FlowTemplateSchema | undefined;
   const keywords: string[] = [];
-  if (/(取|抓|吸)料|pick/i.test(text)) {
-    chosen = pickTpl;
-    keywords.push("取料");
-  } else if (/(放|落|置)料|place/i.test(text)) {
-    chosen = placeTpl;
-    keywords.push("放料");
+
+  for (const tpl of templates) {
+    if (!tpl.is_custom) continue;
+    const hitKw = (tpl.keywords || []).find((k) => k && text.includes(k.toLowerCase()));
+    if (hitKw) {
+      chosen = tpl;
+      keywords.push(hitKw);
+      break;
+    }
+  }
+
+  if (!chosen && PICK_PLACE_NAME_RE.test(text)) {
+    chosen = templates.find((t) => t.id === "std.pick_place_station");
+    if (chosen) keywords.push("标准取放工位");
+  }
+  if (!chosen && GENERAL_WORK_NAME_RE.test(text)) {
+    chosen = templates.find((t) => t.id === "std.general_work_station");
+    if (chosen) keywords.push("通用作业工位");
   }
   if (!chosen) return null;
+
   const inferred: Record<string, boolean | string> = { ...chosen.default_profile };
-  if (/真空|吸盘/.test(text)) inferred.end_effector = "vacuum";
-  if (/机器人|机械臂|机械手|robot/i.test(text)) inferred.controller = "robot_job";
-  if (/无治具|纯停放/.test(text)) inferred.has_fixture = false;
-  else if (/治具|夹紧|定位/.test(text)) inferred.has_fixture = true;
-  if (/双传感|有无/.test(text)) inferred.part_sensor = "dual";
-  if (/力控|扭矩|防顶撞/.test(text)) inferred.force_guard = true;
+  if (isWorkTemplate(chosen)) {
+    if (/无夹具|无气缸|纯检测/.test(text)) inferred.has_fixture = false;
+    if (/无传感|无到位/.test(text)) inferred.has_part_sensor = false;
+    if (/检测|拍照|视觉|测试|合格|ok/i.test(text)) inferred.has_result_ok = true;
+    if (/松开|释放/.test(text)) inferred.fault_fixture_policy = "release";
+  } else {
+    if (/真空|吸盘/.test(text)) inferred.end_effector = "vacuum";
+    if (/机器人|机械臂|机器臂|机械手|kuka|abb|fanuc|robot/i.test(text)) inferred.controller = "robot_job";
+    if (/无治具|纯停放/.test(text)) inferred.has_fixture = false;
+    else if (/旋转气缸|保护气缸|保护|治具|夹紧|定位/.test(text)) inferred.has_fixture = true;
+    if (/双传感|有无/.test(text)) inferred.part_sensor = "dual";
+    if (/力控|扭矩|防顶撞/.test(text)) inferred.force_guard = true;
+  }
+
   return {
     template_id: chosen.id,
     template_name: chosen.name,
     short_badge: chosen.short_badge,
     version: chosen.version,
-    confidence: 0.85,
+    confidence: chosen.is_custom ? 0.94 : 0.88,
     matched_keywords: keywords,
-    suggested_mode: "pair",
+    suggested_mode: isWorkTemplate(chosen) ? "station_only" : "pair",
     inferred_profile: inferred,
     reason: `已按命名自动适配：${chosen.name}`,
   };
@@ -60,6 +96,9 @@ export function FlowTemplateModal({
   stations,
   initialTemplates,
   initialNodeName = "",
+  initialMode,
+  initialTargetStation = "",
+  initialHandStation = "",
   onClose,
   onSubmit,
 }: FlowTemplateModalProps) {
@@ -67,11 +106,18 @@ export function FlowTemplateModal({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [nodeName, setNodeName] = useState(initialNodeName);
-  const [selectedId, setSelectedId] = useState<string>(() => initialTemplates?.[0]?.id || "std.pick_pair");
+  const [selectedId, setSelectedId] = useState<string>(
+    () => initialTemplates?.[0]?.id || "std.pick_place_station",
+  );
   const [manualTemplate, setManualTemplate] = useState(false);
   const [manualProfile, setManualProfile] = useState(false);
-  const [mode, setMode] = useState<"pair" | "attach_hand" | "station_only">("pair");
-  const [handStation, setHandStation] = useState<string>("");
+  const [mode, setMode] = useState<"attach_existing" | "pair" | "attach_hand" | "station_only">(
+    () => initialMode || "pair",
+  );
+  const [targetStation, setTargetStation] = useState<string>(() => initialTargetStation);
+  const [handStation, setHandStation] = useState<string>(() => initialHandStation);
+  const [instanceCount, setInstanceCount] = useState<number>(1);
+  const [wireToScheduler, setWireToScheduler] = useState<boolean>(false);
   const [profile, setProfile] = useState<Record<string, boolean | string>>(
     () => (initialTemplates?.[0]?.default_profile ? { ...initialTemplates[0].default_profile } : {}),
   );
@@ -81,15 +127,59 @@ export function FlowTemplateModal({
   const [matchResult, setMatchResult] = useState<FlowTemplateMatch | null>(null);
   const [preview, setPreview] = useState<FlowTemplatePreview | null>(null);
 
-  const handCandidates = useMemo(
-    () =>
-      stations.filter(
-        (st) =>
-          (st.flow_nodes || []).some((fn) => fn.role === "hand") ||
-          /执行器|机械手|机械臂|搬运/.test(st.name || ""),
-      ),
+  // Custom template management state
+  const [customFormOpen, setCustomFormOpen] = useState(false);
+  const [editingCustomId, setEditingCustomId] = useState<string | null>(null);
+  const [customName, setCustomName] = useState("");
+  const [customBadge, setCustomBadge] = useState("CUSTOM v1");
+  const [customBaseId, setCustomBaseId] = useState<"std.pick_place_station" | "std.general_work_station">(
+    "std.pick_place_station",
+  );
+  const [customKeywords, setCustomKeywords] = useState("");
+  const [customDesc, setCustomDesc] = useState("");
+  const [customSaving, setCustomSaving] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+
+  const physicalStations = useMemo(
+    () => stations.filter((st) => st.role !== "process"),
     [stations],
   );
+  const hasScheduler = useMemo(
+    () => stations.some((st) => st.role === "process"),
+    [stations],
+  );
+
+  const handCandidates = useMemo(
+    () =>
+      physicalStations.filter(
+        (st) =>
+          (st.flow_nodes || []).some((fn) => fn.role === "hand") ||
+          Object.values(st.devices || {}).some((dev) => dev.driver === "robot_job") ||
+          /执行器|机器人|机械臂|机器臂|机械手|搬运/.test(st.name || ""),
+      ),
+    [physicalStations],
+  );
+
+  function refreshCatalog(preferId?: string) {
+    setLoading(true);
+    setLoadError("");
+    return fetchFlowTemplates()
+      .then((res) => {
+        const list = res.templates || [];
+        setTemplates(list);
+        if (list.length > 0) {
+          const targetId = preferId && list.some((t) => t.id === preferId) ? preferId : list[0].id;
+          setSelectedId((prev) => (preferId ? targetId : list.some((t) => t.id === prev) ? prev : targetId));
+          const tpl = list.find((t) => t.id === (preferId || selectedId)) || list[0];
+          setProfile((prev) => (Object.keys(prev).length && !preferId ? prev : { ...tpl.default_profile }));
+          setParams((prev) => (Object.keys(prev).length && !preferId ? prev : { ...tpl.default_params }));
+        }
+      })
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : "无法读取标准工位模板库");
+      })
+      .finally(() => setLoading(false));
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -110,7 +200,7 @@ export function FlowTemplateModal({
         }
       })
       .catch((err) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : "无法读取流程节点库");
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : "无法读取标准工位模板库");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -119,6 +209,29 @@ export function FlowTemplateModal({
       cancelled = true;
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setNodeName(initialNodeName || "");
+    setManualTemplate(false);
+    setManualProfile(false);
+    setInstanceCount(1);
+    setWireToScheduler(false);
+    setCustomFormOpen(false);
+    setEditingCustomId(null);
+    setDeleteConfirmId(null);
+    if (initialMode) {
+      setMode(initialMode);
+    } else if (initialTargetStation) {
+      setMode("attach_existing");
+    } else {
+      setMode("pair");
+    }
+    const nonHand =
+      physicalStations.find((st) => !handCandidates.some((h) => h.station === st.station)) || physicalStations[0];
+    setTargetStation(initialTargetStation || nonHand?.station || "");
+    setHandStation(initialHandStation || handCandidates[0]?.station || "");
+  }, [open, initialNodeName, initialMode, initialTargetStation, initialHandStation, physicalStations, handCandidates]);
 
   useEffect(() => {
     if (!open) return;
@@ -131,6 +244,17 @@ export function FlowTemplateModal({
     () => templates.find((t) => t.id === selectedId) || templates[0] || null,
     [templates, selectedId],
   );
+  const activeIsWork = isWorkTemplate(activeTemplate);
+
+  // Keep mode valid when switching between Pick+Place and General Work templates
+  useEffect(() => {
+    if (!open || !activeTemplate) return;
+    if (activeIsWork && (mode === "pair" || mode === "attach_hand")) {
+      setMode("station_only");
+    } else if (!activeIsWork && mode === "station_only" && !initialMode) {
+      setMode("pair");
+    }
+  }, [open, activeTemplate, activeIsWork]);
 
   // Live name-based auto-match & capability inference
   useEffect(() => {
@@ -196,20 +320,110 @@ export function FlowTemplateModal({
   function selectTemplate(tpl: FlowTemplateSchema) {
     setManualTemplate(true);
     setSelectedId(tpl.id);
-    setProfile({ ...tpl.default_profile, ...(manualProfile ? profile : {}) });
+    setProfile({ ...tpl.default_profile });
     setParams({ ...tpl.default_params });
+    if (isWorkTemplate(tpl)) {
+      if (mode === "pair" || mode === "attach_hand") setMode("station_only");
+    } else if (mode === "station_only") {
+      setMode("pair");
+    }
+  }
+
+  function openNewCustomForm() {
+    setEditingCustomId(null);
+    setCustomName("");
+    setCustomBadge("CUSTOM v1");
+    setCustomBaseId(activeIsWork ? "std.general_work_station" : "std.pick_place_station");
+    setCustomKeywords("");
+    setCustomDesc("");
+    setCustomFormOpen(true);
+  }
+
+  function openEditCustomForm(tpl: FlowTemplateSchema) {
+    setEditingCustomId(tpl.id);
+    setCustomName(tpl.name);
+    setCustomBadge(tpl.short_badge);
+    setCustomBaseId(
+      tpl.base_template_id === "std.general_work_station" ? "std.general_work_station" : "std.pick_place_station",
+    );
+    setCustomKeywords((tpl.keywords || []).join(", "));
+    setCustomDesc(tpl.description || "");
+    setCustomFormOpen(true);
+  }
+
+  async function handleSaveCustomTemplate() {
+    if (!customName.trim()) {
+      setLoadError("请填写自定义模板名称");
+      return;
+    }
+    setCustomSaving(true);
+    setLoadError("");
+    const payload = {
+      name: customName.trim(),
+      short_badge: customBadge.trim() || "CUSTOM v1",
+      base_template_id: customBaseId,
+      keywords: customKeywords,
+      description: customDesc.trim(),
+      default_profile: profile,
+      default_params: params,
+    };
+    try {
+      const saved = editingCustomId
+        ? await updateCustomFlowTemplate(editingCustomId, payload)
+        : await createCustomFlowTemplate(payload);
+      setCustomFormOpen(false);
+      setEditingCustomId(null);
+      await refreshCatalog(saved.template.id);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "保存自定义模板失败");
+    } finally {
+      setCustomSaving(false);
+    }
+  }
+
+  async function handleDeleteCustomTemplate(id: string) {
+    setCustomSaving(true);
+    setLoadError("");
+    try {
+      await deleteCustomFlowTemplate(id);
+      setDeleteConfirmId(null);
+      await refreshCatalog();
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "删除自定义模板失败");
+    } finally {
+      setCustomSaving(false);
+    }
   }
 
   function handleSubmit() {
     if (!activeTemplate) return;
+    const resolvedName =
+      nodeName.trim() || (activeIsWork ? "通用作业工位" : "标准取放工位");
+    const effectiveProfile = { ...profile };
+    const handIsRobot = handCandidates.some(
+      (h) =>
+        h.station === handStation &&
+        Object.values(h.devices || {}).some((d) => d.driver === "robot_job"),
+    );
+    if (mode === "attach_existing" && !activeIsWork && handIsRobot) {
+      effectiveProfile.controller = "robot_job";
+    }
+    const clampedCount = Math.max(1, Math.min(8, instanceCount));
     onSubmit({
       kind: "instantiate_flow_node",
       template_id: activeTemplate.id,
-      name: nodeName.trim() || (activeTemplate.id === "std.pick_pair" ? "取料工位" : "放料工位"),
-      prompt: `从标准流程库植入「${nodeName.trim() || activeTemplate.name}」（${activeTemplate.short_badge}）`,
+      name: resolvedName,
+      prompt: `从标准工位模板库植入「${resolvedName}」（${activeTemplate.short_badge}）`,
       mode,
-      ...(mode === "attach_hand" && handStation ? { hand_station: handStation } : {}),
-      profile,
+      ...(mode === "attach_existing" && targetStation ? { station: targetStation } : {}),
+      ...(!activeIsWork && mode === "attach_existing"
+        ? { hand_station: handStation || "none" }
+        : !activeIsWork && mode === "attach_hand" && handStation
+          ? { hand_station: handStation }
+          : {}),
+      ...(mode !== "attach_existing" && clampedCount > 1 ? { instance_count: clampedCount } : {}),
+      ...(mode !== "attach_existing" && wireToScheduler ? { wire_to_scheduler: true } : {}),
+      profile: effectiveProfile,
       params,
     });
   }
@@ -220,31 +434,31 @@ export function FlowTemplateModal({
         className="ft-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="从标准流程节点库创建节点"
+        aria-label="新建与植入标准工位节点"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="ft-modal__head">
           <div>
-            <h2>标准流程节点库 · 一键植入</h2>
+            <h2>新建 / 植入标准工位节点</h2>
             <p className="bp-muted">
-              选择或直接输入节点名称，系统自动适配对应标准流程模板并裁剪幽灵 IO，创建后仅需微调内部参数。
+              按物理工位类型选择模板：取放工位默认成套包含「取料 + 放料」双流程，支持多实例复制与自定义模板沉淀。
             </p>
           </div>
-          <button type="button" className="ft-close-btn" aria-label="关闭流程库弹窗" onClick={onClose}>
+          <button type="button" className="ft-close-btn" aria-label="关闭工位模板库弹窗" onClick={onClose}>
             ×
           </button>
         </header>
 
         <div className="ft-name-bar">
           <label className="ft-name-bar__label" htmlFor="ft-node-name-input">
-            节点命名（支持按名称自动适配模板与硬件能力）
+            工位命名（输入即自动适配标准模板与硬件能力）
           </label>
           <div className="ft-name-bar__row">
             <input
               id="ft-node-name-input"
               type="text"
               value={nodeName}
-              placeholder="例如：真空上料取料位 / 带治具下料放料站 / 机器人取料位"
+              placeholder="例如：工具休息工位 / 真空上料取放站 / 视觉检测工位 / 拧紧装配工位"
               onChange={(e) => {
                 setNodeName(e.target.value);
                 if (!e.target.value.trim()) {
@@ -265,27 +479,159 @@ export function FlowTemplateModal({
         {loadError && <div className="bp-error">{loadError}</div>}
 
         <div className="ft-grid">
-          <aside className="ft-catalog" aria-label="可选标准流程模板">
-            <div className="ft-section-title">流程模板目录 ({templates.length})</div>
-            {loading && !templates.length && <p className="bp-muted">正在加载标准模板…</p>}
+          <aside className="ft-catalog" aria-label="标准工位模板目录">
+            <div className="bp-split-line" style={{ marginBottom: 4 }}>
+              <div className="ft-section-title" style={{ marginBottom: 0 }}>
+                工位模板 ({templates.length})
+              </div>
+              <button
+                type="button"
+                className="bp-chip-btn"
+                style={{ fontSize: 11, padding: "2px 8px" }}
+                onClick={() => (customFormOpen ? setCustomFormOpen(false) : openNewCustomForm())}
+              >
+                {customFormOpen ? "收起表单" : "+ 新增自定义模板"}
+              </button>
+            </div>
+
+            {customFormOpen && (
+              <div className="bp-mini-card" style={{ padding: 10, display: "grid", gap: 6, marginBottom: 6 }}>
+                <strong style={{ fontSize: 12 }}>{editingCustomId ? "编辑自定义模板" : "新建自定义工位模板"}</strong>
+                <input
+                  type="text"
+                  aria-label="自定义模板名称"
+                  placeholder="模板名称（如：KUKA换爪休息工位）"
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                />
+                <div className="bp-inline-row" style={{ gap: 6 }}>
+                  <input
+                    type="text"
+                    aria-label="短徽标"
+                    placeholder="徽标（如 KUKA-DOCK）"
+                    value={customBadge}
+                    onChange={(e) => setCustomBadge(e.target.value)}
+                    style={{ maxWidth: 110 }}
+                  />
+                  <select
+                    aria-label="底层基础模板"
+                    value={customBaseId}
+                    onChange={(e) =>
+                      setCustomBaseId(e.target.value as "std.pick_place_station" | "std.general_work_station")
+                    }
+                  >
+                    <option value="std.pick_place_station">基于：标准取放双流程</option>
+                    <option value="std.general_work_station">基于：通用作业工位</option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  aria-label="自动匹配关键词"
+                  placeholder="触发关键词（逗号分隔，如：换爪,休息位）"
+                  value={customKeywords}
+                  onChange={(e) => setCustomKeywords(e.target.value)}
+                />
+                <input
+                  type="text"
+                  aria-label="模板说明"
+                  placeholder="适用场景说明（可选）"
+                  value={customDesc}
+                  onChange={(e) => setCustomDesc(e.target.value)}
+                />
+                <div className="bp-inline-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                  <button
+                    type="button"
+                    disabled={customSaving}
+                    onClick={() => setCustomFormOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="bp-primary"
+                    disabled={customSaving || !customName.trim()}
+                    onClick={() => void handleSaveCustomTemplate()}
+                  >
+                    {customSaving ? "保存中…" : "保存模板"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {loading && !templates.length && <p className="bp-muted">正在加载工位模板…</p>}
             {templates.map((tpl) => {
               const active = activeTemplate?.id === tpl.id;
               const matched = matchResult?.template_id === tpl.id;
               return (
-                <button
+                <div
                   key={tpl.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   className={`ft-tpl-card${active ? " is-active" : ""}`}
                   onClick={() => selectTemplate(tpl)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      selectTemplate(tpl);
+                    }
+                  }}
                 >
                   <div className="ft-tpl-card__top">
-                    <span className="bp-badge">{tpl.short_badge}</span>
+                    <div className="bp-chip-row">
+                      <span className="bp-badge">{tpl.short_badge}</span>
+                      {tpl.is_custom && <span className="bp-badge bp-badge--call">自定义</span>}
+                    </div>
                     {matched && <span className="ft-auto-pill">已自动匹配</span>}
                   </div>
                   <strong>{tpl.name}</strong>
                   <small>{tpl.category}</small>
                   <p>{tpl.description}</p>
-                </button>
+                  {tpl.is_custom && (
+                    <div
+                      className="bp-inline-row"
+                      style={{ marginTop: 4, justifyContent: "flex-end", gap: 6 }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="bp-chip-btn"
+                        style={{ fontSize: 11, padding: "1px 6px" }}
+                        onClick={() => openEditCustomForm(tpl)}
+                      >
+                        编辑
+                      </button>
+                      {deleteConfirmId === tpl.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="bp-danger"
+                            style={{ fontSize: 11, padding: "1px 6px" }}
+                            disabled={customSaving}
+                            onClick={() => void handleDeleteCustomTemplate(tpl.id)}
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            type="button"
+                            style={{ fontSize: 11, padding: "1px 6px" }}
+                            onClick={() => setDeleteConfirmId(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="bp-danger-ghost"
+                          style={{ fontSize: 11, padding: "1px 6px" }}
+                          onClick={() => setDeleteConfirmId(tpl.id)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </aside>
@@ -293,41 +639,70 @@ export function FlowTemplateModal({
           <div className="ft-config">
             {activeTemplate ? (
               <>
-                <div className="ft-section-title">1. 配对模式</div>
-                <div className="ft-mode-row" role="radiogroup" aria-label="配对模式">
-                  <label className={`ft-mode-opt${mode === "pair" ? " is-active" : ""}`}>
-                    <input
-                      type="radio"
-                      name="ft-mode"
-                      checked={mode === "pair"}
-                      onChange={() => setMode("pair")}
-                    />
-                    <div>
-                      <strong>新建执行器 + 工位成对</strong>
-                      <small>自动生成 H2S/S2H 双侧步序与 7 路握手契约</small>
-                    </div>
-                  </label>
+                <div className="ft-section-title">1. 创建 / 接入方式</div>
+                <div className="ft-mode-row" role="radiogroup" aria-label="创建与配对模式">
                   <label
-                    className={`ft-mode-opt${mode === "attach_hand" ? " is-active" : ""}${
-                      handCandidates.length === 0 ? " is-disabled" : ""
+                    className={`ft-mode-opt${mode === "attach_existing" ? " is-active" : ""}${
+                      physicalStations.length === 0 ? " is-disabled" : ""
                     }`}
                   >
                     <input
                       type="radio"
                       name="ft-mode"
-                      disabled={handCandidates.length === 0}
-                      checked={mode === "attach_hand"}
-                      onChange={() => setMode("attach_hand")}
+                      disabled={physicalStations.length === 0}
+                      checked={mode === "attach_existing"}
+                      onChange={() => setMode("attach_existing")}
                     />
                     <div>
-                      <strong>接入已有执行器（1对N复用）</strong>
+                      <strong>植入到已有工位</strong>
                       <small>
-                        {handCandidates.length > 0
-                          ? "在现有执行器下新增独立取/放子流程"
-                          : "当前工程尚无执行器工站"}
+                        {physicalStations.length > 0
+                          ? activeIsWork
+                            ? "挂载 00–40 通用作业步序到现有物理工位"
+                            : "成套挂载 00–70 取料 + 放料双流程到现有工位"
+                          : "当前尚无已生成工位，请先新建工位"}
                       </small>
                     </div>
                   </label>
+
+                  {!activeIsWork && (
+                    <>
+                      <label className={`ft-mode-opt${mode === "pair" ? " is-active" : ""}`}>
+                        <input
+                          type="radio"
+                          name="ft-mode"
+                          checked={mode === "pair"}
+                          onChange={() => setMode("pair")}
+                        />
+                        <div>
+                          <strong>新建工位 + 配对执行器</strong>
+                          <small>同步生成 S2H 工位、H2S 移栽执行器及取放双流程握手</small>
+                        </div>
+                      </label>
+                      <label
+                        className={`ft-mode-opt${mode === "attach_hand" ? " is-active" : ""}${
+                          handCandidates.length === 0 ? " is-disabled" : ""
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="ft-mode"
+                          disabled={handCandidates.length === 0}
+                          checked={mode === "attach_hand"}
+                          onChange={() => setMode("attach_hand")}
+                        />
+                        <div>
+                          <strong>接入已有执行器（1对N）</strong>
+                          <small>
+                            {handCandidates.length > 0
+                              ? "在已有机器人/执行器上挂接本工位的取放子流程"
+                              : "当前工程尚无执行器工站"}
+                          </small>
+                        </div>
+                      </label>
+                    </>
+                  )}
+
                   <label className={`ft-mode-opt${mode === "station_only" ? " is-active" : ""}`}>
                     <input
                       type="radio"
@@ -336,13 +711,55 @@ export function FlowTemplateModal({
                       onChange={() => setMode("station_only")}
                     />
                     <div>
-                      <strong>仅建工位侧标准步序</strong>
-                      <small>先生成 S2H 工位内部逻辑，后续再连线</small>
+                      <strong>{activeIsWork ? "新建独立作业工位" : "仅建工位本体步序"}</strong>
+                      <small>
+                        {activeIsWork
+                          ? "新建标准 00–40 + 999 作业工位与裁剪后的 IO 元件"
+                          : "生成取+放双流程工位骨架，暂不绑定远端执行器"}
+                      </small>
                     </div>
                   </label>
                 </div>
 
-                {mode === "attach_hand" && handCandidates.length > 0 && (
+                {mode === "attach_existing" && physicalStations.length > 0 && (
+                  <>
+                    <div className="ft-inline-field">
+                      <label htmlFor="ft-target-station-select">目标物理工位</label>
+                      <select
+                        id="ft-target-station-select"
+                        value={targetStation}
+                        onChange={(e) => setTargetStation(e.target.value)}
+                      >
+                        {physicalStations.map((st) => (
+                          <option key={st.station} value={st.station}>
+                            {st.station} · {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {!activeIsWork && (
+                      <div className="ft-inline-field">
+                        <label htmlFor="ft-existing-hand-select">配对执行器 / 机器人</label>
+                        <select
+                          id="ft-existing-hand-select"
+                          value={handStation}
+                          onChange={(e) => setHandStation(e.target.value)}
+                        >
+                          {physicalStations
+                            .filter((st) => st.station !== targetStation)
+                            .map((st) => (
+                              <option key={st.station} value={st.station}>
+                                {st.station} · {st.name}
+                              </option>
+                            ))}
+                          <option value="none">仅本工位变量（不连执行器）</option>
+                        </select>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {!activeIsWork && mode === "attach_hand" && handCandidates.length > 0 && (
                   <div className="ft-inline-field">
                     <label htmlFor="ft-hand-select">选择目标执行器工站</label>
                     <select
@@ -356,6 +773,35 @@ export function FlowTemplateModal({
                         </option>
                       ))}
                     </select>
+                  </div>
+                )}
+
+                {mode !== "attach_existing" && (
+                  <div className="bp-inline-row" style={{ marginBottom: 10, gap: 16, flexWrap: "wrap" }}>
+                    <label className="bp-inline-row" style={{ gap: 6 }}>
+                      <span>同类实例数量</span>
+                      <select
+                        aria-label="同类实例数量"
+                        value={instanceCount}
+                        onChange={(e) => setInstanceCount(Number(e.target.value) || 1)}
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                          <option key={n} value={n}>
+                            {n} {n > 1 ? "台（共享逻辑多实例）" : "台（单工位）"}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {hasScheduler && (
+                      <label className="bp-toggle-inline">
+                        <input
+                          type="checkbox"
+                          checked={wireToScheduler}
+                          onChange={(e) => setWireToScheduler(e.target.checked)}
+                        />
+                        <span>自动接入单元调度（连接调度站 Req/Done）</span>
+                      </label>
+                    )}
                   </div>
                 )}
 
@@ -405,13 +851,16 @@ export function FlowTemplateModal({
                   <div className="ft-preview-box">
                     <div className="ft-preview-stats">
                       <span className="bp-badge">工位信号 {preview.station_io_count} 点</span>
-                      {mode !== "station_only" && (
+                      {!activeIsWork && mode !== "station_only" && (
                         <>
                           <span className="bp-badge">执行器信号 {preview.hand_io_count} 点</span>
                           <span className="bp-badge bp-badge--call">
                             自动握手契约 {preview.handshake_ports} 路
                           </span>
                         </>
+                      )}
+                      {mode !== "attach_existing" && instanceCount > 1 && (
+                        <span className="bp-badge bp-badge--ready">多实例 ×{instanceCount}</span>
                       )}
                     </div>
                     <div className="ft-step-strip">
@@ -431,7 +880,7 @@ export function FlowTemplateModal({
                 )}
               </>
             ) : (
-              <p className="bp-muted">请选择一个标准流程模板</p>
+              <p className="bp-muted">请选择一个标准工位模板</p>
             )}
           </div>
         </div>
@@ -446,7 +895,7 @@ export function FlowTemplateModal({
             disabled={busy || !activeTemplate}
             onClick={handleSubmit}
           >
-            {busy ? "正在生成…" : "植入流程并生成提案"}
+            {busy ? "正在生成…" : "植入模板并生成提案"}
           </button>
         </footer>
       </section>
