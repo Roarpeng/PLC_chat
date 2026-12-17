@@ -27,3 +27,7 @@ plc_project/docs/*.pdf
 # 本地快照与一次性备份(不入库)
 backup/
 
+# 构建/交付归档与本地测试缓存(不入库)
+release_packages/
+.pytest_cache/
+

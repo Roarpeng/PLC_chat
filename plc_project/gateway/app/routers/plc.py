@@ -980,12 +980,6 @@ async def download_canvas_package_endpoint(
                 p_dir = p if p.is_dir() else p.parent
                 candidates.extend([p_dir, p_dir.parent])
 
-    repo_root = Path(r"C:\Users\vboxuser\Desktop\Project\Code\PLC_chat")
-    candidates.extend([
-        repo_root / "PLC_Openness_data" / "hr001",
-        repo_root / "release_packages" / "HR001_AF_V1_2_Package",
-        repo_root / "release_packages",
-    ])
     import tempfile
     temp_dir = Path(tempfile.gettempdir())
     for release_dir in sorted(temp_dir.glob("refactor_release_*"), key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
