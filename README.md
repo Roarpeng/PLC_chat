@@ -27,10 +27,9 @@ PLC_chat/
     ├── frontend/                  # React 19 + Vite + TypeScript 工业工作台（端口 5173，规范见 plc_project/DESIGN.md）
     ├── agents/plc/tia/            # TIA SimaticML 解析、IR、FlgNet 折叠与 SCL 转换核心
     ├── industrial/tia_openness_cli/ # .NET TIA Portal V19 Openness CLI 与常驻服务
-    ├── tests/                     # 后端单元测试与接口契约测试
-    ├── docs/                      # 技术架构与阶段验收文档（29–43 及核心架构文档）
+    ├── tests/                     # 核心后端单元测试与接口契约测试（及前端 Vitest）
     ├── 启动项目.vbs / 停止项目.vbs # Windows 一键启停前后端快捷脚本
-    └── README.md                  # 详细工程指南、历史里程碑与命令手册
+    └── README.md                  # 详细工程指南、模块架构与测试手册
 ```
 
 ## 快速启动
@@ -65,4 +64,4 @@ npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-更多测试说明、Openness CLI 构建及历史技术文档索引见 [plc_project/README.md](plc_project/README.md)。
+更多测试说明与 Openness CLI 构建命令见 [plc_project/README.md](plc_project/README.md)。

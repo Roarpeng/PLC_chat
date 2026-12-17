@@ -267,12 +267,23 @@ def import_tia_project(
         parsed_name = Path(filename).stem
         block_type = "XML"
         try:
-            from agents.plc.tia.simaticml import parse_block_xml
+            import defusedxml.ElementTree as _ET
 
-            parsed = parse_block_xml(content)
-            if parsed and getattr(parsed, "name", ""):
-                parsed_name = parsed.name
-                block_type = getattr(parsed, "block_type", "FB")
+            root = _ET.fromstring(content)
+            for tag_suffix, btype in (
+                (".OB", "OB"),
+                (".FB", "FB"),
+                (".FC", "FC"),
+                (".GlobalDB", "DB"),
+                (".InstanceDB", "DB"),
+            ):
+                blk = next((el for el in root.iter() if el.tag.endswith(tag_suffix)), None)
+                if blk is not None:
+                    name_el = blk.find("./AttributeList/Name")
+                    if name_el is not None and (name_el.text or "").strip():
+                        parsed_name = name_el.text.strip()
+                    block_type = btype
+                    break
         except Exception:  # noqa: BLE001
             m = re.search(r"<Name>([^<]+)</Name>", content)
             if m:

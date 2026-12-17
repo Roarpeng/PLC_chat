@@ -4,17 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
-from gateway.app.main import create_app
 from gateway.app.services.plc import project_store, session_store
-
-H = {"X-API-Key": "ros_ak_dev_change_me"}
-
-
-def _client(tmp_path: Path, monkeypatch) -> TestClient:
-    monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
-    return TestClient(create_app())
 
 
 def _proj(pid: str = "prj-aaa111bbb222", name: str = "HR001") -> dict:
@@ -241,90 +231,3 @@ def test_migrate_from_sessions_and_idempotent(tmp_path, monkeypatch):
         "conversations_migrated": 0,
     }
     assert len(project_store.list_projects()) == 2
-
-
-# ---------------- API 路由 ----------------
-
-
-def test_project_api_roundtrip(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
-    base = "/api/v1/plc/canvas"
-    # POST 新建(未传 canvas → 空白画布)
-    r = client.post(f"{base}/projects", json={"project_name": "HR001"}, headers=H)
-    assert r.status_code == 200, r.text
-    proj = r.json()["data"]
-    pid = proj["id"]
-    assert pid.startswith("prj-") and proj["canvas"]["project_name"] == "HR001"
-    # GET 列表(meta,无 canvas)
-    r = client.get(f"{base}/projects", headers=H)
-    assert [m["id"] for m in r.json()["data"]] == [pid]
-    assert "canvas" not in r.json()["data"][0]
-    # PUT 更新(整对象 upsert)
-    proj["canvas"]["blocks"]["B1"] = {"name": "B1"}
-    proj["updated_at"] = 9999.0
-    r = client.put(f"{base}/projects/{pid}", json=proj, headers=H)
-    assert r.status_code == 200 and r.json()["data"]["name"] == "HR001"
-    assert client.get(f"{base}/projects/{pid}", headers=H).json()["data"]["canvas"]["blocks"]["B1"]
-    # POST 空对话 / 列表 / 完整
-    r = client.post(f"{base}/projects/{pid}/conversations", json={"title": "工艺讨论"}, headers=H)
-    assert r.status_code == 200, r.text
-    cid = r.json()["data"]["id"]
-    assert cid.startswith("cv-") and r.json()["data"]["messages"] == []
-    r = client.get(f"{base}/projects/{pid}/conversations", headers=H)
-    assert [m["id"] for m in r.json()["data"]] == [cid]
-    # PUT 对话(只带消息)
-    conv = r.json()["data"][0]
-    conv["messages"] = [{"id": "m1", "role": "user", "text": "hi", "ts": 1}]
-    r = client.put(f"{base}/conversations/{cid}", json=conv, headers=H)
-    assert r.status_code == 200
-    full = client.get(f"{base}/conversations/{cid}", headers=H).json()["data"]
-    assert full["messages"][0]["text"] == "hi" and "canvas" not in full
-    # 工程计数同步
-    assert client.get(f"{base}/projects/{pid}", headers=H).json()["data"]["conversation_count"] == 1
-    # DELETE 对话 → 计数回落
-    assert client.delete(f"{base}/conversations/{cid}", headers=H).status_code == 200
-    assert client.get(f"{base}/conversations/{cid}", headers=H).status_code == 404
-    assert client.get(f"{base}/projects/{pid}", headers=H).json()["data"]["conversation_count"] == 0
-    # DELETE 工程 → 级联 + 二次删除幂等
-    client.post(f"{base}/projects/{pid}/conversations", json={"title": "x"}, headers=H)
-    r = client.delete(f"{base}/projects/{pid}", headers=H)
-    assert r.status_code == 200 and r.json()["data"]["conversations_removed"] == 1
-    assert client.get(f"{base}/projects/{pid}", headers=H).status_code == 404
-    assert client.delete(f"{base}/projects/{pid}", headers=H).status_code == 200
-
-
-def test_project_api_validation_and_migrate(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
-    base = "/api/v1/plc/canvas"
-    # 缺 project_name → 400
-    r = client.post(f"{base}/projects", json={}, headers=H)
-    assert r.status_code == 400 and r.json()["detail"]["code"] == "PLC_PROJECT_INVALID"
-    # PUT 缺 canvas → 400
-    r = client.put(
-        f"{base}/projects/prj-x00000000001", json={"id": "prj-x00000000001", "project_name": "x"}, headers=H
-    )
-    assert r.status_code == 400
-    # PUT 对话缺 messages → 400
-    r = client.put(
-        f"{base}/conversations/cv-x00000000001",
-        json={"id": "cv-x00000000001", "project_id": "prj-x00000000001"},
-        headers=H,
-    )
-    assert r.status_code == 400 and r.json()["detail"]["code"] == "PLC_CONVERSATION_INVALID"
-    # 不存在:GET 404;DELETE 幂等成功(对齐 sessions 语义,防陈旧副本复活式抖动)
-    assert client.get(f"{base}/projects/prj-none00000001", headers=H).status_code == 404
-    assert client.get(f"{base}/conversations/cv-none00000001", headers=H).status_code == 404
-    assert client.delete(f"{base}/conversations/cv-none00000001", headers=H).status_code == 200
-    # 在不存在的工程下建对话 → 404
-    r = client.post(f"{base}/projects/prj-none00000001/conversations", json={"title": "x"}, headers=H)
-    assert r.status_code == 404
-    # 迁移端点:造旧 session → POST migrate → 幂等
-    monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
-    session_store.put_session(_old_session("s-api1", "会话", "API工程", 1))
-    r = client.post(f"{base}/projects/migrate", headers=H)
-    assert r.status_code == 200, r.text
-    assert r.json()["data"] == {"projects_migrated": 1, "conversations_migrated": 1}
-    r = client.post(f"{base}/projects/migrate", headers=H)
-    assert r.json()["data"] == {"projects_migrated": 0, "conversations_migrated": 0}
-    names = [m["name"] for m in client.get(f"{base}/projects", headers=H).json()["data"]]
-    assert names == ["API工程"]

@@ -368,9 +368,11 @@ def format_openness_failure(
     if _looks_like_missing_powershell(text) or (
         os.name != "nt" and _looks_like_missing_windows_openness_host(text)
     ):
-        from agents.plc.tia.importer import openness_linux_unsupported_guidance
-
-        return openness_linux_unsupported_guidance(project_path)
+        return (
+            "当前网关运行在非 Windows 环境，无法直接调用本机 TIA Portal Openness CLI。\n"
+            f"请在装有 TIA Portal V19 及 Openness 的 Windows 宿主机运行。"
+            + (f"\n工程: {proj}" if proj else "")
+        )
     if action == "export" and is_inconsistent_export_error(text):
         return (
             "TIA Openness 已打开工程，但程序块/UDT 处于**不一致（Inconsistent）**状态，"
@@ -517,6 +519,21 @@ def openness_cli(
     return _payload_from_stdio(completed.stdout or "", completed.stderr or "", completed.returncode)
 
 
+def _drain_export_journal(journal: Path, offset: int, on_event: Any) -> int:
+    if not journal.is_file():
+        return offset
+    with journal.open("r", encoding="utf-8", errors="replace") as fp:
+        fp.seek(offset)
+        for line in fp:
+            s = line.strip()
+            if s and on_event is not None:
+                try:
+                    on_event(json.loads(s))
+                except json.JSONDecodeError:
+                    pass
+        return fp.tell()
+
+
 def _popen_with_journal(
     cmd: list[str],
     cwd: str,
@@ -526,8 +543,6 @@ def _popen_with_journal(
 ) -> dict[str, Any]:
     """Run Openness CLI while draining ``_exported.jsonl`` into ``on_export_event``."""
     import time
-
-    from agents.plc.tia.extract_stream import drain_export_journal
 
     proc = subprocess.Popen(
         cmd,
@@ -550,14 +565,14 @@ def _popen_with_journal(
                     {"code": "cli_timeout", "message": f"Openness CLI timed out after {timeout_s}s"},
                 )
                 return payload
-            offset = drain_export_journal(journal, offset, on_export_event)
+            offset = _drain_export_journal(journal, offset, on_export_event)
             time.sleep(0.05)
         stdout, stderr = proc.communicate(timeout=15)
     except Exception:
         if proc.poll() is None:
             proc.kill()
         raise
-    drain_export_journal(journal, offset, on_export_event)
+    _drain_export_journal(journal, offset, on_export_event)
     return _payload_from_stdio(stdout or "", stderr or "", proc.returncode or 0)
 
 
@@ -1139,9 +1154,9 @@ def retrieve_archive_via_openness_cli(
     retrieve = result.get("retrieve") if isinstance(result.get("retrieve"), dict) else result
     project_path = Path(str((retrieve or {}).get("projectPath") or ""))
     if not project_path.is_file():
-        from agents.plc.tia.importer import find_apxx_files
-
-        found = find_apxx_files(out_dir)
+        found = sorted(
+            p for p in out_dir.rglob("*.ap*") if p.is_file() and re.fullmatch(r"\.ap\d+", p.suffix, re.I)
+        )
         if found:
             return found[0]
         raise RuntimeError(

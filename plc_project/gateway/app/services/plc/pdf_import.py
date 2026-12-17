@@ -12,11 +12,39 @@ from __future__ import annotations
 
 import io
 import re
+from dataclasses import dataclass, fields
 from typing import Any
 
 from gateway.app.services.plc import db_import as _db
-from plc_engine.af.greenfield_contract import ReceiptError
 from plc_engine.af.std_layout import PdfDbRow, VerifiedDbLayout, verify_and_build_std_db
+
+
+@dataclass(frozen=True)
+class ReceiptError:
+    """一条失败明细：``{file, row, column, code, message}``。"""
+
+    file: str = ""
+    row: int = 0
+    column: str = ""
+    code: str = ""
+    message: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ReceiptError":
+        try:
+            row = int(data.get("row") or 0)
+        except (TypeError, ValueError):
+            row = 0
+        return cls(
+            file=str(data.get("file") or ""),
+            row=row,
+            column=str(data.get("column") or ""),
+            code=str(data.get("code") or ""),
+            message=str(data.get("message") or ""),
+        )
 
 IO_ADDR_RE = re.compile(r"^%[IQ][BWD]?\d+(?:\.\d+)?$")
 #: 变量表地址列里不是物理 IO 的地址：位存储区中间变量（%M / %MB / %MW / %MD）、DB 变量、定时器 / 计数器。

@@ -9,7 +9,6 @@ import {
   buildStationDesignTiming,
   parseDurationMs,
 } from "./cellTimelineModel";
-import { CellProcessView } from "./CellProcessView";
 import { CellTimingView } from "./CellTimingView";
 
 const makeSampleCell = (): BlueprintProject => {
@@ -259,19 +258,8 @@ describe("cellTimelineModel", () => {
     expect(timing.tracks.some((t) => t.key === "Port.H2S_Zone_Clear")).toBe(true);
   });
 
-  it("renders CellProcessView and CellTimingView cleanly without undefined values", () => {
+  it("renders CellTimingView cleanly without undefined values", () => {
     const project = makeSampleCell();
-    const processHtml = renderToStaticMarkup(
-      createElement(CellProcessView, {
-        project,
-        onEnterStation: () => {},
-        onOpenTiming: () => {},
-      }),
-    );
-    expect(processHtml).toContain("工位泳道");
-    expect(processHtml).toContain("STD-PICK v1");
-    expect(processHtml).not.toContain("undefined");
-
     const timingHtml = renderToStaticMarkup(
       createElement(CellTimingView, {
         project,

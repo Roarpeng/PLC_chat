@@ -30,8 +30,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from plc_engine.canvas_model import CanvasBlock, CanvasState, CanvasVariable
-
 # Name : Rest — Rest may be Struct / Array[..] of X / simple type [:= initial].
 _MEMBER_RE = re.compile(r"^([A-Za-z_]\w*)\s*:\s*(.+)$")
 _HEADER_RE = re.compile(r'(?i)^DATA_BLOCK\s+(?:"([^"]+)"|([A-Za-z_]\w*))')
@@ -231,45 +229,6 @@ def parse_db_scl(text: str) -> dict[str, Any]:
     return parse_db_scl_all(text)[0]
 
 
-def _db_number(name: str) -> int:
-    """Best-effort block number from the DB name (``DB1900_...`` -> 1900)."""
-    digits = re.search(r"(\d+)", name)
-    return int(digits.group(1)) if digits else 0
-
-
-def _next_block_number(existing: dict[str, CanvasBlock]) -> int:
-    numbers = [b.number for b in existing.values() if b.block_type.upper() == "DB"]
-    return max(numbers) + 1 if numbers else 1
-
-
-def db_to_canvas_block(
-    parsed: dict[str, Any], existing: dict[str, CanvasBlock] | None = None
-) -> CanvasBlock:
-    """parsed DB -> canvas DB block (block_type="DB", language="DB", status="draft")."""
-    existing = existing if existing is not None else {}
-    name = str(parsed.get("name") or "").strip()
-    number = _db_number(name) or _next_block_number(existing)
-    interface = [
-        CanvasVariable(
-            name=v["name"],
-            data_type=v.get("data_type", ""),
-            comment=v.get("comment", ""),
-            initial_value=v.get("initial_value", ""),
-            section=v.get("section", "VAR"),
-        )
-        for v in parsed.get("interface", [])
-    ]
-    return CanvasBlock(
-        name=name,
-        block_type="DB",
-        number=number,
-        language="DB",
-        interface=interface,
-        scl_body=str(parsed.get("scl_body") or "").strip(),
-        status="draft",
-    )
-
-
 def read_db_text(path: str | Path) -> str:
     """Read an exported .scl/.txt DB file; TIA exports may be UTF-8 (BOM) or ANSI/GBK."""
     data = Path(path).read_bytes()
@@ -279,33 +238,3 @@ def read_db_text(path: str | Path) -> str:
         except UnicodeDecodeError:
             continue
     return data.decode("utf-8", errors="replace")
-
-
-def import_db_text(
-    db_text: str,
-    project_name: str = "",
-    canvas: CanvasState | None = None,
-) -> dict[str, Any]:
-    """Import one-or-more DATA_BLOCK units onto a canvas.
-
-    A fresh canvas is created unless ``canvas`` is passed (multi-DB merge:
-    feed the previous response's canvas back in). Returns
-    ``{"blocks_created": int, "canvas": CanvasState.to_dict()}``.
-    """
-    units = parse_db_scl_all(db_text)
-    state = canvas if canvas is not None else CanvasState(
-        project_name=(project_name or "").strip() or units[0]["name"]
-    )
-    for unit in units:
-        block = db_to_canvas_block(unit, state.blocks)
-        state.blocks[block.name] = block
-    return {"blocks_created": len(units), "canvas": state.to_dict()}
-
-
-def import_db_path(
-    path: str | Path,
-    project_name: str = "",
-    canvas: CanvasState | None = None,
-) -> dict[str, Any]:
-    """Import DB SCL text from a file path (encoding-tolerant read)."""
-    return import_db_text(read_db_text(path), project_name, canvas)

@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from gateway.app.config import get_settings
-from gateway.app.routers import greenfield, plc, runtime_debug, station_workspace
+from gateway.app.routers import runtime_debug, station_workspace
 from researchos_shared import configure_logging
 
 
@@ -70,8 +70,6 @@ def create_app() -> FastAPI:
             )
         return await call_next(request)
 
-    app.include_router(plc.router)
-    app.include_router(greenfield.router)
     app.include_router(runtime_debug.router)
     app.include_router(station_workspace.router)
 
