@@ -76,6 +76,7 @@ class NameMatchRule:
     weight: float = 1.0
     regex: str = ""
     profile_hints: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    anti_keywords: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -205,13 +206,24 @@ class FlowTemplateRegistry:
                     score += 0.45
             if not matched:
                 continue
+            anti_hits = sum(1 for ak in (getattr(rule, "anti_keywords", ()) or ()) if ak and ak.lower() in low)
             score = min(0.99, score * rule.weight)
+            if anti_hits > 0:
+                score = max(0.0, score - anti_hits * 0.30)
+            if score <= 0.0:
+                continue
             inferred = tpl.infer_profile(text)
             hint_desc = []
             if inferred.get("end_effector") == "vacuum":
                 hint_desc.append("真空吸盘+破真空")
             if inferred.get("has_fixture") is True:
                 hint_desc.append("带定位治具")
+            if inferred.get("has_dock") is True:
+                hint_desc.append("防尘盖/锁紧(Dock)")
+            if inferred.get("has_tool_id") is True:
+                hint_desc.append("ToolID识别")
+            if inferred.get("exclusive_slot") is True:
+                hint_desc.append("专属工具位")
             if inferred.get("controller") == "robot_job":
                 hint_desc.append("机器人Job")
             if inferred.get("part_sensor") == "dual":
@@ -221,6 +233,8 @@ class FlowTemplateRegistry:
             reason = f"命中关键词「{'、'.join(matched[:4])}」"
             if hint_desc:
                 reason += f"，自动识别能力：{' / '.join(hint_desc)}"
+            roles = tuple(getattr(tpl, "roles", ("pair",)) or ("pair",))
+            suggested_mode = "pair" if "pair" in roles else "station_only"
             matches.append(
                 FlowTemplateMatch(
                     template_id=tpl.id,
@@ -229,15 +243,15 @@ class FlowTemplateRegistry:
                     version=tpl.version,
                     confidence=score,
                     matched_keywords=tuple(matched),
-                    suggested_mode="pair",
+                    suggested_mode=suggested_mode,
                     inferred_profile=inferred,
                     reason=reason,
                 )
             )
         matches.sort(
             key=lambda item: (
-                item.confidence,
                 1 if getattr(self._templates.get(item.template_id), "is_custom", False) else 0,
+                item.confidence,
             ),
             reverse=True,
         )

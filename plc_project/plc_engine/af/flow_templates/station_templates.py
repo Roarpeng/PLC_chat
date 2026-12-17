@@ -39,6 +39,7 @@ from .pick_place import (
     _set_outputs_owner,
     _upsert_link,
 )
+from .tool_rest import STANDARD_TOOL_REST_STATION_TEMPLATE
 
 
 def _merge_unique_params(*groups: tuple[ParamField, ...]) -> tuple[ParamField, ...]:
@@ -140,13 +141,19 @@ class StandardPickPlaceStationTemplate:
                 "搬运",
                 "抓取",
                 "落料",
+                "机器人",
+                "机械手",
+                "kuka",
+                "夹爪",
+                "真空",
+                "吸盘",
                 "pick",
                 "place",
                 "dock",
                 "load",
                 "unload",
             ),
-            weight=1.0,
+            weight=0.95,
             regex=r"(?:取放|取|抓|吸|拿|放|落|还|上下)(?:料|工具)|工具休息|休息工?位|刀库",
         )
 
@@ -1325,5 +1332,6 @@ STANDARD_GENERAL_WORK_STATION_TEMPLATE = StandardGeneralWorkStationTemplate()
 
 
 def register_station_templates() -> None:
+    registry.register(STANDARD_TOOL_REST_STATION_TEMPLATE)
     registry.register(STANDARD_PICK_PLACE_STATION_TEMPLATE)
     registry.register(STANDARD_GENERAL_WORK_STATION_TEMPLATE)

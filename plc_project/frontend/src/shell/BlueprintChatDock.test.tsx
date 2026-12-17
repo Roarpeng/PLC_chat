@@ -512,4 +512,72 @@ describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
     expect(html).toContain("ClampValve.Home()");
     expect(html).toContain("5000 ms");
   });
+
+  it("renders progressive single-question hint and multi-question batch submit controls", () => {
+    const multiIntake: IntakeSession = {
+      ...sampleIntake,
+      blocking_gaps: [
+        sampleIntake.blocking_gaps[0],
+        {
+          id: "gap_2",
+          domain: "devices",
+          question: "休息工位是否配置保护盖锁紧气缸？",
+          options: [{ id: "o2", label: "带双到位锁紧气缸", value: "has_dock=true" }],
+        },
+      ],
+    };
+    const multiHtml = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={false}
+        activeStep="intake"
+        busy={false}
+        specHash=""
+        llmStatus={{ configured: true, model: "deepseek-chat", base_url: "https://api.deepseek.com/v1" }}
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={multiIntake}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[]}
+        activeConversation={null}
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={null}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+    expect(multiHtml).toContain("共 <strong>2</strong> 项待确认");
+    expect(multiHtml).toContain("问题 1/2");
+    expect(multiHtml).toContain("问题 2/2");
+    expect(multiHtml).toContain("提交已选回答并实时更新下一题 (0/2)");
+  });
 });

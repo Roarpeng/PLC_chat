@@ -24,6 +24,12 @@ from .station_templates import (
     CustomStationTemplate,
     register_station_templates,
 )
+from .tool_rest import (
+    STANDARD_TOOL_REST_STATION_TEMPLATE,
+    TOOL_REST_COMPONENTS,
+    TOOL_REST_PROBLEMS,
+    format_tool_rest_error_id,
+)
 
 register_pick_place_templates()
 register_station_templates()
@@ -63,6 +69,10 @@ __all__ = [
     "STANDARD_PICK_PLACE_STATION_TEMPLATE",
     "STANDARD_PICK_TEMPLATE",
     "STANDARD_PLACE_TEMPLATE",
+    "STANDARD_TOOL_REST_STATION_TEMPLATE",
+    "TOOL_REST_COMPONENTS",
+    "TOOL_REST_PROBLEMS",
+    "format_tool_rest_error_id",
     "get_template",
     "list_templates",
     "match_templates_by_name",

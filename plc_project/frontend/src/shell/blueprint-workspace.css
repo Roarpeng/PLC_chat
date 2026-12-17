@@ -2315,6 +2315,43 @@
   font-weight: 600;
   color: #92400e;
 }
+.bp-gap-progress {
+  font-size: 12px;
+  color: var(--bp-muted);
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid var(--bp-line);
+}
+.bp-gap-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.bp-gap-custom-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.bp-gap-custom-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--bp-line-strong);
+  border-radius: 6px;
+  background: #ffffff;
+}
+.bp-gap-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
 .bp-assumptions-bar {
   margin-bottom: 10px;
   padding: 10px 12px;

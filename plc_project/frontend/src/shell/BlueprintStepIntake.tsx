@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { intakeNames, intakeText } from "./stationLabels";
 import {CoordinationCard} from "./Coordination";
+import { IntakeGapList } from "./IntakeGapList";
 import type {
   BlueprintAnalysis,
   DocKind,
@@ -19,6 +20,12 @@ const DOMAIN_LABEL: Record<string, string> = {
 };
 
 export const CRAFT_PRESETS: { id: string; title: string; prompt: string }[] = [
+  {
+    id: "power_tool_test_cell",
+    title: "电动工具测试(KUKA+双休息位)",
+    prompt:
+      "电动工具自动化测试单元，由1个KUKA机器臂、2个工具休息工位、1台作业测试设备和1个上位机构成。上位机发送任务，工具休息工位只按标准互斥取放控制状态与Allow信号；KUKA专职移动并搬运指定任务工具执行自动化测试作业，完成后放回原休息工位。",
+  },
   {
     id: "process_workstations",
     title: "多工具位调度",
@@ -272,48 +279,14 @@ export function BlueprintStepIntake({
         )}
 
         {!chatDocked && blockingGaps.length > 0 && (
-          <div className="bp-clarify-list" aria-label="待细化的关键工艺逻辑">
-            {blockingGaps.map((gap) => (
-              <div key={gap.id} className="bp-gap-card">
-                <span className="bp-eyebrow">{DOMAIN_LABEL[gap.domain] || gap.domain}</span>
-                <p>{explain(gap.question)}</p>
-                {gap.reason && <div className="bp-muted" style={{ marginBottom: 6 }}>{explain(gap.reason)}</div>}
-                {gap.options.length > 0 ? (
-                  <div className="bp-clarify-options">
-                    {gap.options.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className="bp-opt-btn"
-                        disabled={busy || llmUnconfigured}
-                        onClick={() => void onIntakeTurn?.("", { [gap.id]: opt.value })}
-                      >
-                        <strong>{explain(opt.label)}</strong>
-                        {explain(opt.value) !== explain(opt.label) && <span>{explain(opt.value)}</span>}
-                      </button>
-                    ))}
-                  </div>
-                ) : gap.id === "workflow" && onIntakeTurn ? (
-                  <div className="bp-clarify-options">
-                    <button
-                      type="button"
-                      className="bp-opt-btn"
-                      disabled={busy || llmUnconfigured}
-                      onClick={() =>
-                        void onIntakeTurn(
-                          "请根据已确认的全部工艺要求自动修正当前工序结构冲突（对齐设备驱动、补全未参与动作的设备或清理冗余占位组），使工序预检通过。",
-                          {},
-                        )
-                      }
-                    >
-                      <strong>{busy ? "正在整理并修复工序…" : "自动整理并修复工序"}</strong>
-                      <span>按已确认需求重新梳理内部设备动作与引脚占位</span>
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
+          <IntakeGapList
+            gaps={blockingGaps}
+            busy={busy}
+            llmUnconfigured={llmUnconfigured}
+            domainLabel={DOMAIN_LABEL}
+            explain={explain}
+            onSubmit={(msg, opts) => void onIntakeTurn?.(msg, opts)}
+          />
         )}
 
         {!chatDocked && assumptions.length > 0 && (

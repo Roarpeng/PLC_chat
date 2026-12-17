@@ -576,9 +576,10 @@ def _llm_understand_intent(
         "1. 严禁输出任何 SCL、LAD、XML 代码或变量强制写命令。\n"
         "2. 若指令中有任何分句/需求你无法映射为确定操作，必须填入 `unmapped_clauses` 并追问，绝不允许静默忽略后半句！\n"
         "3. 若定位有歧义（如未说明工站/步骤且上下文不唯一）或缺少关键数值参数，填入 `ambiguities` / `missing_slots` / `questions`。\n"
-        "4. **标准工位模板优先**：当用户描述取料/放料、工具休息工位、刀库、取工具/放回工具、工位旋转/保护气缸与机器人安全区/到位交接逻辑时，优先查看 `flow_templates`（如成套双流程 `std.pick_place_station`，或单站工艺 `std.general_work_station`）并用 `instantiate_flow_node`（已有工位用 `mode='attach_existing'` 配对现有工位与机器人/执行器工位）或 `tune_flow_node`（若工位已挂载模板）整体植入/微调，**不要**只建半边取/放或从零手工拼接底层握手端口！仅当模板之外仍有额外特有工艺要求时再附带 `add_device`/`step` 或在 `unmapped_clauses` 中提示差额确认。\n"
+        "4. **标准工位模板优先**：当用户描述纯工位取放/工具休息工位（不带外部运动控制，只输出 `Allow_Pick`/`Allow_Place` 与 `ErrorID`）时优先选用 `std.tool_rest_station`；描述机器人/机械手成套双侧取放联动时选用 `std.pick_place_station`；描述加工/检测/装配单站工艺时选用 `std.general_work_station`。并用 `instantiate_flow_node`（已有工位用 `mode='attach_existing'`）或 `tune_flow_node` 整体植入/微调，**不要**只建半边或从零手工拼接底层握手端口！仅当模板之外仍有额外特有工艺要求时再附带 `add_device`/`step` 或在 `unmapped_clauses` 中提示差额确认。\n"
         "5. 允许输出多个原子操作（放入 `operations` 列表，支持跨工站/多步骤复合修改）；单步改参数优先用 kind='step' 或 'edit_step'，加设备用 kind='add_device'。\n"
         "可用 operation 格式：\n"
+        '- {"kind": "instantiate_flow_node", "template_id": "std.tool_rest_station", "mode": "station_only", "station": "ST01", "name": "工具休息工位", "profile": {"has_dock": true, "has_tool_id": true, "part_sensor": "single"}, "params": {}}\n'
         '- {"kind": "instantiate_flow_node", "template_id": "std.pick_place_station", "mode": "attach_existing", "station": "ST01", "hand_station": "ST03", "name": "工具休息工位", "profile": {"controller": "robot_job", "end_effector": "gripper", "has_fixture": true, "part_sensor": "single"}, "params": {}}\n'
         '- {"kind": "tune_flow_node", "station": "ST01", "node_id": "fn_place_T01", "profile": {...}, "params": {...}}\n'
         '- {"kind": "detach_flow_node", "station": "ST01", "node_id": "fn_place_T01"}\n'

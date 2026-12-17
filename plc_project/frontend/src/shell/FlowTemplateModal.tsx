@@ -27,12 +27,28 @@ export interface FlowTemplateModalProps {
 
 const PICK_PLACE_NAME_RE =
   /(?:取放|取料|放料|上料|下料|移栽|搬运|抓取|落料|休息工?位|工具休息|工具位|工具座|换爪|刀库|pick|place|dock|load|unload)/i;
+const TOOL_REST_NAME_RE =
+  /(?:工具休息工?位|工具取放工?位|休息工?位|工具休息|休息位|工具座|刀库|tool_rest|tool_dock|纯工位|不带运动|互斥取放)/i;
+const ROBOT_PAIR_CUE_RE = /(?:机器人|机械臂|机器臂|机械手|kuka|abb|fanuc|robot|真空|吸盘|夹爪|伺服)/i;
 const GENERAL_WORK_NAME_RE =
   /(?:加工|拧紧|焊接|检测|拍照|视觉|装配|压装|点胶|测试|贴标|打标|打磨|work|inspect|test|weld|press|assemble)/i;
+
+function isToolRestTemplate(tpl?: FlowTemplateSchema | null): boolean {
+  if (!tpl) return false;
+  return tpl.id === "std.tool_rest_station" || tpl.base_template_id === "std.tool_rest_station";
+}
 
 function isWorkTemplate(tpl?: FlowTemplateSchema | null): boolean {
   if (!tpl) return false;
   return tpl.id === "std.general_work_station" || tpl.base_template_id === "std.general_work_station";
+}
+
+function isStationOnlyTemplate(tpl?: FlowTemplateSchema | null): boolean {
+  if (!tpl) return false;
+  if (Array.isArray(tpl.roles) && tpl.roles.length > 0 && !tpl.roles.includes("pair")) {
+    return true;
+  }
+  return isWorkTemplate(tpl) || isToolRestTemplate(tpl);
 }
 
 export function quickLocalMatch(name: string, templates: FlowTemplateSchema[]): FlowTemplateMatch | null {
@@ -52,6 +68,10 @@ export function quickLocalMatch(name: string, templates: FlowTemplateSchema[]): 
     }
   }
 
+  if (!chosen && TOOL_REST_NAME_RE.test(text) && !ROBOT_PAIR_CUE_RE.test(text)) {
+    chosen = templates.find((t) => t.id === "std.tool_rest_station");
+    if (chosen) keywords.push("纯工位取放/工具休息工位");
+  }
   if (!chosen && PICK_PLACE_NAME_RE.test(text)) {
     chosen = templates.find((t) => t.id === "std.pick_place_station");
     if (chosen) keywords.push("标准取放工位");
@@ -63,7 +83,12 @@ export function quickLocalMatch(name: string, templates: FlowTemplateSchema[]): 
   if (!chosen) return null;
 
   const inferred: Record<string, boolean | string> = { ...chosen.default_profile };
-  if (isWorkTemplate(chosen)) {
+  if (isToolRestTemplate(chosen)) {
+    if (/无盖|无保护|无锁紧|纯光电|无气缸/.test(text)) inferred.has_dock = false;
+    if (/双传感|有无/.test(text)) inferred.part_sensor = "dual";
+    if (/无toolid|无工具id|无识别|不识别/i.test(text)) inferred.has_tool_id = false;
+    if (/专属|专用|固定工具|绑定工具/.test(text)) inferred.exclusive_slot = true;
+  } else if (isWorkTemplate(chosen)) {
     if (/无夹具|无气缸|纯检测/.test(text)) inferred.has_fixture = false;
     if (/无传感|无到位/.test(text)) inferred.has_part_sensor = false;
     if (/检测|拍照|视觉|测试|合格|ok/i.test(text)) inferred.has_result_ok = true;
@@ -84,7 +109,7 @@ export function quickLocalMatch(name: string, templates: FlowTemplateSchema[]): 
     version: chosen.version,
     confidence: chosen.is_custom ? 0.94 : 0.88,
     matched_keywords: keywords,
-    suggested_mode: isWorkTemplate(chosen) ? "station_only" : "pair",
+    suggested_mode: isStationOnlyTemplate(chosen) ? "station_only" : "pair",
     inferred_profile: inferred,
     reason: `已按命名自动适配：${chosen.name}`,
   };
@@ -132,9 +157,9 @@ export function FlowTemplateModal({
   const [editingCustomId, setEditingCustomId] = useState<string | null>(null);
   const [customName, setCustomName] = useState("");
   const [customBadge, setCustomBadge] = useState("CUSTOM v1");
-  const [customBaseId, setCustomBaseId] = useState<"std.pick_place_station" | "std.general_work_station">(
-    "std.pick_place_station",
-  );
+  const [customBaseId, setCustomBaseId] = useState<
+    "std.tool_rest_station" | "std.pick_place_station" | "std.general_work_station"
+  >("std.pick_place_station");
   const [customKeywords, setCustomKeywords] = useState("");
   const [customDesc, setCustomDesc] = useState("");
   const [customSaving, setCustomSaving] = useState(false);
@@ -244,7 +269,8 @@ export function FlowTemplateModal({
     () => templates.find((t) => t.id === selectedId) || templates[0] || null,
     [templates, selectedId],
   );
-  const activeIsWork = isWorkTemplate(activeTemplate);
+  const activeIsWork = isStationOnlyTemplate(activeTemplate);
+  const activeIsToolRest = isToolRestTemplate(activeTemplate);
 
   // Keep mode valid when switching between Pick+Place and General Work templates
   useEffect(() => {
@@ -322,7 +348,7 @@ export function FlowTemplateModal({
     setSelectedId(tpl.id);
     setProfile({ ...tpl.default_profile });
     setParams({ ...tpl.default_params });
-    if (isWorkTemplate(tpl)) {
+    if (isStationOnlyTemplate(tpl)) {
       if (mode === "pair" || mode === "attach_hand") setMode("station_only");
     } else if (mode === "station_only") {
       setMode("pair");
@@ -333,7 +359,13 @@ export function FlowTemplateModal({
     setEditingCustomId(null);
     setCustomName("");
     setCustomBadge("CUSTOM v1");
-    setCustomBaseId(activeIsWork ? "std.general_work_station" : "std.pick_place_station");
+    setCustomBaseId(
+      activeIsToolRest
+        ? "std.tool_rest_station"
+        : isWorkTemplate(activeTemplate)
+          ? "std.general_work_station"
+          : "std.pick_place_station",
+    );
     setCustomKeywords("");
     setCustomDesc("");
     setCustomFormOpen(true);
@@ -344,7 +376,11 @@ export function FlowTemplateModal({
     setCustomName(tpl.name);
     setCustomBadge(tpl.short_badge);
     setCustomBaseId(
-      tpl.base_template_id === "std.general_work_station" ? "std.general_work_station" : "std.pick_place_station",
+      tpl.base_template_id === "std.tool_rest_station"
+        ? "std.tool_rest_station"
+        : tpl.base_template_id === "std.general_work_station"
+          ? "std.general_work_station"
+          : "std.pick_place_station",
     );
     setCustomKeywords((tpl.keywords || []).join(", "));
     setCustomDesc(tpl.description || "");
@@ -398,7 +434,7 @@ export function FlowTemplateModal({
   function handleSubmit() {
     if (!activeTemplate) return;
     const resolvedName =
-      nodeName.trim() || (activeIsWork ? "通用作业工位" : "标准取放工位");
+      nodeName.trim() || (activeIsToolRest ? "工具休息工位" : activeIsWork ? "通用作业工位" : "标准取放工位");
     const effectiveProfile = { ...profile };
     const handIsRobot = handCandidates.some(
       (h) =>
@@ -517,9 +553,15 @@ export function FlowTemplateModal({
                     aria-label="底层基础模板"
                     value={customBaseId}
                     onChange={(e) =>
-                      setCustomBaseId(e.target.value as "std.pick_place_station" | "std.general_work_station")
+                      setCustomBaseId(
+                        e.target.value as
+                          | "std.tool_rest_station"
+                          | "std.pick_place_station"
+                          | "std.general_work_station",
+                      )
                     }
                   >
+                    <option value="std.tool_rest_station">基于：纯取放 / 工具休息工位</option>
                     <option value="std.pick_place_station">基于：标准取放双流程</option>
                     <option value="std.general_work_station">基于：通用作业工位</option>
                   </select>
@@ -657,9 +699,11 @@ export function FlowTemplateModal({
                       <strong>植入到已有工位</strong>
                       <small>
                         {physicalStations.length > 0
-                          ? activeIsWork
-                            ? "挂载 00–40 通用作业步序到现有物理工位"
-                            : "成套挂载 00–70 取料 + 放料双流程到现有工位"
+                          ? activeIsToolRest
+                            ? "挂载纯工位互斥仲裁与 DInt ErrorID 步序（零运动控制）"
+                            : activeIsWork
+                              ? "挂载 00–40 通用作业步序到现有物理工位"
+                              : "成套挂载 00–70 取料 + 放料双流程到现有工位"
                           : "当前尚无已生成工位，请先新建工位"}
                       </small>
                     </div>
@@ -711,11 +755,15 @@ export function FlowTemplateModal({
                       onChange={() => setMode("station_only")}
                     />
                     <div>
-                      <strong>{activeIsWork ? "新建独立作业工位" : "仅建工位本体步序"}</strong>
+                      <strong>
+                        {activeIsToolRest ? "新建独立工具休息/取放工位" : activeIsWork ? "新建独立作业工位" : "仅建工位本体步序"}
+                      </strong>
                       <small>
-                        {activeIsWork
-                          ? "新建标准 00–40 + 999 作业工位与裁剪后的 IO 元件"
-                          : "生成取+放双流程工位骨架，暂不绑定远端执行器"}
+                        {activeIsToolRest
+                          ? "零运动控制，仅含在位/ToolID/Dock 与 Req/Allow/ErrorID 外部接口"
+                          : activeIsWork
+                            ? "新建标准 00–40 + 999 作业工位与裁剪后的 IO 元件"
+                            : "生成取+放双流程工位骨架，暂不绑定远端执行器"}
                       </small>
                     </div>
                   </label>

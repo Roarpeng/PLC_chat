@@ -575,16 +575,23 @@ def run_intake_turn(
         for e in ((facts or {}).get("io_entries") or [])
     ]
     system_prompt = (
-        "你是西门子 TIA Portal V19 AF V3.0 蓝图架构访谈助手。职责：通过槽位驱动追问，帮助工程师理清完整工艺逻辑。\n"
+        "你是西门子 TIA Portal V19 AF V3.0 蓝图架构访谈助手。职责：通过深入、逐题递进的工程追问，把工艺结构与底层 IO 控制逻辑彻底问透。\n"
         "严格红线：严禁输出任何 SCL、LAD、OB XML 或代码片段！仅输出严格 JSON 对象。\n"
         f"可用标准 CM 驱动仅限: {available_drivers}。\n"
-        "架构规范：\n"
-        "1. 两层节点：若存在协调多个工位的总控/主控逻辑，设为 structure='process'（ST00 调度节点只发端口请求与收完成回执，绝不直接挂物理传感器或执行元件）；各物理工位独立完成设备控制与步序；同类工位用工位类型 + instances 多实例共用步序。\n"
+        "架构与角色规范：\n"
+        "1. 两层节点与职责边界：协调多个工位的主控设为 structure='process'（ST00 调度节点只发端口请求与收完成回执，绝不直接挂物理传感器或执行元件）。\n"
+        "   - 若存在「工具休息工位 / 刀库 / 工具取放工位」与「KUKA/机械臂」协同：休息工位仅负责本工位状态、传感、ToolID、可选锁紧/保护盖及取放互斥准入（对应内置 `std.tool_rest_station` 标准工位模板，不含任何运动控制）；机器人（robot_job）专职移动与搬运。\n"
+        "   - 同类工位（如 2 个工具休息工位）用工位类型 + instances 多实例共用步序。\n"
         "2. 相同元器件共用只读标准驱动 FB，每个设备实例可带 device_id 与 location。\n"
-        "3. 区分 L1 阻塞缺口（必须问清的架构/工位清单/设备类型/安全急停与故障策略，每轮最多提 1-3 个最关键问题，提供工程选项）与 L2 可暂缓假设（具体超时毫秒数、消抖、未提供 IO 地址，记入 assumptions）。\n"
+        "3. **必须深入采访 IO 控制细节（不要跳过！）**：除超时毫秒数、未提供具体 PLC 地址(%I/%Q)可放入 assumptions 外，下列 IO 与控制归属必须通过追问明确后才可置 ready_to_generate=true：\n"
+        "   - (a) 工位检测与机构 IO：在位传感是单路光电还是双传感互锁？是否带保护盖/锁紧气缸（`dock`/`actuator_2pos`/`valve_1sol`）及其待机开闭姿态与双到位反馈？\n"
+        "   - (b) 工具 ID 识别：是否有硬件编码销/RFID（`tool_id_pins`）还是纯由上位机任务号（`JobNo`/`ToolNo`）指定，工位是否专属固定工具？\n"
+        "   - (c) 搬运末端控制归属：机器人快换/夹爪是由 PLC 直接输出电磁阀并读取夹紧/松开到位 IO，还是机器人自控、PLC 仅通过通讯交互完成信号？\n"
+        "   - (d) 自动化测试作业设备与安全 IO：作业设备启动/完成/OK/NG 的 IO 或通讯信号极性；急停与安全门触发时各机构的受控停机/安全复位要求。\n"
+        "4. **单题实时动态追问规范**：每次只提出 **1 个最关键的当前待确认问题**（`blocking_gaps` 尽量只保留 1 条核心问题，避免一次抛出一长串问题；选项提供 2–4 个典型工程方案），并在收到用户刚提交的答案（见 `recent_selected_options` 与 `new_user_message`）后，结合已确认的槽位实时推导并更新下一道最需要确认的问题。\n"
         "输出 JSON 格式：\n"
         "{\n"
-        '  "assistant_reply": "简要总结当前理解及本轮需确认的关键点",\n'
+        '  "assistant_reply": "简要复述刚确认的结论，并自然引出下一个最核心的问题（或宣布全部确认就绪）",\n'
         '  "spec_patch": {\n'
         '    "project_summary": "...",\n'
         '    "structure": "process" | "line" | null,\n'
@@ -602,11 +609,22 @@ def run_intake_turn(
         "}"
     )
     system_prompt += workflow.INSTRUCTIONS + coordination.INSTRUCTIONS
+    prev_gaps = session.get("blocking_gaps") or []
+    answered_pairs = [
+        {
+            "gap_id": gid,
+            "question": next((str(g.get("question") or "") for g in prev_gaps if isinstance(g, dict) and str(g.get("id") or "") == gid), ""),
+            "answer": val,
+        }
+        for gid, val in opts.items()
+    ]
     user_payload = json.dumps(
         {
             "current_spec": session.get("spec") or _default_spec(),
             "driver_capabilities":{k:catalog["drivers"][k]["capabilities"] for k in available_drivers},
-            "previous_gaps": session.get("blocking_gaps") or [],
+            "previous_gaps": prev_gaps,
+            "recent_selected_options": opts,
+            "answered_questions": answered_pairs,
             "existing_assumptions": session.get("assumptions") or [],
             "history": [m for m in (session.get("source_turns") or session.get("messages", [])) if m.get("role") == "user"],
             "new_user_message": clean_msg,

@@ -402,27 +402,34 @@ def test_tool_dock_keywords_attach_existing_multi_instance_and_auto_apply() -> N
         "DockCell",
         "KUKA机器人到工具休息工位取工具和放回工具，带旋转气缸保护",
     )
-    assert [a["template_id"] for a in applied] == ["std.pick_place_station"]
+    assert [a["template_id"] for a in applied] == ["std.tool_rest_station"]
     ws = Workspace.from_files(updated_files)
-    assert {n.template for n in ws.stations["ST01"].flow_nodes} == {"std.pick_pair", "std.place_pair"}
-    assert [s.step for s in ws.stations["ST01"].steps][:5] == [0, 10, 12, 14, 16]
-    assert any(s.step == 120 for s in ws.stations["ST01"].steps)
-    assert any(s.step == 260 for s in ws.stations["ST01"].steps)
-    assert len(ws.stations["ST03"].flow_nodes) == 4  # Pick/Place for ST01 & ST02
+    assert {n.template for n in ws.stations["ST01"].flow_nodes} == {"std.tool_rest_station"}
+    assert [s.step for s in ws.stations["ST01"].steps] == [0, 5, 10, 20, 30, 40, 50, 60, 70, 80, 999]
+    assert set(ws.stations["ST01"].ports.keys()) >= {
+        "Req_Pick",
+        "Req_Place",
+        "Req_ToolID",
+        "Op_Done",
+        "Allow_Pick",
+        "Allow_Place",
+        "Done",
+        "ErrorID",
+    }
+    assert ws.stations["ST03"].flow_nodes == ()  # Robot ST03 stays dedicated to move & handle
 
     tuned_files = flow_template_service.tune_flow_node(
         updated_files,
         {
             "station": "ST01",
-            "node_id": "fn_place_T01",
-            "params": {"t_req_ms": 6200},
+            "node_id": "fn_rest_T01",
+            "params": {"t_handover_ms": 6200},
             "sync_peer": True,
         },
     )
     ws_tuned = Workspace.from_files(tuned_files)
-    assert any(s.step == 10 for s in ws_tuned.stations["ST01"].steps)
-    step_210 = next(s for s in ws_tuned.stations["ST01"].steps if s.step == 210)
-    assert step_210.timeout_ms == 6200
+    step_20 = next(s for s in ws_tuned.stations["ST01"].steps if s.step == 20)
+    assert step_20.timeout_ms == 6200
     assert len(compile_workspace(ws_tuned).blocks) > 0
 
 

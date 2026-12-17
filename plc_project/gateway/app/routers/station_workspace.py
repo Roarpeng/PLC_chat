@@ -876,7 +876,7 @@ class BlueprintGenerateIn(BaseModel):
     answers: dict[str, Any] = Field(default_factory=dict)
     plan: dict[str, Any] | None = None
     auto_bind_io: bool = True
-    auto_apply_flow_templates: bool = False
+    auto_apply_flow_templates: bool = True
     use_llm: bool = True
     require_llm: bool = False
     assumptions: list[dict[str, Any]] | None = None
