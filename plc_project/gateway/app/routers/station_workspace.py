@@ -879,8 +879,23 @@ class BlueprintGenerateIn(BaseModel):
     auto_apply_flow_templates: bool = True
     use_llm: bool = True
     require_llm: bool = False
+    allow_partial_intake: bool = False
     assumptions: list[dict[str, Any]] | None = None
     label: str = "自然语言生成蓝图"
+
+
+class IntakeDraftPatchIn(BaseModel):
+    stations: list[dict[str, Any]] | None = None
+    flows: list[dict[str, Any]] | None = None
+    interlocks: list[dict[str, Any]] | None = None
+    safety: dict[str, Any] | None = None
+    parse_flow_text: str | None = Field(default=None, max_length=6000)
+
+
+class SuggestNodesIn(BaseModel):
+    instruction: str = Field(min_length=1, max_length=1000)
+    prev_label: str = Field(default="", max_length=80)
+    next_label: str = Field(default="", max_length=80)
 
 
 class IntakeTurnIn(BaseModel):
@@ -914,6 +929,61 @@ def delete_blueprint_intake(project_id: str) -> dict[str, Any]:
         return _response(bp.reset_intake(project_id))
     except SpecError as exc:
         raise _blueprint_error(exc, 404) from exc
+
+
+@router.patch("/projects/{project_id}/blueprint/intake/draft")
+def patch_blueprint_intake_draft(project_id: str, body: IntakeDraftPatchIn) -> dict[str, Any]:
+    try:
+        patch = {k: v for k, v in body.model_dump().items() if v is not None}
+        return _response(bp.update_intake_draft(project_id, patch))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.post("/projects/{project_id}/blueprint/intake/suggest-nodes")
+def suggest_blueprint_intake_nodes(project_id: str, body: SuggestNodesIn) -> dict[str, Any]:
+    try:
+        return _response(
+            bp.suggest_intake_nodes(
+                project_id,
+                body.instruction,
+                prev_label=body.prev_label,
+                next_label=body.next_label,
+            )
+        )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.post("/projects/{project_id}/blueprint/intake/commit-draft")
+def commit_blueprint_intake_draft(project_id: str) -> dict[str, Any]:
+    try:
+        return _response(bp.commit_craft_draft(project_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.post("/projects/{project_id}/export/codesys")
+def export_blueprint_codesys(project_id: str) -> dict[str, Any]:
+    try:
+        return _response(bp.export_codesys_l1(project_id))
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+@router.get("/projects/{project_id}/export/codesys/download")
+def download_blueprint_codesys(project_id: str):
+    from fastapi.responses import Response
+
+    try:
+        filename, payload = bp.build_codesys_zip(project_id)
+        return Response(
+            content=payload,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
 
 
 @router.post("/projects/{project_id}/assumptions/ack")
@@ -953,6 +1023,7 @@ def generate_blueprint_craft(project_id: str, body: BlueprintGenerateIn) -> dict
                 auto_apply_flow_templates=body.auto_apply_flow_templates,
                 use_llm=body.use_llm,
                 require_llm=body.require_llm,
+                allow_partial_intake=body.allow_partial_intake,
                 assumptions=body.assumptions,
                 label=body.label,
             )

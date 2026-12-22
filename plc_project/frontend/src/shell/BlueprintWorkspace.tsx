@@ -2604,6 +2604,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             onRefreshLlm={() => run(refreshLlmStatus)}
             onAnalyze={() => run(() => handleAnalyzeIntake())}
             onGenerate={() => run(() => handleGenerateFromIntake())}
+            onDraftCommitted={async () => {
+              await open(project.project_id, "blueprint");
+            }}
             onTransfer={()=>void run(()=>makeProposal({kind:"simple_transfer",prompt:intakePrompt.trim()}))}
             onUploadDocument={(file, kind) => run(() => handleUploadDoc(file, kind))}
             onDeleteDocument={(id) => run(() => handleDeleteDoc(id))}

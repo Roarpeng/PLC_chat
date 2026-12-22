@@ -83,8 +83,8 @@ _SYSTEM_HELPERS: tuple[tuple[str, str, str, list[tuple[str, list[str]]], list[st
         "99_Library",
         [],
         [
-            "// Standard CODESYS V3.5 placeholder: bind SysTimeRtc.SysTimeRtcHighResGet or CAA DTUtil",
-            "// during L2 target commissioning for wall-clock alarm/battery timestamps.",
+            "(* Standard CODESYS V3.5 placeholder: bind SysTimeRtc.SysTimeRtcHighResGet or CAA DTUtil *)",
+            "(* during L2 target commissioning for wall-clock alarm/battery timestamps. *)",
             "AF_ReadSysTime := DT#1970-01-01-00:00:00;",
         ],
     ),
@@ -92,7 +92,7 @@ _SYSTEM_HELPERS: tuple[tuple[str, str, str, list[tuple[str, list[str]]], list[st
         "AF_DiffTime",
         "TIME",
         "99_Library",
-        [("VAR_INPUT", ["in1 : DT; // Later timestamp", "in2 : DT; // Earlier timestamp"])],
+        [("VAR_INPUT", ["in1 : DT;", "in2 : DT;"])],
         [
             "IF in1 >= in2 THEN",
             "    AF_DiffTime := in1 - in2;",

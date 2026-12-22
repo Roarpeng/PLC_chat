@@ -346,7 +346,22 @@ def check_coverage(spec, text):
     by_driver = [d.driver for g in wf.groups for d in g.devices]
     if re.search(r"按.{0,8}(?:号|编号).{0,6}选|选中.{0,4}工位", text):
         require(wf.selector != "none", "缺少按编号选择实例的规则")
-    if re.search(r"(?:双路|两路|两只|两个).{0,8}(?:检测|信号|传感|在位)", text):
+    # Only require dual-sensor joint judgment when the prompt explicitly assigns
+    # dual/two sensors to tool presence/removal (not clamp or dust-cover feedback),
+    # and has not later overridden presence checking to a single sensor.
+    single_presence_override = bool(
+        re.search(
+            r"(?:1\s*路|单路|仅|只(?:要求|判断|看)).{0,10}在位(?:光电|传感|信号)",
+            text,
+        )
+    )
+    dual_presence_requested = bool(
+        re.search(
+            r"(?:双路|两路|两只|两个)(?:独立)?(?:在位|工具在位|取走)(?:检测|光电|传感器|信号)?",
+            text,
+        )
+    )
+    if dual_presence_requested and not single_presence_override:
         for token, kind in [("在位", "all_on"), ("取走", "all_off")]:
             if token in text:
                 require(

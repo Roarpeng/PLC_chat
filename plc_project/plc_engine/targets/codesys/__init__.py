@@ -18,6 +18,7 @@ from typing import Any
 
 from plc_engine.af.station import build as af_build
 from plc_engine.af.station.spec import SpecError, Workspace
+from plc_engine.ir import extract_af_ir
 
 from ..projection import Execution
 from .lint import RULES, lint_codesys
@@ -28,6 +29,7 @@ from .transpile import (
     render_pou_st,
     transpile_af_to_codesys,
 )
+from .verify import verify_core_st_with_ironplc, verify_tc6_cross_refs
 
 CODESYS_ROOT = "generated/codesys"
 
@@ -168,6 +170,21 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
             code="codesys_af_structure",
         )
 
+    ir = extract_af_ir(ws)
+    tc6_deep = verify_tc6_cross_refs(project_xml)
+    ironplc = verify_core_st_with_ironplc(files)
+    if not tc6_deep["passed"]:
+        raise SpecError(
+            "CODESYS PLCopen TC6 引用完整性校验失败: " + "; ".join(tc6_deep["errors"][:8]),
+            code="codesys_tc6_refs",
+        )
+    warnings = [
+        "AF_ReadSysTime 当前为 L1 占位函数（返回 DT#1970-01-01-00:00:00），L2 实机前请绑定 SysTimeRtc.SysTimeRtcHighResGet 或 CAA DTUtil。",
+        "本包为 L1 离线可导入包，尚未在本机 CODESYS V3.5 IDE 内执行原生编译。",
+    ]
+    if ironplc.get("checked") and not ironplc.get("passed"):
+        warnings.append(f"IronPLC 子集编译提示：{ironplc.get('reason', '')}")
+
     file_hashes = {path: _sha256(content) for path, content in sorted(files.items())}
     manifest = {
         "schema": "opencontrol-manifest/1",
@@ -177,6 +194,7 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "ide_compiled": False,
         "import_hint": "在 CODESYS V3.5 中新建 Standard Project，使用 Project -> Import PLCopenXML 导入 generated/codesys/project.xml。",
         "spec_hash": ws.spec_hash(),
+        "ir_hash": ir.ir_hash(),
         "cell": ws.cell.name,
         "af_version": ws.cell.af_version,
         "duts": [d.name for d in sorted(duts, key=lambda x: x.name)],
@@ -185,6 +203,11 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "tasks": tasks["tasks"],
         "alarms": len(siemens_bundle["alarms"]),
         "lint_passed": True,
+        "warnings": warnings,
+        "verification": {
+            "tc6_deep": tc6_deep,
+            "ironplc": ironplc,
+        },
         "files": file_hashes,
     }
     files[f"{CODESYS_ROOT}/manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"

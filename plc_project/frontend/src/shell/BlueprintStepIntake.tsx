@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { intakeNames, intakeText } from "./stationLabels";
 import {CoordinationCard} from "./Coordination";
+import { CraftDraftBoard } from "./CraftDraftBoard";
 import { IntakeGapList } from "./IntakeGapList";
 import type {
   BlueprintAnalysis,
@@ -111,6 +112,7 @@ export interface BlueprintStepIntakeProps {
   onDeleteDocument: (docId: string) => Promise<void>;
   onGoStep: (step: "blueprint" | "binding") => void;
   onSkipToBuilder?: () => void;
+  onDraftCommitted?: (specHash: string) => Promise<void> | void;
   /** 工作台模式下对话由右侧 Chat 栏承载，左侧仅保留结构预览、生成按钮与资料池。 */
   chatDocked?: boolean;
   autoApplyFlowTemplates?: boolean;
@@ -139,6 +141,7 @@ export function BlueprintStepIntake({
   onDeleteDocument,
   onGoStep,
   onSkipToBuilder,
+  onDraftCommitted,
   chatDocked = false,
   autoApplyFlowTemplates = true,
   onAutoApplyFlowTemplatesChange,
@@ -146,6 +149,13 @@ export function BlueprintStepIntake({
   const [docKind, setDocKind] = useState<DocKind>("auto");
   const [dragOver, setDragOver] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [localDraftSession, setLocalDraftSession] = useState<IntakeSession | null>(null);
+  const effectiveSession = localDraftSession && localDraftSession.session_id === intakeSession?.session_id
+    ? localDraftSession
+    : intakeSession;
+  useEffect(() => {
+    setLocalDraftSession(null);
+  }, [intakeSession?.updated_at]);
   const transcript = useRef<HTMLDivElement>(null);
   const names = intakeNames(analysis, intakeSession);
   const explain = (value: string) => showOriginal ? value : intakeText(value, names);
@@ -249,6 +259,16 @@ export function BlueprintStepIntake({
           </div>
         )}
 
+        {effectiveSession?.craft_draft && (
+          <CraftDraftBoard
+            projectId={effectiveSession.project_id}
+            draft={effectiveSession.craft_draft}
+            busy={busy}
+            onSessionChange={(next) => setLocalDraftSession(next)}
+            onDraftCommitted={onDraftCommitted}
+          />
+        )}
+
         {(names.size > 0 || (!chatDocked && (intakeSession?.messages?.length || blockingGaps.length > 0))) && (
           <section className="bp-station-guide" aria-label="工位名称与编号">
             <div className="bp-split-line">
@@ -286,6 +306,9 @@ export function BlueprintStepIntake({
             domainLabel={DOMAIN_LABEL}
             explain={explain}
             onSubmit={(msg, opts) => void onIntakeTurn?.(msg, opts)}
+            turnCount={intakeSession?.turn_count}
+            turnBudget={intakeSession?.turn_budget}
+            interviewMode={intakeSession?.interview_mode}
           />
         )}
 

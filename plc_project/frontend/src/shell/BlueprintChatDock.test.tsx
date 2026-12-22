@@ -347,7 +347,9 @@ describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
     );
 
     expect(html).toContain("没有参与任何动作或条件的元件：工具侧作业设备");
-    expect(html).toContain("自动整理并修复工序");
+    expect(html).not.toContain("自动整理并修复工序");
+    expect(html).toContain("提交完整工位逻辑");
+    expect(html).toContain("填入速写模板");
   });
 
   it("renders immediate pending status bubble and inline error banner during intake processing", () => {
@@ -422,7 +424,7 @@ describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
       />,
     );
 
-    expect(html).toContain("正在整理并修复工序…");
+    expect(html).toContain("正在按最新描述重算…");
     expect(html).toContain("正在分析工艺并校验工序结构，请稍候…");
     expect(html).toContain("无法连接后台网关（gateway:8000）");
   });
@@ -578,6 +580,6 @@ describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
     expect(multiHtml).toContain("共 <strong>2</strong> 项待确认");
     expect(multiHtml).toContain("问题 1/2");
     expect(multiHtml).toContain("问题 2/2");
-    expect(multiHtml).toContain("提交已选回答并实时更新下一题 (0/2)");
+    expect(multiHtml).toContain("提交已选回答 (0/2)");
   });
 });

@@ -59,10 +59,10 @@ def bind(files, raw, source):
                             nums.append(value)
                             continue
                         positions = [s.step for s in st.steps if s.name == value]
-                        if len(positions) != 1:
-                            raise SpecError(f"{st.station} 的步骤 {value} 缺失或重名，请指定步号")
-                        nums.append(positions[0])
-                    m[key] = nums
+                        if not positions:
+                            raise SpecError(f"{st.station} 的步骤 {value} 缺失，请核对步骤名称或步号")
+                        nums.extend(positions)
+                    m[key] = list(dict.fromkeys(nums))
     except (KeyError, TypeError, AttributeError) as exc:
         raise SpecError("资源规则缺少设备、申请或占用步骤，请补充后重试") from exc
     cell = yaml.safe_load(files["cell.yaml"])

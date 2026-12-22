@@ -363,6 +363,9 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
               domainLabel={DOMAIN_LABEL}
               explain={explainIntake}
               onSubmit={onIntakeTurn}
+              turnCount={intakeSession?.turn_count}
+              turnBudget={intakeSession?.turn_budget}
+              interviewMode={intakeSession?.interview_mode}
             />
           )}
 

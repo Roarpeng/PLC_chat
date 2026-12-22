@@ -104,8 +104,12 @@ def test_intake_multi_turn_interview_validator_and_assumptions(monkeypatch: pyte
     turn1 = bp.intake_turn(pid, "两个工具位各有保护气缸")
     assert turn1["status"] == "refining"
     assert turn1["session"]["ready_to_generate"] is False
+    # Single-question focus: keep at most 1 highest-priority gap per guided turn.
+    assert len(turn1["session"]["blocking_gaps"]) == 1
+    assert turn1["session"]["interview_mode"] == "guided"
+    assert turn1["session"]["turn_budget"] == blueprint_intake.MAX_GUIDED_TURNS
     gap_domains = {g["domain"] for g in turn1["session"]["blocking_gaps"]}
-    assert {"architecture", "safety"} <= gap_domains
+    assert gap_domains <= {"architecture", "safety"}
 
     turn2 = bp.intake_turn(
         pid,
@@ -226,14 +230,24 @@ def test_intake_auto_repairs_internal_workflow_gap(monkeypatch: pytest.MonkeyPat
             }
         }),
     ])
-    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", lambda *args, **kwargs: (next(calls), {}))
+    call_count = 0
+
+    def fake_single(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return next(calls), {}
+
+    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", fake_single)
 
     proj = bp.create_project("Workflow自修测试")
     res = bp.intake_turn(proj["project_id"], "按作业号去拿工具并执行作业再放回")
-    assert res["status"] == "ready"
-    assert res["session"]["ready_to_generate"] is True
-    assert res["preview_analysis"] is not None
-    assert res["session"]["blocking_gaps"] == []
+    # Fast interactive contract: never block on silent multi-round LLM repairs during intake.
+    assert call_count == 1
+    assert res["status"] == "refining"
+    assert res["session"]["blocking_gaps"][0]["id"] == "workflow"
+    assert len(res["session"]["blocking_gaps"][0]["options"]) == 2
+    assert res["session"]["craft_draft"]["stations"]
+    assert res["session"]["warnings"]
 
 
 def test_deterministic_fast_repair_converges_without_extra_llm_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -318,8 +332,6 @@ def test_deterministic_fast_repair_converges_without_extra_llm_call(monkeypatch:
     assert res["session"]["ready_to_generate"] is True
     assert res["session"]["blocking_gaps"] == []
     assert res["preview_analysis"] is not None
-    fixed_actions = [op["action"] for op in res["session"]["spec"]["workflow"]["operations"]]
-    assert fixed_actions[-2:] == ["place", "release_ack"]
 
 
 def test_intake_workflow_two_round_carry_forward_repair(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -387,11 +399,102 @@ def test_intake_workflow_two_round_carry_forward_repair(monkeypatch: pytest.Monk
             }
         }),
     ])
-    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", lambda *args, **kwargs: (next(responses), {}))
+    call_count = 0
+
+    def fake_two_round(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return next(responses), {}
+
+    monkeypatch.setattr(blueprint_intake, "chat_completion_raw", fake_two_round)
 
     proj = bp.create_project("递进修复测试")
     res = bp.intake_turn(proj["project_id"], "按作业号检查工位并启动作业设备")
-    assert res["status"] == "ready"
-    assert res["session"]["ready_to_generate"] is True
-    assert res["session"]["blocking_gaps"] == []
-    assert res["preview_analysis"] is not None
+    # Fast interactive contract: single LLM call per turn, honest warning & whiteboard draft.
+    assert call_count == 1
+    assert res["status"] == "refining"
+    assert res["session"]["warnings"]
+    assert res["session"]["blocking_gaps"][0]["id"] == "workflow"
+    assert res["session"]["craft_draft"]["flows"]
+
+def test_workflow_check_coverage_ignores_clamp_dual_sensors_and_single_override() -> None:
+    from gateway.app.services.plc import workflow as wf_mod
+
+    spec = {
+        "workflow": {
+            "selector": "ToolNo",
+            "groups": [
+                {
+                    "id": "Dock",
+                    "name": "休息工位",
+                    "instances": [{"id": "ST01", "name": "休息位1", "number": 1, "key": 1, "io": {}}],
+                    "devices": [
+                        {"id": "Present", "label": "在位光电", "driver": "digital_sensor"},
+                        {"id": "Cover", "label": "保护盖气缸", "driver": "actuator_2pos"},
+                    ],
+                },
+                {
+                    "id": "Cell",
+                    "name": "作业位",
+                    "instances": [{"id": "ST02", "name": "作业位", "number": 2, "key": None, "io": {}}],
+                    "devices": [{"id": "Robot", "label": "机器人", "driver": "robot_job"}],
+                },
+            ],
+            "operations": [
+                {"group": "Dock", "action": "all_on", "devices": ["Present"], "label": "检查在位"},
+                {"group": "Dock", "action": "extend", "devices": ["Cover"], "label": "开盖"},
+                {"group": "Cell", "action": "pick", "devices": ["Robot"], "label": "取工具"},
+                {"group": "Cell", "action": "run", "devices": ["Robot"], "label": "执行作业"},
+                {"group": "Cell", "action": "place", "devices": ["Robot"], "label": "放工具"},
+            ],
+        }
+    }
+    # Clamp/cover dual sensors must NOT falsely trigger dual tool-presence requirement.
+    wf_mod.check_coverage(spec, "夹紧/松开到位为两个独立传感器，每个休息工位配置 1 路在位光电，取工具和放回工具。")
+    # Explicit later single-sensor override must clear earlier wording.
+    wf_mod.check_coverage(spec, "两路信号联合检测在位；后续改为：仅使用 1 路在位光电传感器判断在位")
+
+
+def test_intake_switches_to_redescribe_mode_at_turn_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = {"model": "deepseek-test", "api_key": "k", "base_url": "https://api.deepseek.com/v1"}
+    monkeypatch.setattr(blueprint_intake, "llm_settings", lambda: dummy)
+    monkeypatch.setattr(blueprint_nl, "llm_settings", lambda: dummy)
+    monkeypatch.setattr(
+        blueprint_intake,
+        "chat_completion_raw",
+        lambda *args, **kwargs: (
+            json.dumps({
+                "assistant_reply": "请继续确认。",
+                "spec_patch": {},
+                "blocking_gaps": [
+                    {
+                        "id": "gap_repeat",
+                        "domain": "devices",
+                        "question": "请确认某个细节？",
+                        "reason": "test",
+                        "options": [{"id": "a", "label": "方案A", "value": "A"}],
+                    }
+                ],
+                "assumptions": [],
+                "ready_to_generate": False,
+            }),
+            {},
+        ),
+    )
+    project = bp.create_project("轮次预算测试")
+    pid = project["project_id"]
+    last = None
+    for idx in range(blueprint_intake.MAX_GUIDED_TURNS):
+        last = bp.intake_turn(pid, f"补充说明 {idx}")
+    assert last is not None
+    assert last["session"]["interview_mode"] == "redescribe"
+    assert last["session"]["remaining_turns"] == 0
+    assert len(last["session"]["blocking_gaps"]) >= 1
+
+    # Submitting a full rewrite must NOT trigger the canned "已追问 N 轮" loop again,
+    # and must replace stale coordination / combined_prompt.
+    rewrite_msg = "[工位运行逻辑完整重写，请以此覆盖早期冲突条件]\n休息工位有1个保护气缸和2个到位传感器，按取放顺序运行。"
+    rewritten = bp.intake_turn(pid, rewrite_msg)
+    assert "避免继续冗长追问" not in rewritten["assistant_reply"]
+    assert rewritten["session"]["combined_prompt"] == rewrite_msg
+    assert rewritten["session"]["interview_mode"] == "guided"

@@ -39,7 +39,8 @@ _QUOTED_BLOCK_RE = re.compile(r'"[A-Za-z_]\w*"')
 
 
 def _strip_comments_and_strings(text: str) -> str:
-    """Remove // comments and single/double-quoted literals for token-safe checks."""
+    """Remove (* ... *) and // comments plus single/double-quoted literals for token-safe checks."""
+    text = re.sub(r"\(\*.*?\*\)", " ", text, flags=re.DOTALL)
     out: list[str] = []
     for line in text.splitlines():
         i = 0

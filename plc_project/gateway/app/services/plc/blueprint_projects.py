@@ -2470,6 +2470,7 @@ def generate_blueprint(
     auto_apply_flow_templates: bool = True,
     use_llm: bool = True,
     require_llm: bool = False,
+    allow_partial_intake: bool = False,
     assumptions: list[dict[str, Any]] | None = None,
     label: str = "自然语言生成蓝图",
 ) -> dict[str, Any]:
@@ -2485,9 +2486,22 @@ def generate_blueprint(
         facts = blueprint_docs.get_facts(project_id)
         intake_session = blueprint_intake.get_intake_session(project_id, root)
         saved_plan = (intake_session.get("preview_analysis") or {}).get("plan")
-        if intake_session.get("turn_count") and not intake_session.get("ready_to_generate"):
-            raise SpecError("工艺仍有未决条件，请先完成访谈。")
-        if (intake_session.get("spec") or {}).get("workflow"):
+        intake_warnings = list(intake_session.get("warnings") or [])
+        if intake_session.get("turn_count") and not intake_session.get("ready_to_generate") and not allow_partial_intake:
+            raise SpecError("工艺仍有未决条件，请先完成访谈或勾选带着待确认项生成蓝图。")
+        if allow_partial_intake and not intake_session.get("ready_to_generate"):
+            intake_warnings.append("本蓝图由草稿直接生成，存在待人工复核的工艺假设。")
+            if not (prompt or "").strip():
+                draft = intake_session.get("craft_draft") or {}
+                draft_lines = []
+                for st in draft.get("stations") or []:
+                    draft_lines.append(f"{st.get('name')} ×{st.get('count', 1)}")
+                for fl in draft.get("flows") or []:
+                    labels = [str(s.get("label") or "") for s in (fl.get("steps") or []) if s.get("label")]
+                    if labels:
+                        draft_lines.append(f"{fl.get('title', '流程')}: {' -> '.join(labels)}")
+                prompt = "\n".join(draft_lines) or str(intake_session.get("combined_prompt") or "")
+        if (intake_session.get("spec") or {}).get("workflow") and not allow_partial_intake:
             if not saved_plan or not saved_plan.get("routes") or (plan_override and plan_override != saved_plan):
                 raise SpecError("工序预览已变化，请刷新后重新核对。")
             refreshed = blueprint_intake._build_preview_analysis(
@@ -2502,9 +2516,12 @@ def generate_blueprint(
             raise SpecError("当前项目有互锁规则，重新生成前请在工艺中核对并保留这些规则")
         from .coordination import requested
         if (
-            (intake_session.get("spec") or {}).get("coordination")
-            or requested(prompt or intake_session.get("combined_prompt", ""))
-            or (effective_plan or {}).get("coordination")
+            not allow_partial_intake
+            and (
+                (intake_session.get("spec") or {}).get("coordination")
+                or requested(prompt or intake_session.get("combined_prompt", ""))
+                or (effective_plan or {}).get("coordination")
+            )
         ):
             if not plan_override or not plan_override.get("coordination") or plan_override != saved_plan:
                 raise SpecError("请先核对资源预览并提交完整的已确认规划")
@@ -2583,4 +2600,108 @@ def generate_blueprint(
             "auto_binding": auto_binding,
             "applied_flow_templates": applied_flow_templates,
             "compiled_summary": res["compiled_summary"],
+            "intake_warnings": intake_warnings,
         }
+
+
+def update_intake_draft(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Direct zero-LLM update to the project's CraftSpec whiteboard."""
+    from gateway.app.services.plc import blueprint_intake
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        session = blueprint_intake.update_craft_draft(project_id, root, patch)
+        return {"session": session, "craft_draft": session["craft_draft"]}
+
+
+def suggest_intake_nodes(
+    project_id: str,
+    instruction: str,
+    *,
+    prev_label: str = "",
+    next_label: str = "",
+) -> dict[str, Any]:
+    """Generate preview-only structured flow nodes for a specific gap (never mutates draft)."""
+    from gateway.app.services.plc import craft_draft
+    from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
+
+    _root(project_id)  # Ensure project exists
+    return craft_draft.suggest_nodes_from_text(
+        instruction,
+        prev_label=prev_label,
+        next_label=next_label,
+        settings=llm_settings(),
+        chat_fn=chat_completion_raw,
+    )
+
+
+def commit_craft_draft(project_id: str, label: str = "白板确定生成蓝图") -> dict[str, Any]:
+    """Deterministically compile the saved CraftSpec whiteboard straight into AF V3.0 blueprint."""
+    from gateway.app.services.plc import blueprint_intake, blueprint_synthesizer, craft_draft
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        session = blueprint_intake.get_intake_session(project_id, root)
+        draft = session.get("craft_draft") or {}
+        registry_text = blueprint_synthesizer.default_registry_text()
+        try:
+            files = craft_draft.compile_draft_to_workspace_files(
+                str(meta.get("name") or project_id),
+                draft,
+                registry_text,
+            )
+        except ValueError as exc:
+            raise SpecError(str(exc), code="draft_incomplete") from exc
+        new_hash, preview = _commit_project_files(project_id, root, files, label)
+        return {
+            "spec_hash": new_hash,
+            "manifest": preview["manifest"],
+            "project": preview["project"],
+            "files": files,
+        }
+
+
+def export_codesys_l1(project_id: str) -> dict[str, Any]:
+    """Compile the saved blueprint into a standard CODESYS V3.5 L1 delivery summary."""
+    from plc_engine.af.station.spec import Workspace
+    from plc_engine.targets import codesys
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        files = _files(root)
+        if not files or not files.get("cell.yaml"):
+            raise SpecError("请先生成或导入蓝图后再导出 CODESYS V3.5 工程。")
+        ws = Workspace.from_files(files)
+        bundle = codesys.compile_workspace(ws)
+        return {
+            "manifest": bundle["manifest"],
+            "lint_report": bundle["lint_report"],
+            "alarm_count": len(bundle["alarms"]),
+            "file_count": len(bundle["files"]),
+            "files": sorted(bundle["files"].keys()),
+        }
+
+
+def build_codesys_zip(project_id: str) -> tuple[str, bytes]:
+    """Pack the deterministic CODESYS V3.5 L1 bundle as an in-memory ZIP archive."""
+    import io
+    import zipfile
+
+    from plc_engine.af.station.spec import Workspace
+    from plc_engine.targets import codesys
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        files = _files(root)
+        if not files or not files.get("cell.yaml"):
+            raise SpecError("请先生成或导入蓝图后再导出 CODESYS V3.5 工程。")
+        ws = Workspace.from_files(files)
+        bundle = codesys.compile_workspace(ws)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel_path, content in sorted(bundle["files"].items()):
+                zf.writestr(rel_path, content.encode("utf-8"))
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(meta.get("name") or project_id)).strip("_") or project_id
+        return f"openControl_CODESYS_V35_L1_{safe_name}.zip", buf.getvalue()

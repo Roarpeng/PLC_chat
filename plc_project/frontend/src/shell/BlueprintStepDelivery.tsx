@@ -5,6 +5,8 @@ import { ResourceReview, type AnalysisAnchor } from "./ResourceReview";
 import { BlueprintTargetProbe } from "./BlueprintTargetProbe";
 import { BlueprintEvidence } from "./BlueprintEvidence";
 import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
+import { CodesysExportPanel } from "./CodesysExportPanel";
+import { HardwareProfilePanel } from "./HardwareProfilePanel";
 import {
   BlueprintReplayPanel,
   type ReplayComparePayload,
@@ -20,6 +22,8 @@ import type {
 
 export type DeliverySubTab =
   | "native"
+  | "codesys"
+  | "hardware"
   | "replay"
   | "methods"
   | "probe"
@@ -193,6 +197,12 @@ export function BlueprintStepDelivery({
           <button type="button" aria-current={subTab === "native"} onClick={() => setSubTab("native")}>
             生成博途 V19 工程 (.zap19)
           </button>
+          <button type="button" aria-current={subTab === "codesys"} onClick={() => setSubTab("codesys")}>
+            导出 CODESYS V3.5 (L1)
+          </button>
+          <button type="button" aria-current={subTab === "hardware"} onClick={() => setSubTab("hardware")}>
+            硬件与平台绑定
+          </button>
           <button type="button" aria-current={subTab === "replay"} onClick={() => setSubTab("replay")}>
             循环扫描仿真回放
           </button>
@@ -262,6 +272,18 @@ export function BlueprintStepDelivery({
             key={project.project_id + project.spec_hash}
             project={project}
             onLocate={onLocateStep}
+          />
+        ) : subTab === "hardware" ? (
+          <HardwareProfilePanel
+            projectId={project.project_id}
+            specHash={project.spec_hash}
+            onError={onError}
+          />
+        ) : subTab === "codesys" ? (
+          <CodesysExportPanel
+            projectId={project.project_id}
+            specHash={project.spec_hash}
+            onError={onError}
           />
         ) : subTab === "native" ? (
           <BlueprintDeliveryPanel

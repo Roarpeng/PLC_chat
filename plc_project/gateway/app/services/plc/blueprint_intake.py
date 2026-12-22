@@ -13,11 +13,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, workflow,coordination
+from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, coordination, craft_draft, workflow
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
 from plc_engine.af.station.spec import SpecError
 
 DOMAINS: tuple[str, ...] = ("architecture", "stations", "devices", "safety", "interfaces")
+MAX_GUIDED_TURNS = 5
 _CODEGEN_FORBIDDEN_RE = re.compile(
     r"(FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR_INPUT|VAR_OUTPUT|<SW\.Blocks\.|<\?xml\b)",
     re.IGNORECASE,
@@ -57,6 +58,11 @@ def _empty_session(project_id: str) -> dict[str, Any]:
         "assumptions": [],
         "ready_to_generate": False,
         "completeness_pct": 0,
+        "interview_mode": "guided",
+        "turn_budget": MAX_GUIDED_TURNS,
+        "remaining_turns": MAX_GUIDED_TURNS,
+        "warnings": [],
+        "craft_draft": craft_draft.build_craft_draft(_default_spec(), "", [], []),
         "preview_analysis": None,
         "updated_at": _now_iso(),
     }
@@ -84,6 +90,29 @@ def get_intake_session(project_id: str, project_root: Path) -> dict[str, Any]:
     session = _read_json(_session_path(project_root), None)
     if not isinstance(session, dict):
         session = _empty_session(project_id)
+    session.setdefault("warnings", [])
+    session["craft_draft"] = craft_draft.build_craft_draft(
+        session.get("spec") or _default_spec(),
+        str(session.get("combined_prompt") or ""),
+        session.get("assumptions") or [],
+        session.get("warnings") or [],
+    )
+    return session
+
+
+def update_craft_draft(project_id: str, project_root: Path, patch: dict[str, Any]) -> dict[str, Any]:
+    """Apply direct zero-LLM user edits to the CraftSpec whiteboard (<10ms)."""
+    session = get_intake_session(project_id, project_root)
+    updated_spec = craft_draft.apply_craft_draft_patch(session.get("spec") or _default_spec(), patch)
+    session["spec"] = updated_spec
+    session["craft_draft"] = craft_draft.build_craft_draft(
+        updated_spec,
+        str(session.get("combined_prompt") or ""),
+        session.get("assumptions") or [],
+        session.get("warnings") or [],
+    )
+    session["updated_at"] = _now_iso()
+    _write_json(_session_path(project_root), session)
     return session
 
 
@@ -557,6 +586,7 @@ def run_intake_turn(
         }
 
     clean_msg = (message or "").strip()
+    is_rewrite = clean_msg.startswith("[工位运行逻辑完整重写")
     opts = dict(selected_options or {})
     if not clean_msg and not opts:
         raise SpecError("请输入工艺描述或选择至少一项澄清选项")
@@ -575,23 +605,28 @@ def run_intake_turn(
         for e in ((facts or {}).get("io_entries") or [])
     ]
     system_prompt = (
-        "你是西门子 TIA Portal V19 AF V3.0 蓝图架构访谈助手。职责：通过深入、逐题递进的工程追问，把工艺结构与底层 IO 控制逻辑彻底问透。\n"
-        "严格红线：严禁输出任何 SCL、LAD、OB XML 或代码片段！仅输出严格 JSON 对象。\n"
+        "你是西门子 TIA Portal V19 / CODESYS V3.5 AF 架构的资深工控需求访谈工程师。"
+        "职责：用极少但极其精准的追问（整场最多 5 轮），把工站结构、互锁防呆、IO 控制归属与异常恢复彻底问透。\n"
+        "严格红线：严禁输出任何 SCL、ST、LAD、OB XML 或代码片段！仅输出严格 JSON 对象。\n"
         f"可用标准 CM 驱动仅限: {available_drivers}。\n"
+        f"当前轮次预算：本轮是第 {int(session.get('turn_count') or 0) + 1}/{MAX_GUIDED_TURNS} 轮。"
+        "严禁重复追问 `already_asked_questions` 中已问过的主题！若用户最新回答与早期回答冲突，严格以最新回答为准并覆盖旧假设，绝不拿旧矛盾反复卡住流程。\n"
         "架构与角色规范：\n"
         "1. 两层节点与职责边界：协调多个工位的主控设为 structure='process'（ST00 调度节点只发端口请求与收完成回执，绝不直接挂物理传感器或执行元件）。\n"
         "   - 若存在「工具休息工位 / 刀库 / 工具取放工位」与「KUKA/机械臂」协同：休息工位仅负责本工位状态、传感、ToolID、可选锁紧/保护盖及取放互斥准入（对应内置 `std.tool_rest_station` 标准工位模板，不含任何运动控制）；机器人（robot_job）专职移动与搬运。\n"
-        "   - 同类工位（如 2 个工具休息工位）用工位类型 + instances 多实例共用步序。\n"
+        "   - 精确尊重用户要求的工位数量（如用户说 2 个休息位就建 2 个，严禁套样例变成 3 个或擅自塞入未提及的换电位）。\n"
         "2. 相同元器件共用只读标准驱动 FB，每个设备实例可带 device_id 与 location。\n"
-        "3. **必须深入采访 IO 控制细节（不要跳过！）**：除超时毫秒数、未提供具体 PLC 地址(%I/%Q)可放入 assumptions 外，下列 IO 与控制归属必须通过追问明确后才可置 ready_to_generate=true：\n"
-        "   - (a) 工位检测与机构 IO：在位传感是单路光电还是双传感互锁？是否带保护盖/锁紧气缸（`dock`/`actuator_2pos`/`valve_1sol`）及其待机开闭姿态与双到位反馈？\n"
-        "   - (b) 工具 ID 识别：是否有硬件编码销/RFID（`tool_id_pins`）还是纯由上位机任务号（`JobNo`/`ToolNo`）指定，工位是否专属固定工具？\n"
-        "   - (c) 搬运末端控制归属：机器人快换/夹爪是由 PLC 直接输出电磁阀并读取夹紧/松开到位 IO，还是机器人自控、PLC 仅通过通讯交互完成信号？\n"
-        "   - (d) 自动化测试作业设备与安全 IO：作业设备启动/完成/OK/NG 的 IO 或通讯信号极性；急停与安全门触发时各机构的受控停机/安全复位要求。\n"
-        "4. **单题实时动态追问规范**：每次只提出 **1 个最关键的当前待确认问题**（`blocking_gaps` 尽量只保留 1 条核心问题，避免一次抛出一长串问题；选项提供 2–4 个典型工程方案），并在收到用户刚提交的答案（见 `recent_selected_options` 与 `new_user_message`）后，结合已确认的槽位实时推导并更新下一道最需要确认的问题。\n"
+        "3. **必须深入采访 IO 控制细节（高价值、深细节追问优先级，每次只挑 1 个最影响安全或逻辑闭环的核心缺口，不要问表面废话）**：\n"
+        "   - (a) 工位归属与取放互斥：是专属固定工具位还是任意空位可放？空位禁取/满位禁放及取放请求互斥怎么判定？\n"
+        "   - (b) 传感防呆与机构归属：在位检测是单路光电还是双路独立联合判定？是否带常闭保护盖/锁紧缸及其双到位防矛盾/防抖？快换夹爪归 PLC 控阀还是机器人自控？\n"
+        "   - (c) 干涉区防撞与工艺边界：机器人进出工位的许可/释放顺序？是否需 ToolID 硬件核验？是否有连续量工艺门限（电压/电流/扭矩/压力）超限报警？\n"
+        "   - (d) 上位机异常与半成品恢复：重复 `TaskNo`/`ReqId` 是否去重拒收？机器人/上位机心跳丢失怎么停？急停/断电中断后是否记录断点与手持工具态（禁止盲目回原点或重复作业）？\n"
+        "   - (e) 安全边界：急停/安全门信号仅只读接入（`AF-05`/`AF-16`），确认受控停机还是立即中止。\n"
+        "   - 注：超时毫秒数、具体 `%I/%Q` 地址若未提供，直接写入 `assumptions`，不要浪费追问轮次。\n"
+        "4. **单题精炼规范**：`blocking_gaps` 最多返回 **1 条**最关键问题（一句话讲清决策点 + 为什么影响安全/动作），提供 2–4 个差异清晰、带具体 IO/动作含义的工程选项；若核心信息已足够搭建蓝图，直接将 `ready_to_generate=true` 且 `blocking_gaps=[]`。\n"
         "输出 JSON 格式：\n"
         "{\n"
-        '  "assistant_reply": "简要复述刚确认的结论，并自然引出下一个最核心的问题（或宣布全部确认就绪）",\n'
+        '  "assistant_reply": "1-2 句精炼复述刚确认的关键结论，并自然引出下一问（或宣布已就绪）",\n'
         '  "spec_patch": {\n'
         '    "project_summary": "...",\n'
         '    "structure": "process" | "line" | null,\n'
@@ -618,15 +653,25 @@ def run_intake_turn(
         }
         for gid, val in opts.items()
     ]
+    already_asked = [
+        {"gap_id": gid, "question": q}
+        for turn_item in (session.get("source_turns") or [])
+        for gid, q in (turn_item.get("questions") or {}).items()
+        if q
+    ][-12:]
     user_payload = json.dumps(
         {
             "current_spec": session.get("spec") or _default_spec(),
             "driver_capabilities":{k:catalog["drivers"][k]["capabilities"] for k in available_drivers},
             "previous_gaps": prev_gaps,
+            "already_asked_questions": already_asked,
+            "turn_number": int(session.get("turn_count") or 0) + 1,
+            "turn_budget": MAX_GUIDED_TURNS,
+            "rewrite_mode": is_rewrite,
             "recent_selected_options": opts,
             "answered_questions": answered_pairs,
             "existing_assumptions": session.get("assumptions") or [],
-            "history": [m for m in (session.get("source_turns") or session.get("messages", [])) if m.get("role") == "user"],
+            "history": [m for m in (session.get("source_turns") or session.get("messages", [])) if m.get("role") == "user"][-10:],
             "new_user_message": clean_msg,
             "selected_options": opts,
             "parsed_io_sample": io_summary,
@@ -639,14 +684,26 @@ def run_intake_turn(
         raw, _usage = chat_completion_raw(
             [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_payload}],
             settings,
-            timeout_s=100.0,
-            max_tokens=8000,
+            timeout_s=28.0,
+            max_tokens=3200,
             json_mode=True,
         )
     except Exception as exc:  # noqa: BLE001
+        # Even if LLM times out or fails, preserve any arrow-flow logic the user typed!
+        local_flows = craft_draft.parse_arrow_flows(clean_msg)
+        if local_flows:
+            spec_now = craft_draft.apply_craft_draft_patch(
+                session.get("spec") or _default_spec(),
+                {"flows": local_flows},
+            )
+            session["spec"] = spec_now
+            session["craft_draft"] = craft_draft.build_craft_draft(
+                spec_now, clean_msg, session.get("assumptions") or [], session.get("warnings") or []
+            )
+            _write_json(_session_path(project_root), session)
         return {
             "status": "llm_error",
-            "message": f"LLM 调用失败，未改动访谈状态：{str(exc)[:240]}",
+            "message": f"模型响应超时或失败（已本地保留你输入的箭头流程）：{str(exc)[:180]}",
             "llm_status": status,
             "session": session,
             "preview_analysis": session.get("preview_analysis"),
@@ -680,7 +737,10 @@ def run_intake_turn(
             "preview_analysis": session.get("preview_analysis"),
         }
 
-    merged_spec = _merge_spec(session.get("spec") or _default_spec(), parsed.get("spec_patch") or {})
+    base_spec = session.get("spec") or _default_spec()
+    if is_rewrite and "coordination" not in (parsed.get("spec_patch") or {}):
+        base_spec = {k: v for k, v in base_spec.items() if k != "coordination"}
+    merged_spec = _merge_spec(base_spec, parsed.get("spec_patch") or {})
     merged_assumptions = _merge_assumptions(session.get("assumptions") or [], parsed.get("assumptions") or [])
     llm_gaps = parsed.get("blocking_gaps") if isinstance(parsed.get("blocking_gaps"), list) else []
     gaps, domain_status, pct, ready = _validate_intake_state(
@@ -707,11 +767,37 @@ def run_intake_turn(
     session["domain_status"] = domain_status
     session["completeness_pct"] = pct
     session["ready_to_generate"] = ready
-    combined_prompt = "\n".join(
-        str(m["content"]) for m in sources if str(m.get("content") or "").strip()
-    )
+    # Rewrite submissions replace earlier contradictory prose as the effective coverage text.
+    if is_rewrite:
+        combined_prompt = clean_msg
+        session["source_turns"] = [{**turn, "questions": {}}]
+    else:
+        combined_prompt = "\n".join(
+            str(m["content"]) for m in sources if str(m.get("content") or "").strip()
+        )
     session["combined_prompt"] = combined_prompt
     parsed_patch = parsed.get("spec_patch") or {}
+    warnings: list[str] = []
+
+    def _strip_bad_quotes(spec_obj: dict[str, Any]) -> int:
+        wf_obj = spec_obj.get("workflow")
+        if not isinstance(wf_obj, dict):
+            return 0
+        stripped_cnt = 0
+        for op in wf_obj.get("operations") or []:
+            if not isinstance(op, dict):
+                continue
+            q = str(op.get("source_quote") or "")
+            if q and q not in combined_prompt:
+                op["source_quote"] = ""
+                stripped_cnt += 1
+        return stripped_cnt
+
+    # Soften source_quote mismatches before validating so paraphrased LLM quotes never deadlock intake.
+    dropped_quotes = _strip_bad_quotes(merged_spec)
+    if dropped_quotes:
+        warnings.append(f"有 {dropped_quotes} 处动作原句引用与原文略有出入，已自动转为软提示（不阻塞流程）。")
+
     try:
         preview_analysis = _validate_and_preview_workflow(
             merged_spec, parsed_patch, session["turn_count"], combined_prompt, clean_msg, facts, project_name, reg_text,
@@ -724,6 +810,7 @@ def run_intake_turn(
 
         def _attempt(candidate_patch: dict[str, Any]) -> tuple[bool, dict[str, Any], Exception | None]:
             cand_spec = _merge_spec(working_spec, candidate_patch)
+            _strip_bad_quotes(cand_spec)
             cand_gaps, cand_dom, cand_pct, cand_ready = _validate_intake_state(
                 cand_spec, llm_gaps, merged_assumptions, set(catalog["drivers"])
             )
@@ -754,6 +841,8 @@ def run_intake_turn(
             session["ready_to_generate"] = ready
             return True, cand_spec, None
 
+        # Only run instant (<1ms) deterministic structural repair during interactive turns —
+        # NEVER block the user for 2 x 60s waiting on silent LLM repair loops!
         det_patch = _deterministic_repair_workflow(working_spec, str(last_exc))
         if det_patch is not None:
             repaired, cand_spec, retry_exc = _attempt(det_patch)
@@ -761,52 +850,94 @@ def run_intake_turn(
                 working_spec = cand_spec
                 last_exc = retry_exc
 
-        if not repaired and working_spec.get("workflow"):
-            for _round in range(2):
-                repair_patch = _try_repair_intake_workflow(
-                    working_spec, str(last_exc), combined_prompt, settings, available_drivers, catalog,
-                )
-                if repair_patch is None:
-                    break
-                repaired, cand_spec, retry_exc = _attempt(repair_patch)
-                if repaired:
-                    break
-                assert retry_exc is not None
-                det_after = _deterministic_repair_workflow(cand_spec, str(retry_exc))
-                if det_after is not None:
-                    working_spec = cand_spec
-                    repaired, cand_spec, post_det_exc = _attempt(det_after)
-                    if repaired:
-                        break
-                    if post_det_exc is not None:
-                        retry_exc = post_det_exc
-                if str(retry_exc) == str(last_exc):
-                    break
-                working_spec = cand_spec
-                last_exc = retry_exc
-
         if not repaired:
             preview_analysis = None
             session["spec"] = working_spec
+            warnings.append(f"工序预检待完善：{last_exc}")
             gaps, domain_status, pct, ready = _validate_intake_state(
                 working_spec, llm_gaps, merged_assumptions, set(catalog["drivers"])
             )
+            err_text = str(last_exc)
+            if "在位条件缺少两路独立信号" in err_text:
+                conflict_options = [
+                    {
+                        "id": "single_presence",
+                        "label": "按单路在位光电判定",
+                        "value": "仅使用 1 路在位光电传感器判断在位/取走，保护盖双到位反馈独立判定",
+                    },
+                    {
+                        "id": "dual_presence",
+                        "label": "补齐两路独立在位传感器",
+                        "value": "每个工位配置两路独立在位传感器，在位须双路均=1，取走须双路均=0",
+                    },
+                ]
+            else:
+                conflict_options = [
+                    {
+                        "id": "accept_latest",
+                        "label": "以左侧白板当前描述为准",
+                        "value": "以最新一次工位逻辑说明为准，覆盖冲突的早期条件后重新梳理工序",
+                    },
+                    {
+                        "id": "redescribe",
+                        "label": "我直接重写动作流程",
+                        "value": "请停止逐题追问，由我一次性重新描述各工位的动作顺序、互锁与故障恢复逻辑",
+                    },
+                ]
             gaps.insert(
                 0,
                 {
                     "id": "workflow",
                     "domain": "stations",
-                    "question": str(last_exc),
-                    "reason": "工序预检未通过，可点击下方按钮自动整理修复，或补充/更正相关工序说明。",
-                    "options": [],
+                    "question": f"工序预检提示：{err_text}",
+                    "reason": "你可在左侧「工艺草稿白板」直接修改工位或动作步骤，或点选下方结论继续。",
+                    "options": conflict_options,
                 },
             )
-            session["blocking_gaps"] = gaps
+            session["blocking_gaps"] = gaps[:1]
             ready = session["ready_to_generate"] = False
             domain_status["stations"] = "incomplete"
             session["domain_status"] = domain_status
             session["completeness_pct"] = min(pct, 90)
-            reply = messages[-1]["content"] = f"已保留需求，但工序预检未通过：{last_exc}"
+            reply = messages[-1]["content"] = f"已实时更新工艺草稿，有 1 项待确认提示：{err_text}"
+
+    # Turn-budget guardrail: avoid dragging out endless guided questions,
+    # BUT never clobber a real validation error or a fresh rewrite submission!
+    remaining_turns = max(0, MAX_GUIDED_TURNS - int(session["turn_count"]))
+    session["turn_budget"] = MAX_GUIDED_TURNS
+    session["remaining_turns"] = remaining_turns
+    top_gap_id = (session.get("blocking_gaps") or [{}])[0].get("id")
+    if not ready and not is_rewrite and top_gap_id != "workflow" and int(session["turn_count"]) >= MAX_GUIDED_TURNS:
+        session["interview_mode"] = "redescribe"
+        # Preserve the incoming gap question for history/contract fidelity; only inject
+        # the redescribe card when there is no specific gap left.
+        if not session.get("blocking_gaps"):
+            session["blocking_gaps"] = [
+                {
+                    "id": "gap_redescribe_logic",
+                    "domain": "stations",
+                    "question": f"已追问 {session['turn_count']} 轮，为避免冗长拉锯，请一次性描述各工位的完整运行逻辑。",
+                    "reason": "可直接按「工位清单与归属 → 正常动作顺序 → 互锁/双反馈防呆 → 故障/急停/断点恢复」一段写清，提交后直接生成蓝图。",
+                    "options": [],
+                }
+            ]
+        reply = messages[-1]["content"] = (
+            f"已追问 {session['turn_count']} 轮，建议直接按左侧白板或模板一次性描述各工位运行逻辑。"
+        )
+    elif not ready and top_gap_id == "workflow":
+        # Show the real validation issue honestly; keep rewrite box visible when user wants it.
+        session["interview_mode"] = "guided"
+    else:
+        session["interview_mode"] = "guided"
+        if not ready and len(session.get("blocking_gaps") or []) > 1:
+            session["blocking_gaps"] = list(session["blocking_gaps"])[:1]
+    session["warnings"] = warnings
+    session["craft_draft"] = craft_draft.build_craft_draft(
+        session.get("spec") or _default_spec(),
+        combined_prompt,
+        merged_assumptions,
+        warnings,
+    )
     session["preview_analysis"] = preview_analysis
     session["updated_at"] = _now_iso()
     _write_json(_session_path(project_root), session)

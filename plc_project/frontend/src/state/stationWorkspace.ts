@@ -301,6 +301,88 @@ export interface IntakeMessage {
   at?: string;
   selected_options?: Record<string, string>;
 }
+export interface CraftDraftStation {
+  id: string;
+  name: string;
+  count: number;
+  role: string;
+  devices: string[];
+  exclusive_note?: string;
+}
+export interface CraftDraftFlowStep {
+  id: string;
+  label: string;
+  kind: string;
+  device_hint?: string;
+  condition?: string;
+  stable_ms?: number | null;
+  timeout_ms?: number | null;
+  on_fail?: "alarm" | "hold" | "retry" | "skip" | string;
+}
+export interface CraftDraftFlow {
+  id: string;
+  title: string;
+  steps: CraftDraftFlowStep[];
+}
+export interface CraftDraftHint {
+  flow_id: string;
+  insert_after: number;
+  message: string;
+  suggested_node: CraftDraftFlowStep;
+}
+export interface CraftDraftInterlock {
+  id: string;
+  label: string;
+  status: "pending" | "assumed" | "confirmed" | string;
+  category: string;
+}
+export interface CraftDraft {
+  schema?: string;
+  stations: CraftDraftStation[];
+  flows: CraftDraftFlow[];
+  hints?: CraftDraftHint[];
+  standard_nodes?: CraftDraftFlowStep[];
+  interlocks: CraftDraftInterlock[];
+  safety: {
+    fault_reaction: "stop" | "abort" | string;
+    recovery_mode: string;
+    estop_readonly: boolean;
+    debounce_ms: number;
+    default_timeout_ms: number;
+  };
+  assumptions_count?: number;
+  warnings: string[];
+}
+export interface SuggestNodesResult {
+  nodes: CraftDraftFlowStep[];
+  source: string;
+  notice: string;
+}
+export interface CodesysExportResult {
+  manifest: {
+    brand: string;
+    target: string;
+    delivery_level: string;
+    ide_compiled: boolean;
+    import_hint: string;
+    duts: string[];
+    gvls: string[];
+    pous: string[];
+    ir_hash?: string;
+    warnings?: string[];
+    verification?: {
+      tc6_deep?: { passed: boolean; errors?: string[] };
+      ironplc?: { checked: boolean; passed: boolean; version?: string; scope?: string; reason?: string };
+    };
+  };
+  lint_report: {
+    passed: boolean;
+    violations: { rule: string; where: string; message: string }[];
+  };
+  alarm_count: number;
+  file_count: number;
+  files: string[];
+}
 export interface IntakeSession {
   session_id: string;
   project_id: string;
@@ -312,6 +394,11 @@ export interface IntakeSession {
   assumptions: IntakeAssumption[];
   ready_to_generate: boolean;
   completeness_pct: number;
+  interview_mode?: "guided" | "redescribe" | string;
+  turn_budget?: number;
+  remaining_turns?: number;
+  warnings?: string[];
+  craft_draft?: CraftDraft;
   preview_analysis?: BlueprintAnalysis | null;
   combined_prompt?: string;
   updated_at?: string;
@@ -936,6 +1023,54 @@ export function resetIntakeSession(
     `${STATION_API}/projects/${projectId}/blueprint/intake`,
     { method: "DELETE" },
   );
+}
+
+export function patchIntakeDraft(
+  projectId: string,
+  patch: Record<string, unknown>,
+): Promise<{ session: IntakeSession; craft_draft: CraftDraft }> {
+  return requestPlc<{ session: IntakeSession; craft_draft: CraftDraft }>(
+    `${STATION_API}/projects/${projectId}/blueprint/intake/draft`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+  );
+}
+
+export function suggestIntakeNodes(
+  projectId: string,
+  instruction: string,
+  prevLabel = "",
+  nextLabel = "",
+): Promise<SuggestNodesResult> {
+  return requestPlc<SuggestNodesResult>(
+    `${STATION_API}/projects/${projectId}/blueprint/intake/suggest-nodes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction, prev_label: prevLabel, next_label: nextLabel }),
+    },
+  );
+}
+
+export function commitCraftDraft(
+  projectId: string,
+): Promise<{ spec_hash: string; manifest: Record<string, unknown>; project: Record<string, unknown> }> {
+  return requestPlc(`${STATION_API}/projects/${projectId}/blueprint/intake/commit-draft`, {
+    method: "POST",
+  });
+}
+
+export function exportCodesysL1(projectId: string): Promise<CodesysExportResult> {
+  return requestPlc<CodesysExportResult>(`${STATION_API}/projects/${projectId}/export/codesys`, {
+    method: "POST",
+  });
+}
+
+export function codesysDownloadUrl(projectId: string): string {
+  return `${STATION_API}/projects/${projectId}/export/codesys/download`;
 }
 
 export function ackAssumptions(

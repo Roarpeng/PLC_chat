@@ -15,8 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from gateway.app.config import get_settings
-from gateway.app.routers import runtime_debug, station_workspace
-from researchos_shared import configure_logging
+from gateway.app.routers import opencontrol_extensions, runtime_debug, station_workspace
+from opencontrol_shared import configure_logging
 
 
 @asynccontextmanager
@@ -72,6 +72,7 @@ def create_app() -> FastAPI:
 
     app.include_router(runtime_debug.router)
     app.include_router(station_workspace.router)
+    app.include_router(opencontrol_extensions.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
