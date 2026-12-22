@@ -1,4 +1,4 @@
-# PLC_chat 工程约定
+# openControl 工程约定
 
 ## 前后端启动 / 停止 —— 直接用 GraphFlow 宏,禁止重新推导命令
 

@@ -157,7 +157,7 @@ describe("BlueprintWorkspace home convergence & unified import (P-01 / AC-01)", 
   it("has a single entry: no way back to the retired legacy tools", () => {
     // 产品只保留「自然语言对话 → 生成工业控制器代码」这一条线；旧版工作台与旧版通道的入口不再存在。
     const html = renderToStaticMarkup(<BlueprintWorkspace />);
-    expect(html).toContain("工控蓝图 · CraftPLC");
+    expect(html).toContain("openControl · 工控蓝图");
     expect(html).not.toContain("旧版工具");
     expect(html).not.toContain("← 返回");
   });
@@ -913,7 +913,7 @@ describe("Physical workstations have no step sequence of their own", () => {
 
   it("exposes BlueprintWorkspace without requiring live gateway on static render", () => {
     const markup = renderToStaticMarkup(<BlueprintWorkspace />);
-    expect(markup).toContain("工控蓝图 · CraftPLC");
+    expect(markup).toContain("openControl · 工控蓝图");
     expect(markup).toContain("新建");
   });
 });

@@ -1,4 +1,4 @@
-# PLC Co-Pilot · Automation Framework V3.0 Workbench Design Spec (`DESIGN.md`)
+# openControl · Automation Framework Workbench Design Spec (`DESIGN.md`)
 
 ## 1. Visual Direction & Theme Tokens
 - **Style**: Industrial Drafting Precision — high-contrast technical blueprint clarity inspired by modern PLC/CAD engineering consoles. No decorative gradients or heavy shadows on resting panels.

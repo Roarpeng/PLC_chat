@@ -108,6 +108,23 @@ def preview(files: dict[str, str]) -> dict[str, Any]:
         ws = Workspace(_snapshot(files, Path(scratch)))
         from plc_engine.targets import compile_af
         target, compiled = compile_af(ws)
+        if target == "codesys":
+            bundle_blob = json.dumps(compiled["manifest"]["files"], sort_keys=True).encode("utf-8")
+            return {
+                "spec_hash": ws.spec_hash(),
+                "manifest": compiled["manifest"],
+                "generator": target,
+                "delivery_level": "L1",
+                "reserved": [s.name or s.station for s in ws.stations.values() if s.reserved],
+                "source_sha256": hashlib.sha256(bundle_blob).hexdigest(),
+                "project": overview(ws),
+                "alarms": compiled["alarms"],
+                "signals_csv": compiled["files"]["generated/codesys/signals.csv"],
+                "source_map": compiled["source_map"],
+                "lint_report": compiled["lint_report"],
+                "tc6_xml": compiled["files"]["generated/codesys/project.xml"],
+                "st": {name: content for name, content in compiled["files"].items() if name.endswith(".st")},
+            }
         from tools.build_station_v19 import native_source_bytes
 
         source_hash = hashlib.sha256(native_source_bytes(compiled["files"])).hexdigest()

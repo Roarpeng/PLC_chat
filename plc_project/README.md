@@ -1,6 +1,6 @@
-# PLC_chat · 从自然语言到 AF 工程与在线调试
+# openControl · 从自然语言到 AF 多平台工程与在线调试
 
-以设备为主线，工程师通过自然语言描述工艺，AI 提出可编辑的项目总图与设备内部步序；人机共同确认设备协作、触发条件、IO 映射与异常处理后，由确定性编译器生成 Siemens Automation Framework (AF V3.0) 工程并通过独立 Openness CLI 桥接博途 TIA Portal V19 原生构建；下载需人工单独确认，在线调试通过只读 OPC UA 实时映射蓝图步骤与监控状态（前端视觉与交互规范见 [DESIGN.md](DESIGN.md)）。
+以设备为主线，工程师通过自然语言描述工艺，AI 提出可编辑的项目总图与设备内部步序；人机共同确认设备协作、触发条件、IO 映射与异常处理后，由确定性编译器生成遵守 **Automation Framework (AF)** 架构的工程：支持 **Siemens TIA Portal V19（L2 原生 `.zap19`）** 与 **标准 CODESYS V3.5（L1 `PLCopen TC6 XML` + IEC 61131-3 ST）**。下载需人工单独确认，在线调试通过只读 OPC UA 实时映射蓝图步骤与监控状态（前端视觉与交互规范见 [DESIGN.md](DESIGN.md)，架构总纲见 [../docs/openControl-architecture.md](../docs/openControl-architecture.md)）。
 
 ## 核心特性
 

@@ -1937,9 +1937,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
               <rect width="36" height="36" rx="9" fill="currentColor"/>
               <path d="M8 25 18 7l10 18H17l-3-5h6l-2-4-5 9z" fill="white"/>
             </svg>
-            <strong>工控蓝图 · CraftPLC</strong>
+            <strong>openControl · 工控蓝图</strong>
           </div>
-          <span className="bp-home__target">Siemens · TIA Portal V19</span>
+          <span className="bp-home__target">Siemens TIA V19 · CODESYS V3.5</span>
         </header>
 
         {error && (

@@ -1,7 +1,7 @@
-"""PLC Platform Gateway application factory.
+"""openControl Gateway application factory.
 
-Standalone FastAPI service for PLC ingest, analysis, knowledge graph, device cards,
-and handover workbench.
+Standalone FastAPI service for openControl blueprint authoring, AF compilation,
+Siemens TIA V19 & standard CODESYS V3.5 export, and read-only runtime debugging.
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="PLC Intelligence Gateway",
+        title="openControl Gateway",
         version="0.1.0",
-        description="PLC Offline Ingest, SCL Translation, Handover Brief & Canvas Workbench API",
+        description="openControl — Vendor-neutral AF Blueprint, Siemens TIA V19 & Standard CODESYS V3.5 Export API",
         lifespan=lifespan,
     )
 

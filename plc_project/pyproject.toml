@@ -1,7 +1,7 @@
 [project]
-name = "plc-intelligence"
+name = "opencontrol"
 version = "0.1.0"
-description = "Standalone Industrial PLC Intelligence & TIA Openness Analysis Platform"
+description = "openControl — Vendor-neutral Automation Framework PLC Engineering Platform (Siemens TIA V19 & Standard CODESYS V3.5)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -46,6 +46,8 @@ pdf = [
 ]
 
 [project.scripts]
+opencontrol-cli = "agents.plc.tia_cli:main"
+opencontrol-gateway = "gateway.app.main:run"
 plc-cli = "agents.plc.tia_cli:main"
 plc-gateway = "gateway.app.main:run"
 plc-openness-worker = "industrial.openness_worker.server:main"

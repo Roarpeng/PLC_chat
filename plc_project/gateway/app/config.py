@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     public_api_base: str = Field(default="http://localhost:8000", alias="PUBLIC_API_BASE")
     public_ws_base: str = Field(default="ws://localhost:8000", alias="PUBLIC_WS_BASE")
 
-    # PLC Intelligence feature (path sandbox + upload limits)
+    # openControl feature (path sandbox + upload limits)
     plc_path_allowlist: str = Field(
         default="",
         alias="PLC_PATH_ALLOWLIST",
