@@ -1,6 +1,7 @@
 """Instantiate a spare position. Never infer a dispatch route, tool identity or field address."""
 
 import re
+from typing import Any
 
 import yaml
 
@@ -68,6 +69,137 @@ def reserve_position(files: dict[str, str], station: str, location: str) -> dict
             k: yaml.safe_dump(v, allow_unicode=True, sort_keys=False)
             for k, v in ((path, base), ("cell.yaml", cell))
         },
+    }
+    Workspace.from_files(result)
+    return result
+
+
+def activate_position(files: dict[str, str], station: str) -> dict[str, str]:
+    """Activate a previously reserved spare position (`reserved: False`) and unmark manual-only signals."""
+    ws = Workspace.from_files(files)
+    selected = ws.stations.get(station)
+    if not selected:
+        raise SpecError(f"工站 {station} 不存在", code="dangling_ref", station=station)
+    if not selected.reserved:
+        raise SpecError(f"工站 {station} 当前已是启用状态", code="invalid_request", station=station)
+
+    path = ws.station_files[station]
+    base = yaml.safe_load(files[path])
+    instances = base.get("instances") or []
+    inst = next((item for item in instances if isinstance(item, dict) and item.get("id") == station), None)
+    if inst is not None:
+        inst["reserved"] = False
+    else:
+        base["reserved"] = False
+
+    cell = yaml.safe_load(files["cell.yaml"])
+    signals = cell.get("signals") or {}
+    for sig in signals.values():
+        if isinstance(sig, dict) and (sig.get("owner_station") == station or sig.get("station") == selected.number):
+            sig.pop("manual_only", None)
+
+    result = {
+        **files,
+        path: yaml.safe_dump(base, allow_unicode=True, sort_keys=False),
+        "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
+    }
+    Workspace.from_files(result)
+    return result
+
+
+def _referenced_signals_in_station(st_doc: dict[str, Any], inst_io: Any = None) -> set[str]:
+    refs: set[str] = set()
+    sources: list[Any] = []
+    if inst_io is not None:
+        sources.append(inst_io)
+    else:
+        for dev in (st_doc.get("devices") or {}).values():
+            if isinstance(dev, dict) and "io" in dev:
+                sources.append(dev["io"])
+    for io_block in sources:
+        items = io_block if isinstance(io_block, list) else ([io_block] if isinstance(io_block, dict) else [])
+        for mapping in items:
+            if isinstance(mapping, dict):
+                for val in mapping.values():
+                    if isinstance(val, str) and not val.startswith("@"):
+                        refs.add(val)
+    return refs
+
+
+def delete_position(files: dict[str, str], station: str) -> dict[str, str]:
+    """Remove a spare/extra station instance and its unshared owned signals from cell.yaml."""
+    ws = Workspace.from_files(files)
+    selected = ws.stations.get(station)
+    if not selected:
+        raise SpecError(f"工站 {station} 不存在", code="dangling_ref", station=station)
+
+    path = ws.station_files[station]
+    base = yaml.safe_load(files[path])
+    instances = list(base.get("instances") or [])
+    if not instances:
+        raise SpecError("仅可删除工位类型下的预留或额外实例", code="invalid_request", station=station)
+    if len(instances) <= 1:
+        raise SpecError("工位类型至少需要保留一个实例，无法删除最后一个实例", code="invalid_request", station=station)
+
+    target_idx = next((idx for idx, item in enumerate(instances) if isinstance(item, dict) and item.get("id") == station), None)
+    if target_idx is None:
+        raise SpecError(f"未找到实例 {station}", code="dangling_ref", station=station)
+    removed_inst = instances.pop(target_idx)
+    base["instances"] = instances
+
+    cell = yaml.safe_load(files["cell.yaml"])
+    # Collect signals still referenced by all remaining stations/instances
+    still_used: set[str] = set()
+    for rel, content in files.items():
+        if not (rel.startswith("stations/") and rel.endswith(".yaml")):
+            continue
+        doc = base if rel == path else yaml.safe_load(content)
+        if not isinstance(doc, dict):
+            continue
+        if doc.get("instances"):
+            for rem in doc["instances"]:
+                if isinstance(rem, dict):
+                    still_used |= _referenced_signals_in_station(doc, rem.get("io"))
+            still_used |= _referenced_signals_in_station(doc)
+        else:
+            still_used |= _referenced_signals_in_station(doc)
+
+    # Also keep any signal referenced by step expressions or tool triggers across remaining stations
+    text_blob = "\n".join(
+        yaml.safe_dump(base, allow_unicode=True) if rel == path else content
+        for rel, content in files.items()
+        if rel.startswith("stations/")
+    )
+    removed_sigs = _referenced_signals_in_station(base, removed_inst.get("io"))
+    signals = cell.get("signals") or {}
+    for sig_name, sig_doc in list(signals.items()):
+        if not isinstance(sig_doc, dict):
+            continue
+        owned_by_removed = (
+            sig_name in removed_sigs
+            or sig_doc.get("owner_station") == station
+            or sig_doc.get("station") == selected.number
+        )
+        if owned_by_removed and sig_name not in still_used and f"IO.{sig_name}" not in text_blob:
+            signals.pop(sig_name, None)
+
+    # Remove station number from cell.stations if no remaining station/instance uses it
+    remaining_numbers = {
+        int(rem["number"])
+        for rel, content in files.items()
+        if rel.startswith("stations/") and rel.endswith(".yaml")
+        for doc in [base if rel == path else yaml.safe_load(content)]
+        if isinstance(doc, dict)
+        for rem in (doc.get("instances") or ([doc] if "number" in doc else []))
+        if isinstance(rem, dict) and rem.get("number") is not None
+    }
+    if selected.number not in remaining_numbers:
+        (cell.get("stations") or {}).pop(selected.number, None)
+
+    result = {
+        **files,
+        path: yaml.safe_dump(base, allow_unicode=True, sort_keys=False),
+        "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
     }
     Workspace.from_files(result)
     return result

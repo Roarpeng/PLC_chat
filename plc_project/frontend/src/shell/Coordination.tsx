@@ -34,6 +34,7 @@ type Result = {
   spec_hash: string;
   policy: Record<string, unknown>;
   summary: Policy;
+  source?: string;
 };
 export type ControlState = {
   locked: boolean;
@@ -391,6 +392,7 @@ export function CoordinationIntake({
     [data, set] = useState<Result>(),
     [busy, working] = useState(false),
     [error, fail] = useState("");
+  const llmOffline = Boolean(project.llm_status && !project.llm_status.configured);
   async function analyze() {
     working(true);
     fail("");
@@ -401,7 +403,7 @@ export function CoordinationIntake({
           project.project_id,
           "/coordination/understand",
           "POST",
-          { spec_hash: project.spec_hash, prompt: text },
+          { spec_hash: project.spec_hash, prompt: text, require_llm: false },
         ),
       );
     } catch (e) {
@@ -422,9 +424,13 @@ export function CoordinationIntake({
           <CoordinationCard policy={project.project.coordination} />
         </>
       )}
+      {llmOffline && (
+        <p className="bp-badge" role="status">
+          离线规则模式：未连接大模型时将使用确定性规则解析明确写出的区域、工站与步号；也可在步骤 ④「资源与恢复」直接点选送审。
+        </p>
+      )}
       <p>
-        写明区域名、参与设备的先后顺序、申请步、连续占用步骤、释放反馈及超时。嵌套区按从外到内列出。可声明重新上电后锁定并经人工复核回待命。AI
-        只读取这段文字、设备名、步骤与反馈目录。
+        写明区域名、参与设备的先后顺序、申请步、连续占用步骤、释放反馈及超时。嵌套区按从外到内列出。可声明重新上电后锁定并经人工复核回待命。
       </p>
       <textarea
         aria-label="资源与恢复工艺要求"
@@ -443,9 +449,12 @@ export function CoordinationIntake({
         disabled={busy || !text.trim()}
         onClick={() => void analyze()}
       >
-        {busy ? "正在解析…" : "AI 解析互锁要求"}
+        {busy ? "正在解析…" : llmOffline ? "离线解析互锁规则" : "AI 解析互锁要求"}
       </button>
       {error && <p role="alert">{error}</p>}
+      {data?.source === "deterministic" && (
+        <small>已按离线确定性规则解析，请核对下方互斥区与步号。</small>
+      )}
       {data?.questions?.map((q, i) => (
         <p key={i}>
           待确认 ·{" "}

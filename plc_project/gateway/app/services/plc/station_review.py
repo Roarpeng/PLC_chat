@@ -11,16 +11,18 @@ import yaml
 from yaml.nodes import MappingNode, SequenceNode
 
 from plc_engine.af.station import expr
+from plc_engine.af.station.schema_models import Station
 from plc_engine.af.station.spec import SpecError, Workspace
 
-EDITABLE = {"name", "wait", "stable_ms", "timeout_ms", "next"}
+EDITABLE = {"name", "requirement", "wait", "stable_ms", "timeout_ms", "next"}
 ALL_STEP_FIELDS = {
-    "name", "wait", "stable", "stable_ms", "after", "next",
+    "name", "requirement", "wait", "stable", "stable_ms", "after", "next",
     "do", "then", "when", "call", "return", "timeout_ms", "on_timeout",
     "tool_on", "no_guard",
 }
 FIELD_LABELS = {
     "name": "步骤名称",
+    "requirement": "工艺依据",
     "wait": "等待条件",
     "stable": "稳定时间表达式",
     "stable_ms": "连续确认时间（ms）",
@@ -53,9 +55,9 @@ def station_nodes(ws: Workspace) -> dict[str, tuple[Path, MappingNode]]:
         rel = ws.station_files[sid]
         if rel not in composed:
             path = ws.root / rel
-            node = yaml.compose(path.read_text(encoding="utf-8"))
+            node = yaml.compose(ws.read_text(rel))
             if not isinstance(node, MappingNode):
-                raise SpecError(f"{path.name} 的顶层必须是一个映射", code="yaml_structure", file=rel)
+                raise SpecError(f"{Path(rel).name} 的顶层必须是一个映射", code="yaml_structure", file=rel)
             composed[rel] = (path, node)
         result[sid] = composed[rel]
     return result
@@ -287,7 +289,7 @@ def overview(ws: Workspace) -> dict[str, Any]:
     has_host_node = False
     for loc_num, loc_name in sorted(ws.cell.stations.items()):
         loc_signals = [name for name, sg in ws.cell.signals.items() if sg.station == loc_num]
-        if loc_num == 9 or "上位机" in loc_name:
+        if "上位机" in loc_name or "host" in loc_name.lower():
             has_host_node = True
             nodes.append({
                 "id": f"host:{loc_num}",
@@ -451,13 +453,15 @@ def overview(ws: Workspace) -> dict[str, Any]:
         "coordination":describe(ws),
         "name": ws.cell.name,
         "title": ws.cell.title or ws.cell.name,
-        "profile": ws.cell.profile,
+        "profile": ws.effective_profile(),
         "locations": ws.cell.stations,
         "device_index": device_index,
         "links": {name: link.model_dump() for name, link in ws.cell.links.items()},
         "handshakes": {name: handshake.model_dump() for name, handshake in ws.cell.handshakes.items()},
         "references": references,
         "host": ws.cell.host.model_dump(),
+        "params": {name: param.model_dump() for name, param in ws.cell.params.items()},
+        "external_dbs": dict(getattr(ws.cell, "external_dbs", {}) or {}),
         "signal_count": len(ws.cell.signals),
         "signals": {name: signal.model_dump() for name, signal in ws.cell.signals.items()},
         "nodes": nodes,
@@ -639,6 +643,8 @@ def patch_step(ws: Workspace, files: dict[str, str], station_id: str, step_no: i
             raise SpecError(f"{FIELD_LABELS[field]}必须是有效的非负整数")
         if field in {"name", "wait"} and (not isinstance(value, str) or not value.strip()):
             raise SpecError(f"{FIELD_LABELS[field]}不能为空")
+        if field == "requirement" and not isinstance(value, str):
+            raise SpecError(f"{FIELD_LABELS[field]}必须是文本")
     path, document = station_nodes(ws)[station_id]
     file = path.relative_to(ws.root).as_posix()
     text = files[file]
@@ -885,7 +891,7 @@ def _find_step_node(steps: SequenceNode, step_no: int) -> MappingNode | None:
 
 
 _STEP_FIELD_ORDER = (
-    "do", "then", "wait", "stable", "stable_ms", "after", "next", "when", "call", "return",
+    "requirement", "do", "then", "wait", "stable", "stable_ms", "after", "next", "when", "call", "return",
     "timeout_ms", "on_timeout", "tool_on", "no_guard",
 )
 
@@ -937,8 +943,8 @@ def _insert_step_in_place(text: str, after_step: int | None, new_step: dict[str,
         anchor = _block_end(text, _content_end(prior))
     else:
         anchor = steps.end_mark.index
-    # 前面字段的改写会挪动插入点，先把它换算到改写之后的位置
-    position = anchor + sum(len(value) - (end - start) for start, end, value in edits if start < anchor)
+    # `_apply_edits` uses pre-edit coordinates on `text`, so keep `position` in pre-edit coordinates.
+    position = anchor
     # 缩进照着已有的步骤写：取第一步所在行里短横线前的空格数
     first = steps.value[0]
     prefix = text[_line_start(text, first.start_mark.index):first.start_mark.index]
@@ -1003,12 +1009,33 @@ def _find_step_field(node: MappingNode, field: str):
     return next((value for key, value in node.value if key.value == field), None)
 
 
+def _resolve_station_file(files: dict[str, str], station_id: str) -> str:
+    direct = f"stations/{station_id}.yaml"
+    if direct in files:
+        doc = yaml.safe_load(files[direct])
+        if isinstance(doc, dict) and doc.get("station") == station_id and not doc.get("instances"):
+            return direct
+    for rel in sorted(files):
+        if not (rel.startswith("stations/") and rel.endswith(".yaml")):
+            continue
+        doc = yaml.safe_load(files[rel])
+        if not isinstance(doc, dict):
+            continue
+        instances = doc.get("instances") or []
+        if instances:
+            if any(isinstance(inst, dict) and inst.get("id") == station_id for inst in instances):
+                return rel
+        elif doc.get("station") == station_id:
+            return rel
+    raise SpecError(f"工站 {station_id} 不存在", code="dangling_ref", station=station_id)
+
+
 def patch_step_exits(files: dict[str, str], station_id: str, edits: list[dict[str, Any]]) -> dict[str, str]:
     """一次改掉多个步骤的顺序出口（``[{"step": 50, "next": 52}, ...]``，``next`` 为空表示不接）。
 
     挪动步骤顺序时，逐个改会经过“有步骤走不到”的中间状态而被校验拦下，所以必须整体成案。
     """
-    path = f"stations/{station_id}.yaml"
+    path = _resolve_station_file(files, station_id)
     text = files[path]
     _, steps = _steps_sequence(text)
     replacements: list[tuple[int, int, str]] = []

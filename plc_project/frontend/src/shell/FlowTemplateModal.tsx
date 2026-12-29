@@ -193,11 +193,18 @@ export function FlowTemplateModal({
         const list = res.templates || [];
         setTemplates(list);
         if (list.length > 0) {
-          const targetId = preferId && list.some((t) => t.id === preferId) ? preferId : list[0].id;
-          setSelectedId((prev) => (preferId ? targetId : list.some((t) => t.id === prev) ? prev : targetId));
-          const tpl = list.find((t) => t.id === (preferId || selectedId)) || list[0];
-          setProfile((prev) => (Object.keys(prev).length && !preferId ? prev : { ...tpl.default_profile }));
-          setParams((prev) => (Object.keys(prev).length && !preferId ? prev : { ...tpl.default_params }));
+          const prevStillExists = list.some((t) => t.id === selectedId);
+          const targetId =
+            preferId && list.some((t) => t.id === preferId)
+              ? preferId
+              : prevStillExists
+                ? selectedId
+                : list[0].id;
+          setSelectedId(targetId);
+          const tpl = list.find((t) => t.id === targetId) || list[0];
+          const shouldReset = Boolean(preferId) || !prevStillExists;
+          setProfile((prev) => (Object.keys(prev).length && !shouldReset ? prev : { ...tpl.default_profile }));
+          setParams((prev) => (Object.keys(prev).length && !shouldReset ? prev : { ...tpl.default_params }));
         }
       })
       .catch((err) => {
@@ -290,6 +297,7 @@ export function FlowTemplateModal({
       setMatchResult(null);
       return;
     }
+    let cancelled = false;
     const localHit = quickLocalMatch(trimmed, templates);
     if (localHit) {
       setMatchResult(localHit);
@@ -299,6 +307,7 @@ export function FlowTemplateModal({
     const timer = window.setTimeout(() => {
       matchFlowTemplates(trimmed)
         .then((res) => {
+          if (cancelled) return;
           const hit = res.top_match || null;
           setMatchResult(hit);
           if (hit) {
@@ -313,7 +322,10 @@ export function FlowTemplateModal({
           // Keep local match fallback quietly
         });
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [open, nodeName, templates, manualTemplate, manualProfile]);
 
   // Live preview of pruned steps & IO count
@@ -647,6 +659,7 @@ export function FlowTemplateModal({
                           <button
                             type="button"
                             className="bp-danger"
+                            aria-label={`确认删除自定义模板 ${tpl.name}`}
                             style={{ fontSize: 11, padding: "1px 6px" }}
                             disabled={customSaving}
                             onClick={() => void handleDeleteCustomTemplate(tpl.id)}
@@ -665,7 +678,9 @@ export function FlowTemplateModal({
                         <button
                           type="button"
                           className="bp-danger-ghost"
+                          aria-label={`删除自定义模板 ${tpl.name}`}
                           style={{ fontSize: 11, padding: "1px 6px" }}
+                          disabled={customSaving}
                           onClick={() => setDeleteConfirmId(tpl.id)}
                         >
                           删除
@@ -854,6 +869,9 @@ export function FlowTemplateModal({
                 )}
 
                 <div className="ft-section-title">2. 硬件能力裁剪（消灭幽灵 IO）</div>
+                {activeTemplate.capabilities.length === 0 ? (
+                  <p className="bp-muted">该自定义模板保留原工站完整设备、变量与步序快照（无需额外能力裁剪）。</p>
+                ) : (
                 <div className="ft-cap-grid">
                   {activeTemplate.capabilities.map((cap) => {
                     const val = profile[cap.key] ?? cap.default;
@@ -893,6 +911,7 @@ export function FlowTemplateModal({
                     );
                   })}
                 </div>
+                )}
 
                 <div className="ft-section-title">3. 将植入的步序与 IO 预览</div>
                 {preview ? (

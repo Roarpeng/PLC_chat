@@ -28,9 +28,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from gateway.app.services.plc.file_lock import CrossProcessLock
+
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_TRASH_NAME_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-fA-F]+-(.+)$")
 _MAX_BYTES = 20 * 1024 * 1024  # 单对象 20MB 上限(画布可到 ~2MB,防异常撑爆磁盘)
 _UNNAMED = "未命名工程"
+_lock = CrossProcessLock(lambda: _base_dir() / ".locks" / "project_store.lock")
 
 
 def _base_dir(settings: Any | None = None) -> Path:
@@ -39,6 +43,13 @@ def _base_dir(settings: Any | None = None) -> Path:
         work = str(getattr(settings, "plc_work_dir", "") or "").strip()
     if not work:
         work = os.getenv("PLC_WORK_DIR", "").strip()
+    if not work and settings is None:
+        try:
+            from gateway.app.config import get_settings
+
+            work = str(getattr(get_settings(), "plc_work_dir", "") or "").strip()
+        except Exception:  # noqa: BLE001
+            work = ""
     return Path(work).expanduser() if work else Path(tempfile.gettempdir()) / "researchos_plc"
 
 
@@ -93,14 +104,24 @@ def _now_ts() -> float:
 
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    with _lock, CrossProcessLock(Path(f"{path}.lock")):
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -149,14 +170,15 @@ def _refresh_project_meta(project_id: str, settings: Any | None = None) -> None:
     """conversation 增删后只重算所属工程的 count(不动 project.json / updated_at)。"""
     if not _valid_id(project_id):
         return
-    meta = _read_json(projects_root(settings) / project_id / "meta.json")
-    if meta is None:
-        return  # 孤儿对话(工程已删/未建):容忍,不计入任何工程
-    meta["conversation_count"] = _conversation_count(project_id, settings)
-    _atomic_write(
-        projects_root(settings) / project_id / "meta.json",
-        json.dumps(meta, ensure_ascii=False),
-    )
+    with _lock:
+        meta = _read_json(projects_root(settings) / project_id / "meta.json")
+        if meta is None:
+            return  # 孤儿对话(工程已删/未建):容忍,不计入任何工程
+        meta["conversation_count"] = _conversation_count(project_id, settings)
+        _atomic_write(
+            projects_root(settings) / project_id / "meta.json",
+            json.dumps(meta, ensure_ascii=False),
+        )
 
 
 def list_projects(settings: Any | None = None) -> list[dict[str, Any]]:
@@ -201,8 +223,9 @@ def put_project(project: dict[str, Any], settings: Any | None = None) -> dict[st
     payload = json.dumps(full, ensure_ascii=False)
     if len(payload.encode("utf-8")) > _MAX_BYTES:
         raise ValueError("project too large (>20MB)")
-    _atomic_write(projects_root(settings) / pid / "project.json", payload)
-    return _write_project_meta(full, settings)
+    with _lock:
+        _atomic_write(projects_root(settings) / pid / "project.json", payload)
+        return _write_project_meta(full, settings)
 
 
 def delete_project(project_id: str, settings: Any | None = None) -> int | None:
@@ -212,37 +235,65 @@ def delete_project(project_id: str, settings: Any | None = None) -> int | None:
     """
     if not _valid_id(project_id):
         return None
-    # 先挪工程目录：它的文件被占用时直接报错，对话还留在原处，不会出现“工程在、对话没了”
-    project_dir = projects_root(settings) / project_id
-    if project_dir.exists():
-        _move_to_trash(project_dir, "projects", settings)
-    cascaded = 0
-    for meta in _all_conversation_metas(settings):
-        if str(meta.get("project_id") or "") != project_id:
-            continue
-        cid = str(meta.get("id") or "")
-        if not _valid_id(cid):
-            continue
-        _move_to_trash(conversations_root(settings) / cid, "conversations", settings)
-        cascaded += 1
-    return cascaded
+    with _lock:
+        # 先挪工程目录：它的文件被占用时直接报错，对话还留在原处，不会出现“工程在、对话没了”
+        project_dir = projects_root(settings) / project_id
+        if project_dir.exists():
+            _move_to_trash(project_dir, "projects", settings)
+        cascaded = 0
+        for meta in _all_conversation_metas(settings):
+            if str(meta.get("project_id") or "") != project_id:
+                continue
+            cid = str(meta.get("id") or "")
+            if not _valid_id(cid):
+                continue
+            _move_to_trash(conversations_root(settings) / cid, "conversations", settings)
+            cascaded += 1
+        return cascaded
 
 
 def restore_project(project_id: str, settings: Any | None = None) -> bool:
     """把最近一次删掉的工程(连同它的 conversations)挪回原处;工程还在、或回收站里没有时返回 False。"""
-    if not _valid_id(project_id) or get_project(project_id, settings) is not None:
+    if not _valid_id(project_id):
         return False
-    trashed = sorted(trash_root(settings).glob(f"projects/*-{project_id}"), reverse=True)
-    if not trashed:
-        return False
-    shutil.move(str(trashed[0]), str(projects_root(settings) / project_id))
-    for candidate in trash_root(settings).glob("conversations/*"):
-        meta = _read_json(candidate / "meta.json")
-        if meta is not None and str(meta.get("project_id") or "") == project_id:
-            # 回收站里的名字是「时间-随机串-原名」；原名自己可能带连字符（cv-…），只切掉前两段
-            shutil.move(str(candidate), str(conversations_root(settings) / candidate.name.split("-", 2)[2]))
-    _refresh_project_meta(project_id, settings)
-    return True
+    with _lock:
+        if get_project(project_id, settings) is not None:
+            return False
+        trash_projects = trash_root(settings) / "projects"
+        trashed: list[Path] = []
+        if trash_projects.is_dir():
+            for entry in trash_projects.iterdir():
+                if not entry.is_dir():
+                    continue
+                m = _TRASH_NAME_RE.fullmatch(entry.name)
+                if m and m.group(1) == project_id:
+                    trashed.append(entry)
+        trashed.sort(key=lambda p: p.name, reverse=True)
+        if not trashed:
+            return False
+        shutil.move(str(trashed[0]), str(projects_root(settings) / project_id))
+        trash_convs = trash_root(settings) / "conversations"
+        if trash_convs.is_dir():
+            for candidate in sorted(trash_convs.iterdir(), key=lambda p: p.name, reverse=True):
+                if not candidate.is_dir():
+                    continue
+                m = _TRASH_NAME_RE.fullmatch(candidate.name)
+                if not m:
+                    continue
+                conv_id = m.group(1)
+                if not _valid_id(conv_id):
+                    continue
+                meta = _read_json(candidate / "meta.json")
+                if meta is None or str(meta.get("project_id") or "") != project_id:
+                    continue
+                if meta.get("id") and str(meta.get("id")) != conv_id:
+                    continue
+                dest = conversations_root(settings) / conv_id
+                if dest.exists():
+                    continue
+                shutil.move(str(candidate), str(dest))
+        _refresh_project_meta(project_id, settings)
+        return True
 
 
 # ---------------- Conversation CRUD ----------------
@@ -304,22 +355,24 @@ def put_conversation(
         "title": str(conversation.get("title") or "")[:120],
         "updated_at": float(conversation.get("updated_at") or _now_ts()),
     }
-    root = conversations_root(settings) / cid
-    _atomic_write(root / "conversation.json", payload)
-    _atomic_write(root / "meta.json", json.dumps(meta, ensure_ascii=False))
-    _refresh_project_meta(pid, settings)
-    return meta
+    with _lock:
+        root = conversations_root(settings) / cid
+        _atomic_write(root / "conversation.json", payload)
+        _atomic_write(root / "meta.json", json.dumps(meta, ensure_ascii=False))
+        _refresh_project_meta(pid, settings)
+        return meta
 
 
 def delete_conversation(conversation_id: str, settings: Any | None = None) -> bool | None:
     """删对话并同步所属工程 count;None=非法 id;幂等成功。"""
     if not _valid_id(conversation_id):
         return None
-    meta = _read_json(conversations_root(settings) / conversation_id / "meta.json")
-    shutil.rmtree(conversations_root(settings) / conversation_id, ignore_errors=True)
-    if meta is not None:
-        _refresh_project_meta(str(meta.get("project_id") or ""), settings)
-    return True
+    with _lock:
+        meta = _read_json(conversations_root(settings) / conversation_id / "meta.json")
+        shutil.rmtree(conversations_root(settings) / conversation_id, ignore_errors=True)
+        if meta is not None:
+            _refresh_project_meta(str(meta.get("project_id") or ""), settings)
+        return True
 
 
 # ---------------- 旧 sessions → 新结构迁移 ----------------

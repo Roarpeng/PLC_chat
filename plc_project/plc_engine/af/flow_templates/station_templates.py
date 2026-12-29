@@ -14,6 +14,7 @@ from .base import (
     HookSlotSpec,
     NameMatchRule,
     ParamField,
+    preserve_user_step_splices,
     registry,
 )
 from .pick_place import (
@@ -64,38 +65,180 @@ def _wire_station_to_scheduler(
     *,
     relation_prefix: str = "调度控制",
 ) -> dict[str, str]:
-    """Attach Sched_Req / Sched_Done links between an existing process scheduler station and new station(s)."""
+    """Attach Sched_Req / Sched_Done links, handshakes, and dispatch steps between ST00 and station(s)."""
     if not target_instances:
         return files
     ws = Workspace.from_files(files)
-    sched_sid = next((sid for sid, st in ws.stations.items() if st.role == "process"), "")
-    if not sched_sid or sched_sid not in ws.station_files:
-        return files
-    first_inst = target_instances[0]
-    if first_inst not in ws.station_files or ws.station_files[first_inst] == ws.station_files[sched_sid]:
-        return files
-
     out_files = dict(files)
     cell = yaml.safe_load(out_files["cell.yaml"])
-    sched_path = ws.station_files[sched_sid]
+    sched_sid = next((sid for sid, st in ws.stations.items() if st.role == "process"), "")
+    if not sched_sid or sched_sid not in ws.station_files:
+        used_ids = set(ws.stations.keys()) | set(ws.station_types.values())
+        used_nums = {int(n) for n in (cell.get("stations") or {}).keys()}
+        sched_sid = "ST00" if "ST00" not in used_ids else _alloc_station_id("ST", 10, used_ids)
+        sched_num = 0 if 0 not in used_nums else _alloc_station_number(10, used_nums)
+        cell.setdefault("stations", {})[sched_num] = "单元调度节点"
+        sched_path = f"stations/{sched_sid}.yaml"
+        sched_doc: dict[str, Any] = {
+            "schema": "station/1",
+            "station": sched_sid,
+            "number": sched_num,
+            "name": "单元调度节点",
+            "region": "R1",
+            "role": "process",
+            "ports": {},
+            "steps": [{"step": 0, "name": "调度待命", "when": []}],
+            "initial_step": 0,
+            "fault_step": 999,
+        }
+    else:
+        sched_path = ws.station_files[sched_sid]
+        sched_doc = yaml.safe_load(out_files[sched_path])
+
+    first_inst = target_instances[0]
+    if first_inst not in ws.station_files or ws.station_files[first_inst] == sched_path:
+        return files
+
     st_path = ws.station_files[first_inst]
-    sched_doc = yaml.safe_load(out_files[sched_path])
     st_doc = yaml.safe_load(out_files[st_path])
 
     st_ports = st_doc.setdefault("ports", {})
-    st_ports.setdefault("Sched_Req", {"direction": "in", "type": "Bool", "category": "command", "label": "调度启动请求"})
-    st_ports.setdefault("Sched_Done", {"direction": "out", "type": "Bool", "category": "feedback", "label": "调度执行完成"})
+    st_ports["Sched_Req"] = {"direction": "in", "type": "Bool", "category": "command", "label": "调度启动请求"}
+    st_ports["Sched_Done"] = {"direction": "out", "type": "Bool", "category": "feedback", "label": "调度执行完成"}
+
+    # Wire target station Step 0 and Done step(s) for 4-phase Sched_Req / Sched_Done handshake
+    st_steps = list(st_doc.get("steps") or [])
+    st_fault = int(st_doc.get("fault_step", 999))
+    st_s0 = next((s for s in st_steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
+    if st_s0 is not None:
+        s0_do = list(st_s0.get("do") or [])
+        if not any(isinstance(x, dict) and x.get("set") == "Port.Sched_Done" for x in s0_do):
+            s0_do.append({"set": "Port.Sched_Done", "value": False})
+        st_s0["do"] = s0_do
+        if st_s0.get("next") is not None:
+            old_w = str(st_s0.get("wait") or "").strip()
+            if "Port.Sched_Req" not in old_w:
+                if not old_w or old_w.upper() in {"TRUE", "HOST.START"}:
+                    st_s0["wait"] = "Port.Sched_Req"
+                else:
+                    st_s0["wait"] = f"Port.Sched_Req AND ({old_w})"
+        elif st_s0.get("when"):
+            for h in st_s0["when"]:
+                if isinstance(h, dict) and h.get("goto") not in (None, 0, st_fault):
+                    old_if = str(h.get("if") or "").strip()
+                    if "Port.Sched_Req" not in old_if:
+                        if not old_if or old_if.upper() in {"TRUE", "HOST.START"}:
+                            h["if"] = "Port.Sched_Req"
+                        else:
+                            h["if"] = f"Port.Sched_Req AND ({old_if})"
+    for s in st_steps:
+        if not isinstance(s, dict):
+            continue
+        sno = int(s.get("step", -1))
+        if sno != 0 and sno != st_fault and s.get("next") == 0:
+            s_do = list(s.get("do") or [])
+            if not any(isinstance(x, dict) and x.get("set") == "Port.Sched_Done" for x in s_do):
+                s_do.append({"set": "Port.Sched_Done", "value": True})
+            s["do"] = s_do
+            old_w = str(s.get("wait") or "").strip()
+            if "NOT Port.Sched_Req" not in old_w:
+                s["wait"] = f"({old_w}) AND NOT Port.Sched_Req" if (old_w and old_w.upper() != "TRUE") else "NOT Port.Sched_Req"
+            s_then = list(s.get("then") or [])
+            if not any(isinstance(x, dict) and x.get("set") == "Port.Sched_Done" for x in s_then):
+                s_then.append({"set": "Port.Sched_Done", "value": False})
+            s["then"] = s_then
+    st_s999 = next((s for s in st_steps if isinstance(s, dict) and int(s.get("step", -1)) == st_fault), None)
+    if st_s999 is not None:
+        s999_do = list(st_s999.get("do") or [])
+        if not any(isinstance(x, dict) and x.get("set") == "Port.Sched_Done" for x in s999_do):
+            s999_do.append({"set": "Port.Sched_Done", "value": False})
+        st_s999["do"] = s999_do
+    st_doc["steps"] = st_steps
 
     sched_ports = sched_doc.setdefault("ports", {})
     links = cell.setdefault("links", {})
+    handshakes = cell.setdefault("handshakes", {})
+    sched_steps = list(sched_doc.get("steps") or [])
+    if len(sched_steps) == 1 and sched_steps[0].get("wait") == "FALSE":
+        sched_steps = [{"step": 0, "name": "调度待命", "when": []}]
+    used_nos = {int(s["step"]) for s in sched_steps if isinstance(s, dict) and "step" in s}
+
+    def _alloc_sched_step(start: int) -> int:
+        cand = start
+        while cand in used_nos or cand == 999:
+            cand += 1
+        used_nos.add(cand)
+        return cand
+
+    sched_s0 = next((s for s in sched_steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
+    if sched_s0 is None:
+        sched_s0 = {"step": 0, "name": "调度待命", "when": []}
+        sched_steps.insert(0, sched_s0)
+        used_nos.add(0)
+    s0_do = list(sched_s0.get("do") or [])
+    s0_when = list(sched_s0.get("when") or [])
+
+    new_pairs: list[tuple[int, int]] = []
     for inst_id in target_instances:
         req_p = f"{inst_id}_Sched_Req"
         done_p = f"{inst_id}_Sched_Done"
         sched_ports.setdefault(req_p, {"direction": "out", "type": "Bool", "category": "command", "label": f"{inst_id} 启动请求"})
         sched_ports.setdefault(done_p, {"direction": "in", "type": "Bool", "category": "feedback", "label": f"{inst_id} 执行完成"})
         rel = f"{relation_prefix}_{inst_id}"
-        _upsert_link(links, f"L_Sched_{inst_id}_Req", source=f"{sched_sid}.{req_p}", target=f"{inst_id}.Sched_Req", relation=rel, role="request")
-        _upsert_link(links, f"L_Sched_{inst_id}_Done", source=f"{inst_id}.Sched_Done", target=f"{sched_sid}.{done_p}", relation=rel, role="ack")
+        req_lid = _upsert_link(links, f"L_Sched_{inst_id}_Req", source=f"{sched_sid}.{req_p}", target=f"{inst_id}.Sched_Req", relation=rel, role="request")
+        ack_lid = _upsert_link(links, f"L_Sched_{inst_id}_Done", source=f"{inst_id}.Sched_Done", target=f"{sched_sid}.{done_p}", relation=rel, role="ack")
+        handshakes[f"HS_Sched_{inst_id}"] = {"relation": rel, "request": req_lid, "ack": ack_lid}
+
+        s_req = _alloc_sched_step(10 + len(new_pairs) * 10)
+        s_clr = _alloc_sched_step(s_req + 1)
+        new_pairs.append((s_req, s_clr))
+        s0_do.append({"set": f"Port.{req_p}", "value": False})
+        sched_steps.append({
+            "step": s_req,
+            "name": f"调度启动 {inst_id}",
+            "do": [{"set": f"Port.{req_p}", "value": True}],
+            "wait": f"Port.{done_p}",
+            "then": [{"set": f"Port.{req_p}", "value": False}],
+            "next": s_clr,
+        })
+        sched_steps.append({
+            "step": s_clr,
+            "name": f"等待 {inst_id} 完成复位",
+            "wait": f"NOT Port.{done_p}",
+            "next": 0,
+        })
+
+    # Chain all new_pairs sequentially and link from ST00 step 0
+    for idx_p in range(len(new_pairs) - 1):
+        _req_s, clr_s = new_pairs[idx_p]
+        next_req_s, _ = new_pairs[idx_p + 1]
+        for s in sched_steps:
+            if isinstance(s, dict) and s.get("step") == clr_s:
+                s["next"] = next_req_s
+                break
+    if new_pairs:
+        first_new = new_pairs[0][0]
+        last_clr = new_pairs[-1][1]
+        tail = next((s for s in sched_steps if isinstance(s, dict) and int(s.get("step", -1)) != 0 and s.get("next") == 0 and s.get("step") not in {c for _, c in new_pairs}), None)
+        if tail is not None:
+            tail["next"] = first_new
+        elif not any(isinstance(h, dict) and "Host.Start" in str(h.get("if") or "") for h in s0_when):
+            s0_when.append({"if": "Host.Start", "goto": first_new})
+        else:
+            s0_when.append({"if": "Host.Start", "goto": first_new})
+        sched_s0["do"] = s0_do
+        sched_s0["when"] = s0_when
+        for s in sched_steps:
+            if isinstance(s, dict) and s.get("step") == last_clr:
+                s["next"] = 0
+                break
+    if not any(isinstance(s, dict) and int(s.get("step", -1)) == 999 for s in sched_steps):
+        sched_steps.append({
+            "step": 999,
+            "name": "安全故障与复位",
+            "when": [{"if": "Host.Reset AND NOT Alarm.Active", "goto": 0}],
+        })
+    sched_doc["steps"] = sorted(sched_steps, key=lambda item: int(item["step"]))
 
     out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
     out_files[st_path] = yaml.safe_dump(st_doc, allow_unicode=True, sort_keys=False)
@@ -444,6 +587,8 @@ class StandardPickPlaceStationTemplate:
         pick_hooks = {k: v for k, v in eff_hooks.items() if k in {"on_pre_pick", "on_grip_fail", "on_post_pick"}}
         place_hooks = {k: v for k, v in eff_hooks.items() if k in {"on_pre_place", "on_release_fail", "on_post_place"}}
 
+        # Pick + Place combined require 2 * count subflow sequences on Hand
+        min_hand_base = max(100, ((count * 2 + 2) * 10 + 99) // 100 * 100)
         out_files = STANDARD_PICK_TEMPLATE.instantiate(
             out_files,
             project_name,
@@ -454,6 +599,7 @@ class StandardPickPlaceStationTemplate:
             profile=eff_profile,
             params=eff_params,
             hooks=pick_hooks,
+            min_hand_seq_base=min_hand_base,
         )
         out_files = STANDARD_PLACE_TEMPLATE.instantiate(
             out_files,
@@ -465,6 +611,7 @@ class StandardPickPlaceStationTemplate:
             profile=eff_profile,
             params=eff_params,
             hooks=place_hooks,
+            min_hand_seq_base=min_hand_base,
         )
 
         if wire_to_scheduler:
@@ -783,40 +930,67 @@ class StandardGeneralWorkStationTemplate:
                     return cand
                 idx += 1
 
-        # Keep non-template devices; manage PartPresent, Fixture, WorkOk cleanly
+        # Keep non-template devices; preserve metadata & params on PartPresent, Fixture, WorkOk
+        saved_devs: dict[str, dict[str, Any]] = {}
+        saved_inst_devs: dict[str, dict[str, dict[str, Any]]] = {}
         for managed in ("PartPresent", "Fixture", "WorkOk"):
-            devices.pop(managed, None)
+            old_dev = devices.pop(managed, None)
+            if isinstance(old_dev, dict):
+                saved_devs[managed] = copy.deepcopy(old_dev)
             for inst in instances:
                 if isinstance(inst, dict):
+                    iid = str(inst.get("id") or "")
                     (inst.get("io") or {}).pop(managed, None)
-                    (inst.get("devices") or {}).pop(managed, None)
+                    old_idv = (inst.get("devices") or {}).pop(managed, None)
+                    if iid and isinstance(old_idv, dict):
+                        saved_inst_devs.setdefault(iid, {})[managed] = copy.deepcopy(old_idv)
+
+        def _restore_dev(dev_name: str, spec: dict[str, Any]) -> dict[str, Any]:
+            old = saved_devs.get(dev_name)
+            if not old:
+                return spec
+            for k in ("device_id", "location", "component", "label", "params"):
+                if old.get(k):
+                    spec[k] = copy.deepcopy(old[k])
+            return spec
+
+        def _restore_inst_dev(iid: str, dev_name: str, prefix: str, loc_fallback: str, comp_name: str) -> dict[str, Any]:
+            old_idv = saved_inst_devs.get(iid, {}).get(dev_name) or {}
+            dev_id = str(old_idv.get("device_id") or "")
+            if not dev_id:
+                dev_id = _next_dev_id(iid, prefix)
+            else:
+                dev_ids.add(dev_id)
+            return {
+                "device_id": dev_id,
+                "location": str(old_idv.get("location") or loc_fallback),
+                "component": str(old_idv.get("component") or comp_name),
+            }
 
         if profile.get("has_part_sensor", True):
             if multi_instance:
-                devices["PartPresent"] = {"driver": "digital_sensor", "label": "工件到位检测", "component": comp_work}
+                devices["PartPresent"] = _restore_dev("PartPresent", {"driver": "digital_sensor", "label": "工件到位检测", "component": comp_work})
                 for inst in instances:
                     iid, inum = str(inst["id"]), int(inst["number"])
                     sig = _safe_ident(f"{iid}_PartPresent_In", iid, used_sigs)
                     _ensure_signal(cell, sig, dir_="I", st_num=inum, component=comp_work, label=f"{iid} 工件到位传感", owner_station=None)
                     inst.setdefault("io", {})["PartPresent"] = {"i_bRaw": sig}
-                    inst.setdefault("devices", {})["PartPresent"] = {
-                        "device_id": _next_dev_id(iid, "BG"),
-                        "location": str(inst.get("location") or inst.get("name") or iid),
-                        "component": comp_work,
-                    }
+                    inst.setdefault("devices", {})["PartPresent"] = _restore_inst_dev(
+                        iid, "PartPresent", "BG", str(inst.get("location") or inst.get("name") or iid), comp_work
+                    )
             else:
                 sig = _safe_ident(f"{st_id}_PartPresent_In", st_id, used_sigs)
                 _ensure_signal(cell, sig, dir_="I", st_num=st_num, component=comp_work, label=f"{st_id} 工件到位传感", owner_station=None)
-                devices["PartPresent"] = {
+                devices["PartPresent"] = _restore_dev("PartPresent", {
                     "driver": "digital_sensor",
                     "label": "工件到位检测",
                     "component": comp_work,
                     "io": {"i_bRaw": sig},
-                }
+                })
 
         if profile.get("has_fixture", True):
             if multi_instance:
-                devices["Fixture"] = {"driver": "actuator_2pos", "label": "定位夹紧气缸", "component": comp_work}
+                devices["Fixture"] = _restore_dev("Fixture", {"driver": "actuator_2pos", "label": "定位夹紧气缸", "component": comp_work})
                 for inst in instances:
                     iid, inum = str(inst["id"]), int(inst["number"])
                     owner_inst = iid if (multi_station or len(instances) > 1) else None
@@ -829,11 +1003,9 @@ class StandardGeneralWorkStationTemplate:
                     _ensure_signal(cell, q_a, dir_="Q", st_num=inum, component=comp_work, label=f"{iid} 夹紧阀", owner_station=owner_inst)
                     _ensure_signal(cell, q_b, dir_="Q", st_num=inum, component=comp_work, label=f"{iid} 松开阀", owner_station=owner_inst)
                     inst.setdefault("io", {})["Fixture"] = {"i_bAtA": s_a, "i_bAtB": s_b, "o_qA": q_a, "o_qB": q_b}
-                    inst.setdefault("devices", {})["Fixture"] = {
-                        "device_id": _next_dev_id(iid, "FX"),
-                        "location": str(inst.get("location") or inst.get("name") or iid),
-                        "component": comp_work,
-                    }
+                    inst.setdefault("devices", {})["Fixture"] = _restore_inst_dev(
+                        iid, "Fixture", "FX", str(inst.get("location") or inst.get("name") or iid), comp_work
+                    )
             else:
                 owner = st_id if multi_station else None
                 s_a = _safe_ident(f"{st_id}_Fix_AtA", st_id, used_sigs)
@@ -844,35 +1016,33 @@ class StandardGeneralWorkStationTemplate:
                 _ensure_signal(cell, s_b, dir_="I", st_num=st_num, component=comp_work, label=f"{st_id} 松开到位", owner_station=None)
                 _ensure_signal(cell, q_a, dir_="Q", st_num=st_num, component=comp_work, label=f"{st_id} 夹紧阀", owner_station=owner)
                 _ensure_signal(cell, q_b, dir_="Q", st_num=st_num, component=comp_work, label=f"{st_id} 松开阀", owner_station=owner)
-                devices["Fixture"] = {
+                devices["Fixture"] = _restore_dev("Fixture", {
                     "driver": "actuator_2pos",
                     "label": "定位夹紧气缸",
                     "component": comp_work,
                     "io": {"i_bAtA": s_a, "i_bAtB": s_b, "o_qA": q_a, "o_qB": q_b},
-                }
+                })
 
         if profile.get("has_result_ok", False):
             if multi_instance:
-                devices["WorkOk"] = {"driver": "digital_sensor", "label": "作业结果合格信号", "component": comp_work}
+                devices["WorkOk"] = _restore_dev("WorkOk", {"driver": "digital_sensor", "label": "作业结果合格信号", "component": comp_work})
                 for inst in instances:
                     iid, inum = str(inst["id"]), int(inst["number"])
                     sig = _safe_ident(f"{iid}_WorkOk_In", iid, used_sigs)
                     _ensure_signal(cell, sig, dir_="I", st_num=inum, component=comp_work, label=f"{iid} 作业合格OK反馈", owner_station=None)
                     inst.setdefault("io", {})["WorkOk"] = {"i_bRaw": sig}
-                    inst.setdefault("devices", {})["WorkOk"] = {
-                        "device_id": _next_dev_id(iid, "OK"),
-                        "location": str(inst.get("location") or inst.get("name") or iid),
-                        "component": comp_work,
-                    }
+                    inst.setdefault("devices", {})["WorkOk"] = _restore_inst_dev(
+                        iid, "WorkOk", "OK", str(inst.get("location") or inst.get("name") or iid), comp_work
+                    )
             else:
                 sig = _safe_ident(f"{st_id}_WorkOk_In", st_id, used_sigs)
                 _ensure_signal(cell, sig, dir_="I", st_num=st_num, component=comp_work, label=f"{st_id} 作业合格OK反馈", owner_station=None)
-                devices["WorkOk"] = {
+                devices["WorkOk"] = _restore_dev("WorkOk", {
                     "driver": "digital_sensor",
                     "label": "作业结果合格信号",
                     "component": comp_work,
                     "io": {"i_bRaw": sig},
-                }
+                })
 
         station_doc["devices"] = devices
         return comp_work
@@ -1123,13 +1293,19 @@ class StandardGeneralWorkStationTemplate:
                 "detached": False,
             }
         ]
+        station_owners: dict[int, str] = (
+            {int(s.number): sid for sid, s in existing_ws.stations.items()} if existing_ws else {}
+        )
+        if count > 1:
+            for inst in station_doc.get("instances") or []:
+                if isinstance(inst, dict) and inst.get("id") and inst.get("number") is not None:
+                    station_owners[int(inst["number"])] = str(inst["id"])
+        else:
+            station_owners[int(st_num)] = st_key
+        if len(station_owners) > 1:
+            _set_outputs_owner(cell, station_owners)
         out_files[st_path] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
         out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
-        ws_after = Workspace.from_files(out_files)
-        if len(ws_after.stations) > 1:
-            station_owners = {int(st_spec.number): sid for sid, st_spec in ws_after.stations.items()}
-            _set_outputs_owner(cell, station_owners)
-            out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
         if wire_to_scheduler:
             out_files = _wire_station_to_scheduler(out_files, target_instances)
         Workspace.from_files(out_files)
@@ -1195,11 +1371,13 @@ class StandardGeneralWorkStationTemplate:
             include_fault=not attached,
             return_step=0 if attached else None,
         )
+        orig_steps = list(st_doc.get("steps") or [])
         preserved = [
             s
-            for s in (st_doc.get("steps") or [])
+            for s in orig_steps
             if not (int(s_lo) <= int(s.get("step", -1)) <= int(s_hi)) and (attached or int(s.get("step", -1)) != 999)
         ]
+        preserve_user_step_splices(orig_steps, new_steps, preserved)
         st_doc["steps"] = sorted([*preserved, *new_steps], key=lambda item: int(item["step"]))
         target["locked_steps"] = new_locked
         target["profile"] = eff_profile
@@ -1215,7 +1393,7 @@ class StandardGeneralWorkStationTemplate:
 
 
 class CustomStationTemplate:
-    """User-defined reusable station template wrapping a built-in base template with saved defaults."""
+    """User-defined reusable station template wrapping a base template or full station_snapshot."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
         self.id = str(spec["id"])
@@ -1228,7 +1406,7 @@ class CustomStationTemplate:
         self.catalog_visible = True
         self.is_custom = True
 
-        base = registry.get(self.base_template_id) or STANDARD_PICK_PLACE_STATION_TEMPLATE
+        base = registry.get(self.base_template_id) or STANDARD_GENERAL_WORK_STATION_TEMPLATE
         self._base = base
         self.roles = base.roles
         self.capabilities = base.capabilities
@@ -1242,6 +1420,11 @@ class CustomStationTemplate:
         self._saved_profile = dict(spec.get("default_profile") or {})
         self._saved_params = dict(spec.get("default_params") or {})
         self._saved_hooks = copy.deepcopy(spec.get("default_hooks") or {})
+        self.station_snapshot: dict[str, Any] | None = (
+            copy.deepcopy(spec["station_snapshot"])
+            if isinstance(spec.get("station_snapshot"), dict)
+            else None
+        )
 
     def default_profile(self) -> dict[str, Any]:
         return _merge_profile(self._base.default_profile(), self._saved_profile)
@@ -1273,6 +1456,8 @@ class CustomStationTemplate:
             "hooks": [h.to_dict() for h in self.hooks],
             "default_profile": self.default_profile(),
             "default_params": self.default_params(),
+            "has_snapshot": bool(self.station_snapshot),
+            **({"station_snapshot": copy.deepcopy(self.station_snapshot)} if self.station_snapshot else {}),
         }
 
     def preview(
@@ -1285,11 +1470,357 @@ class CustomStationTemplate:
     ) -> dict[str, Any]:
         eff_profile = _merge_profile(self.default_profile(), profile)
         eff_params = _merge_params(self.default_params(), params)
+        if self.station_snapshot:
+            snap = self.station_snapshot
+            snap_steps = [
+                {
+                    "step": int(s["step"]),
+                    "name": str(s.get("name") or f"步骤 {s['step']}"),
+                    "requirement": str(s.get("requirement") or ""),
+                    "locked": False,
+                    "timeout_ms": s.get("timeout_ms"),
+                }
+                for s in (snap.get("steps") or [])
+                if isinstance(s, dict) and int(s.get("step", -1)) != int(snap.get("fault_step", 999))
+            ]
+            return {
+                "template_id": self.id,
+                "template_name": self.name,
+                "short_badge": self.short_badge,
+                "version": self.version,
+                "name": (name or "").strip() or self.name,
+                "mode": mode,
+                "profile": eff_profile,
+                "params": eff_params,
+                "locked_steps": [],
+                "station_io_count": len(snap.get("signals") or {}),
+                "hand_io_count": 0,
+                "handshake_ports": len(snap.get("ports") or {}),
+                "steps": snap_steps,
+            }
         res = self._base.preview(name=name or self.name, mode=mode, profile=eff_profile, params=eff_params)
         res["template_id"] = self.id
         res["template_name"] = self.name
         res["short_badge"] = self.short_badge
         return res
+
+    @staticmethod
+    def _remap_text(text: str, src_prefixes: list[str], target_sid: str, sig_remap: dict[str, str], comp_remap: dict[str, str]) -> str:
+        out = text
+        for orig_sig, new_sig in sorted(sig_remap.items(), key=lambda kv: len(kv[0]), reverse=True):
+            out = re.sub(rf"\bIO\.{re.escape(orig_sig)}\b", f"IO.{new_sig}", out)
+        for orig_comp, new_comp in sorted(comp_remap.items(), key=lambda kv: len(kv[0]), reverse=True):
+            out = out.replace(orig_comp, new_comp)
+        return out
+
+    def _remap_stmts(
+        self,
+        stmts: list[dict[str, Any]],
+        src_prefixes: list[str],
+        target_sid: str,
+        sig_remap: dict[str, str],
+        comp_remap: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for s in stmts:
+            if not isinstance(s, dict):
+                continue
+            ns = copy.deepcopy(s)
+            if isinstance(ns.get("value"), str):
+                ns["value"] = self._remap_text(ns["value"], src_prefixes, target_sid, sig_remap, comp_remap)
+            if isinstance(ns.get("if"), str):
+                ns["if"] = self._remap_text(ns["if"], src_prefixes, target_sid, sig_remap, comp_remap)
+            if isinstance(ns.get("do"), list):
+                ns["do"] = self._remap_stmts(ns["do"], src_prefixes, target_sid, sig_remap, comp_remap)
+            out.append(ns)
+        return out
+
+    def _remap_handlers(
+        self,
+        handlers: list[dict[str, Any]],
+        src_prefixes: list[str],
+        target_sid: str,
+        sig_remap: dict[str, str],
+        comp_remap: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for h in handlers:
+            if not isinstance(h, dict):
+                continue
+            nh = copy.deepcopy(h)
+            if isinstance(nh.get("if"), str):
+                nh["if"] = self._remap_text(nh["if"], src_prefixes, target_sid, sig_remap, comp_remap)
+            if isinstance(nh.get("do"), list):
+                nh["do"] = self._remap_stmts(nh["do"], src_prefixes, target_sid, sig_remap, comp_remap)
+            if isinstance(nh.get("alarm"), dict) and nh["alarm"].get("component"):
+                c = str(nh["alarm"]["component"])
+                nh["alarm"]["component"] = comp_remap.get(c, c)
+            out.append(nh)
+        return out
+
+    def _instantiate_from_snapshot(
+        self,
+        files: dict[str, str],
+        project_name: str,
+        *,
+        name: str = "",
+        mode: str = "station_only",
+        station_id: str = "",
+        profile: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        hooks: dict[str, dict[str, Any]] | None = None,
+        instance_count: int = 1,
+        wire_to_scheduler: bool = False,
+    ) -> dict[str, str]:
+        assert self.station_snapshot is not None
+        snap = copy.deepcopy(self.station_snapshot)
+        out_files = dict(files)
+        if not out_files or "af-driver-registry.yaml" not in out_files:
+            out_files["af-driver-registry.yaml"] = _default_registry_text()
+
+        cell = yaml.safe_load(out_files["cell.yaml"]) if "cell.yaml" in out_files else _base_cell(project_name)
+        problems = cell.setdefault("problems", {})
+        for k, v in {**COMMON_PROBLEMS, **dict(snap.get("problems") or {})}.items():
+            problems.setdefault(k, int(v))
+
+        existing_ws = Workspace.from_files(out_files) if "cell.yaml" in out_files and any(k.startswith("stations/") for k in out_files) else None
+        used_ids: set[str] = set(existing_ws.stations.keys()) | set(existing_ws.station_types.values()) if existing_ws else set()
+        used_nums: set[int] = {int(n) for n in (cell.get("stations") or {}).keys()}
+        used_sigs: set[str] = set((cell.get("signals") or {}).keys())
+        used_dev_ids: set[str] = set()
+        if existing_ws:
+            for st in existing_ws.stations.values():
+                for d in st.devices.values():
+                    for did in (d.device_id if isinstance(d.device_id, tuple) else (d.device_id,)):
+                        if did:
+                            used_dev_ids.add(str(did))
+
+        st_label = (name or "").strip() or self.name
+        if mode == "attach_existing" and station_id.strip() and existing_ws and station_id.strip() in existing_ws.station_files:
+            st_id = station_id.strip()
+            st_path = existing_ws.station_files[st_id]
+            existing_doc = yaml.safe_load(out_files[st_path]) or {}
+            st_num = int(existing_doc["number"])
+            st_label = (name or "").strip() or str(existing_doc.get("name") or self.name)
+        else:
+            req_sid = station_id.strip()
+            st_id = req_sid if (req_sid and req_sid not in used_ids) else _alloc_station_id("ST", 1, used_ids)
+            used_ids.add(st_id)
+            st_num = _alloc_station_number(1, used_nums)
+            used_nums.add(st_num)
+            cell.setdefault("stations", {})[st_num] = st_label
+            st_path = f"stations/{st_id}.yaml"
+
+        src_prefixes = [str(p) for p in dict.fromkeys([snap.get("source_station"), snap.get("source_key")]) if p]
+
+        # Remap components
+        comp_remap: dict[str, str] = {}
+        snap_comps = dict(snap.get("components") or {})
+        for orig_comp, cspec in snap_comps.items():
+            new_comp = orig_comp
+            for pfx in src_prefixes:
+                if orig_comp.startswith(f"{pfx}_"):
+                    new_comp = f"{st_id}_{orig_comp[len(pfx) + 1:]}"
+                    break
+            comp_remap[orig_comp] = new_comp
+            if new_comp not in cell.setdefault("components", {}):
+                raw_st = cspec.get("station", st_num) if isinstance(cspec, dict) else st_num
+                target_st: int | str = "self" if raw_st == "self" else st_num
+                used_comp_nos = {
+                    int(c["number"])
+                    for c in cell["components"].values()
+                    if isinstance(c, dict) and c.get("station") == target_st and c.get("number") is not None
+                }
+                pref_no = int(cspec.get("number", 1)) if isinstance(cspec, dict) else 1
+                comp_no = pref_no if pref_no not in used_comp_nos else ((max(used_comp_nos) if used_comp_nos else 0) + 1)
+                cell["components"][new_comp] = {"station": target_st, "number": comp_no}
+
+        # Collect existing addresses/tag_names to avoid collisions
+        used_addrs = {
+            str(s.get("address") or "").strip().upper()
+            for s in (cell.get("signals") or {}).values()
+            if isinstance(s, dict) and str(s.get("address") or "").strip()
+        }
+        used_tags = {
+            str(s.get("tag_name") or "").strip()
+            for s in (cell.get("signals") or {}).values()
+            if isinstance(s, dict) and str(s.get("tag_name") or "").strip()
+        }
+
+        # Remap signals
+        sig_remap: dict[str, str] = {}
+        for orig_sig, sspec in (snap.get("signals") or {}).items():
+            if not isinstance(sspec, dict):
+                continue
+            cand = orig_sig
+            matched_pfx = False
+            for pfx in src_prefixes:
+                if orig_sig.startswith(f"{pfx}_"):
+                    cand = f"{st_id}_{orig_sig[len(pfx) + 1:]}"
+                    matched_pfx = True
+                    break
+            if not matched_pfx and orig_sig in used_sigs:
+                cand = f"{st_id}_{orig_sig}"
+            new_sig = _safe_ident(cand, st_id, used_sigs)
+            sig_remap[orig_sig] = new_sig
+            orig_comp = str(sspec.get("component") or "")
+            new_comp = comp_remap.get(orig_comp, orig_comp)
+            if new_comp and new_comp not in cell["components"]:
+                _ensure_component(cell, new_comp, st_num)
+            new_label = str(sspec.get("label") or orig_sig)
+            for pfx in src_prefixes:
+                new_label = new_label.replace(pfx, st_id)
+            new_sig_doc: dict[str, Any] = {
+                "dir": sspec.get("dir", "I"),
+                "type": sspec.get("type", "Bool"),
+                "station": st_num,
+                "component": new_comp,
+                "label": new_label,
+            }
+            if sspec.get("dir") == "Q":
+                new_sig_doc["owner_station"] = st_id
+            if sspec.get("manual_only"):
+                new_sig_doc["manual_only"] = True
+            addr = str(sspec.get("address") or "").strip()
+            if addr and addr.upper() not in used_addrs:
+                new_sig_doc["address"] = addr
+                used_addrs.add(addr.upper())
+            tag = str(sspec.get("tag_name") or "").strip()
+            if tag and tag not in used_tags:
+                new_sig_doc["tag_name"] = tag
+                used_tags.add(tag)
+            cell.setdefault("signals", {})[new_sig] = new_sig_doc
+
+        # Remap devices
+        devices_out: dict[str, Any] = {}
+        for dname, dspec in (snap.get("devices") or {}).items():
+            if not isinstance(dspec, dict):
+                continue
+            nd = copy.deepcopy(dspec)
+            if nd.get("component"):
+                nd["component"] = comp_remap.get(str(nd["component"]), str(nd["component"]))
+            if nd.get("device_id"):
+                if isinstance(nd["device_id"], list):
+                    nd["device_id"] = [
+                        f"{st_id}-{x}" if str(x) in used_dev_ids else str(x)
+                        for x in nd["device_id"]
+                    ]
+                elif str(nd["device_id"]) in used_dev_ids:
+                    nd["device_id"] = f"{st_id}-{nd['device_id']}"
+            io_val = nd.get("io")
+            if isinstance(io_val, dict):
+                nd["io"] = {
+                    pk: (sig_remap[pv] if isinstance(pv, str) and pv in sig_remap else pv)
+                    for pk, pv in io_val.items()
+                }
+            elif isinstance(io_val, list):
+                nd["io"] = [
+                    {
+                        pk: (sig_remap[pv] if isinstance(pv, str) and pv in sig_remap else pv)
+                        for pk, pv in elem.items()
+                    }
+                    if isinstance(elem, dict) else elem
+                    for elem in io_val
+                ]
+            devices_out[dname] = nd
+
+        # Remap steps, guards, tool
+        steps_out: list[dict[str, Any]] = []
+        for s in snap.get("steps") or []:
+            if not isinstance(s, dict):
+                continue
+            ns = copy.deepcopy(s)
+            for field in ("wait", "stable", "after"):
+                if isinstance(ns.get(field), str):
+                    ns[field] = self._remap_text(ns[field], src_prefixes, st_id, sig_remap, comp_remap)
+            if isinstance(ns.get("do"), list):
+                ns["do"] = self._remap_stmts(ns["do"], src_prefixes, st_id, sig_remap, comp_remap)
+            if isinstance(ns.get("then"), list):
+                ns["then"] = self._remap_stmts(ns["then"], src_prefixes, st_id, sig_remap, comp_remap)
+            if isinstance(ns.get("when"), list):
+                ns["when"] = self._remap_handlers(ns["when"], src_prefixes, st_id, sig_remap, comp_remap)
+            if isinstance(ns.get("on_timeout"), dict) and isinstance(ns["on_timeout"].get("alarm"), dict):
+                ac = ns["on_timeout"]["alarm"].get("component")
+                if ac:
+                    ns["on_timeout"]["alarm"]["component"] = comp_remap.get(str(ac), str(ac))
+            steps_out.append(ns)
+
+        guards_out = self._remap_handlers(list(snap.get("guards") or []), src_prefixes, st_id, sig_remap, comp_remap)
+        ports_out = copy.deepcopy(snap.get("ports") or {})
+        for pspec in ports_out.values():
+            if isinstance(pspec, dict):
+                pspec.pop("id", None)
+                if not wire_to_scheduler and pspec.get("direction") == "in":
+                    pspec["optional"] = True
+
+        tool_out = copy.deepcopy(snap.get("tool"))
+        if isinstance(tool_out, dict):
+            if tool_out.get("signal") in sig_remap:
+                tool_out["signal"] = sig_remap[tool_out["signal"]]
+            if isinstance(tool_out.get("allow"), str):
+                tool_out["allow"] = self._remap_text(tool_out["allow"], src_prefixes, st_id, sig_remap, comp_remap)
+
+        eff_profile = _merge_profile(self.default_profile(), profile)
+        eff_params = _merge_params(self.default_params(), params)
+        eff_hooks = _merge_hooks(self.default_hooks(), hooks)
+        step_nos = [int(s["step"]) for s in steps_out if "step" in s]
+        min_s = min(step_nos) if step_nos else 0
+        max_s = max([n for n in step_nos if n != int(snap.get("fault_step", 999))], default=0)
+
+        station_doc: dict[str, Any] = {
+            "schema": "station/1",
+            "station": st_id,
+            "number": st_num,
+            "name": st_label,
+            "region": str(snap.get("region") or "R1"),
+            "role": str(snap.get("role") or "station"),
+            "devices": devices_out,
+            **({"vars": copy.deepcopy(snap["vars"])} if snap.get("vars") else {}),
+            "ports": ports_out,
+            **({"guards": guards_out} if guards_out else {}),
+            **({"sequences": copy.deepcopy(snap["sequences"])} if snap.get("sequences") else {}),
+            "steps": steps_out,
+            "initial_step": int(snap.get("initial_step", 0)),
+            "fault_step": int(snap.get("fault_step", 999)),
+            "flow_nodes": [
+                {
+                    "id": f"fn_custom_{st_id}",
+                    "template": self.base_template_id if registry.get(self.base_template_id) else "std.general_work_station",
+                    "custom_template_id": self.id,
+                    "version": self.version,
+                    "label": st_label,
+                    "role": "standalone",
+                    "peer_station": "",
+                    "peer_node_id": "",
+                    "sequence": "",
+                    "step_range": [min_s, max_s],
+                    "locked_steps": [],
+                    "profile": eff_profile,
+                    "params": eff_params,
+                    "hooks": eff_hooks,
+                    "detached": False,
+                }
+            ],
+        }
+        for opt_key in ("stop_step", "reset_step", "start_step", "hold_step", "suspend_step", "complete_step"):
+            if snap.get(opt_key) is not None:
+                station_doc[opt_key] = int(snap[opt_key])
+        if tool_out is not None:
+            station_doc["tool"] = tool_out
+
+        station_owners = {
+            **({int(s.number): sid for sid, s in existing_ws.stations.items()} if existing_ws else {}),
+            st_num: st_id,
+        }
+        if len(station_owners) > 1:
+            _set_outputs_owner(cell, station_owners)
+        out_files[st_path] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
+        out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
+        Workspace.from_files(out_files)
+        if wire_to_scheduler:
+            out_files = _wire_station_to_scheduler(out_files, [st_id])
+        Workspace.from_files(out_files)
+        return out_files
 
     def instantiate(
         self,
@@ -1306,10 +1837,23 @@ class CustomStationTemplate:
         instance_count: int = 1,
         wire_to_scheduler: bool = False,
     ) -> dict[str, str]:
+        if self.station_snapshot:
+            return self._instantiate_from_snapshot(
+                files,
+                project_name,
+                name=name,
+                mode=mode,
+                station_id=station_id,
+                profile=profile,
+                params=params,
+                hooks=hooks,
+                instance_count=instance_count,
+                wire_to_scheduler=wire_to_scheduler,
+            )
         eff_profile = _merge_profile(self.default_profile(), profile)
         eff_params = _merge_params(self.default_params(), params)
         eff_hooks = _merge_hooks(self.default_hooks(), hooks)
-        return self._base.instantiate(
+        out_files = self._base.instantiate(
             files,
             project_name,
             name=(name or "").strip() or self.name,
@@ -1322,6 +1866,31 @@ class CustomStationTemplate:
             instance_count=instance_count,
             wire_to_scheduler=wire_to_scheduler,
         )
+        # Record custom template ID provenance on newly added flow_nodes
+        old_node_ids: dict[str, set[str]] = {}
+        for path, raw in files.items():
+            if path.startswith("stations/") and path.endswith(".yaml"):
+                doc = yaml.safe_load(raw) or {}
+                if isinstance(doc, dict):
+                    old_node_ids[path] = {str(n.get("id")) for n in (doc.get("flow_nodes") or []) if isinstance(n, dict) and n.get("id")}
+        updated_provenance = False
+        for path, raw in list(out_files.items()):
+            if path.startswith("stations/") and path.endswith(".yaml"):
+                doc = yaml.safe_load(raw)
+                if not isinstance(doc, dict) or not doc.get("flow_nodes"):
+                    continue
+                prev_ids = old_node_ids.get(path, set())
+                changed = False
+                for fn in doc["flow_nodes"]:
+                    if isinstance(fn, dict) and str(fn.get("id")) not in prev_ids and not fn.get("custom_template_id"):
+                        fn["custom_template_id"] = self.id
+                        changed = True
+                if changed:
+                    out_files[path] = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+                    updated_provenance = True
+        if updated_provenance:
+            Workspace.from_files(out_files)
+        return out_files
 
     def rebuild_station(self, files: dict[str, str], **kwargs: Any) -> dict[str, str]:
         return self._base.rebuild_station(files, **kwargs)

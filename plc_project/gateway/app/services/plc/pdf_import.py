@@ -55,6 +55,7 @@ NON_IO_ADDR_RE = re.compile(
 DB_OFFSET_RE = re.compile(r"^\d+\.\d$")
 DB_HEADER_RE = re.compile(r"([A-Za-z0-9_]+)\s*\[DB(\d+)\]")
 IO_HEADER_COUNT_RE = re.compile(r"([A-Za-z0-9_]+)\s*\[(\d+)\]")
+_MAX_PDF_PAGES = 300
 TEXT_TYPES_RE = re.compile(
     r"^(Bool|Byte|Word|DWord|Int|DInt|UInt|USInt|SInt|UDInt|Real|LReal|Time|Char|"
     r"IEC_TIMER|String(?:\[\d+\])?|Struct|Array\[.*\]\s+of\s+[A-Za-z0-9_]+)$"
@@ -120,6 +121,16 @@ def parse_pdf_bytes_detailed(
             if len(doc) == 0:
                 return [], [], [
                     _err(filename, 0, "file", "GF_UPLOAD_PDF_PARSE_FAILED", "PDF 页数为 0")
+                ], 0
+            if len(doc) > _MAX_PDF_PAGES:
+                return [], [], [
+                    _err(
+                        filename,
+                        0,
+                        "file",
+                        "GF_UPLOAD_PDF_TOO_MANY_PAGES",
+                        f"PDF 页数 ({len(doc)}) 超过上限 {_MAX_PDF_PAGES}",
+                    )
                 ], 0
             first_text = doc[0].get_text("text")
             if DB_HEADER_RE.search(first_text) or ("Offset" in first_text and "Static" in first_text):
@@ -348,6 +359,16 @@ def _parse_pdf_text_fallback(
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
+        if len(reader.pages) > _MAX_PDF_PAGES:
+            return [], [], [
+                _err(
+                    filename,
+                    0,
+                    "file",
+                    "GF_UPLOAD_PDF_TOO_MANY_PAGES",
+                    f"PDF 页数 ({len(reader.pages)}) 超过上限 {_MAX_PDF_PAGES}",
+                )
+            ], 0
         text = "\n".join((page.extract_text() or "") for page in reader.pages)
     except Exception as exc:
         return [], [], [
@@ -367,18 +388,25 @@ def _parse_pdf_text_fallback(
         db_name, db_num = hdr.group(1), int(hdr.group(2))
         rows: list[PdfDbRow] = []
         current_struct_level = 0
-        for i in range(len(lines) - 2):
-            if TEXT_TYPES_RE.match(lines[i + 1]) and DB_OFFSET_RE.match(lines[i + 2]):
+        for i in range(len(lines)):
+            if lines[i].rstrip(";").strip().upper() == "END_STRUCT":
+                current_struct_level = max(0, current_struct_level - 1)
+                continue
+            if i + 2 < len(lines) and TEXT_TYPES_RE.match(lines[i + 1]) and DB_OFFSET_RE.match(lines[i + 2]):
                 name, dtype, off = lines[i], lines[i + 1], lines[i + 2]
                 if dtype == "Struct":
-                    rows.append(PdfDbRow(level=0, name=name, data_type=dtype, pdf_offset=off))
-                    current_struct_level = 1
+                    rows.append(PdfDbRow(level=current_struct_level, name=name, data_type=dtype, pdf_offset=off))
+                    current_struct_level += 1
                 else:
                     lvl = current_struct_level + (1 if "[" in name else 0)
                     rows.append(PdfDbRow(level=lvl, name=name, data_type=dtype, pdf_offset=off))
         if rows:
             structs, errs = _finalize_db_layout(db_name, db_num, rows, filename, [])
             return [], structs, errs, 0
+
+    hdr_match = IO_HEADER_COUNT_RE.search(joined)
+    table_name = hdr_match.group(1) if hdr_match else "PLC_IO"
+    expected_count = int(hdr_match.group(2)) if hdr_match else None
 
     io_entries: list[dict[str, str]] = []
     non_io_count = 0
@@ -389,7 +417,7 @@ def _parse_pdf_text_fallback(
             io_entries.append(
                 {
                     "name": lines[i],
-                    "path": "PLC_IO",
+                    "path": table_name,
                     "data_type": lines[i + 1],
                     "logical_address": lines[i + 2],
                     "comment": "",
@@ -397,7 +425,19 @@ def _parse_pdf_text_fallback(
             )
         elif NON_IO_ADDR_RE.match(lines[i + 2]):
             non_io_count += 1
+    explained = len(io_entries) + (non_io_count if tolerate_non_io else 0)
     if io_entries or (tolerate_non_io and non_io_count):
+        if expected_count is not None and explained != expected_count:
+            if tolerate_non_io:
+                detail = f"PDF 表头声明 {expected_count} 条变量：物理 IO {len(io_entries)} 条、非 IO {non_io_count} 条"
+                detail += (
+                    f"，其余 {expected_count - explained} 条未能识别，拒绝静默丢行"
+                    if expected_count > explained
+                    else "，与表头声明的条数不符"
+                )
+            else:
+                detail = f"PDF 表头声明 {expected_count} 条变量，实际提取 {len(io_entries)} 条，拒绝静默丢行"
+            return [], [], [_err(filename, 0, "table", "GF_UPLOAD_IO_SILENT_DROP", detail)], non_io_count
         return io_entries, [], [], non_io_count
 
     return [], [], [

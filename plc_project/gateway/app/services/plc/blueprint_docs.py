@@ -26,20 +26,26 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from gateway.app.services.plc import blueprint_projects, db_import, pdf_import, project_store, station_workspace
+from gateway.app.services.plc import blueprint_projects, db_import, pdf_import, station_workspace
 from plc_engine.af.station.spec import SpecError
 
 SUPPORTED_EXTENSIONS = frozenset({".xlsx", ".xlsm", ".csv", ".pdf", ".scl", ".txt", ".db"})
 VALID_DOC_KINDS = frozenset({"auto", "io_excel", "tia_pdf", "host_comm", "db_scl"})
 
-_IO_ADDR_NORM_RE = re.compile(r"^%?([IQ])([BWD]?)(\d+(?:\.\d+)?)$", re.IGNORECASE)
+_IO_ADDR_NORM_RE = re.compile(r"^%?([IQ])([XBWD]?)(\d+(?:\.\d+)?)$", re.IGNORECASE)
 #: An address that was *meant* to be physical IO but is malformed (``%I10``, ``%IB0.1``): not adopted,
 #: but worth a warning because a real IO point may have been lost to a typo.
 _IO_LIKE_RE = re.compile(r"^%?[IQ](?![A-Za-z_])", re.IGNORECASE)
 _NON_IO_WARNING_LIMIT = 20
 _OFFSET_RE = re.compile(r"^(\d+)(?:\.(\d))?$")
-_ARRAY_TYPE_RE = re.compile(r"^Array\[(\d+)\.\.(\d+)\]\s+of\s+([A-Za-z0-9_]+)$", re.IGNORECASE)
+_ARRAY_TYPE_RE = re.compile(r"^Array\[(-?\d+)\.\.(-?\d+)\]\s+of\s+([A-Za-z0-9_]+(?:\[\d+\])?)$", re.IGNORECASE)
 _STRING_TYPE_RE = re.compile(r"^String(?:\[(\d+)\])?$", re.IGNORECASE)
+_MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+_MAX_XLSX_ZIP_ENTRIES = 500
+_MAX_TABULAR_SHEETS = 40
+_MAX_TABULAR_ROWS = 50_000
+_MAX_TABULAR_COLS = 256
+_WINDOWS_ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 _IO_HEADER_ALIASES: dict[str, str] = {
     "name": "name",
@@ -217,8 +223,11 @@ def _bit_size(dtype: str) -> int | None:
     m_arr = _ARRAY_TYPE_RE.match(dtype)
     if m_arr:
         lo, hi = int(m_arr.group(1)), int(m_arr.group(2))
-        elem = _bit_size(_canon_type(m_arr.group(3)))
+        elem_type = _canon_type(m_arr.group(3))
+        elem = _bit_size(elem_type)
         if elem is not None and hi >= lo:
+            if elem_type == "Bool":
+                return hi - lo + 1
             return (hi - lo + 1) * max(elem, 8)
     return None
 
@@ -230,15 +239,21 @@ def _normalize_io_address(raw: str) -> tuple[str, str, str] | None:
     if not m:
         return None
     direction, width, num = m.group(1), m.group(2), m.group(3)
-    if not width and "." not in num:
+    if width in ("", "X"):
+        if "." not in num:
+            return None
+        byte_s, bit_s = num.split(".", 1)
+        bit_no = int(bit_s)
+        if bit_no > 7:
+            return None
+        return f"%{direction}{int(byte_s)}.{bit_no}", direction, ""
+    if "." in num:
         return None
-    if width and "." in num:
-        return None
-    return f"%{direction}{width}{num}", direction, width
+    return f"%{direction}{width}{int(num)}", direction, width
 
 
 def _infer_type_from_addr(width: str) -> str:
-    if width == "":
+    if width in ("", "X"):
         return "Bool"
     if width == "B":
         return "Byte"
@@ -258,6 +273,13 @@ def _normalize_dir(raw: str) -> str | None:
     return None
 
 
+def _sanitize_filename(filename: str | None) -> str:
+    raw = (filename or "upload").replace("\\", "/")
+    base = raw.rsplit("/", 1)[-1].strip()
+    cleaned = _WINDOWS_ILLEGAL_CHARS_RE.sub("_", base).strip(". ")
+    return cleaned or "upload"
+
+
 def _read_tabular_sheets(data: bytes, filename: str) -> list[tuple[str, list[list[Any]]]]:
     suffix = Path(filename).suffix.lower()
     if suffix == ".csv":
@@ -270,12 +292,48 @@ def _read_tabular_sheets(data: bytes, filename: str) -> list[tuple[str, list[lis
                 continue
         if decoded is None:
             raise SpecError(f"{filename}: CSV 编码无法识别（仅支持 UTF-8 / GBK）", code="doc_encoding_error", file=filename)
-        rows = [list(row) for row in csv.reader(io.StringIO(decoded))]
+        rows: list[list[Any]] = []
+        try:
+            for idx, row in enumerate(csv.reader(io.StringIO(decoded)), 1):
+                if idx > _MAX_TABULAR_ROWS:
+                    raise SpecError(
+                        f"{filename}: CSV 行数超过上限 {_MAX_TABULAR_ROWS}",
+                        code="doc_too_large",
+                        file=filename,
+                    )
+                if len(row) > _MAX_TABULAR_COLS:
+                    raise SpecError(
+                        f"{filename}: CSV 列数超过上限 {_MAX_TABULAR_COLS}",
+                        code="doc_too_large",
+                        file=filename,
+                    )
+                rows.append(list(row))
+        except csv.Error as exc:
+            raise SpecError(f"{filename}: CSV 格式错误: {exc}", code="doc_parse_failed", file=filename) from exc
         return [("CSV", rows)]
 
-    from zipfile import BadZipFile
+    from zipfile import BadZipFile, ZipFile
     from openpyxl import load_workbook
     from openpyxl.utils.exceptions import InvalidFileException
+
+    try:
+        with ZipFile(io.BytesIO(data), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > _MAX_XLSX_ZIP_ENTRIES:
+                raise SpecError(
+                    f"{filename}: Excel 归档条目数 ({len(infos)}) 超过上限 {_MAX_XLSX_ZIP_ENTRIES}",
+                    code="doc_too_large",
+                    file=filename,
+                )
+            total_uncompressed = sum(max(0, info.file_size) for info in infos)
+            if total_uncompressed > _MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise SpecError(
+                    f"{filename}: Excel 解压总大小超过 100 MB 上限",
+                    code="doc_too_large",
+                    file=filename,
+                )
+    except (BadZipFile, OSError) as exc:
+        raise SpecError(f"{filename}: 无法打开 Excel 工作簿: {exc}", code="doc_parse_failed", file=filename) from exc
 
     try:
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
@@ -284,13 +342,45 @@ def _read_tabular_sheets(data: bytes, filename: str) -> list[tuple[str, list[lis
 
     sheets: list[tuple[str, list[list[Any]]]] = []
     try:
+        if len(wb.sheetnames) > _MAX_TABULAR_SHEETS:
+            raise SpecError(
+                f"{filename}: Excel 工作表数 ({len(wb.sheetnames)}) 超过上限 {_MAX_TABULAR_SHEETS}",
+                code="doc_too_large",
+                file=filename,
+            )
         for title in wb.sheetnames:
             ws = wb[title]
-            rows = [list(r) for r in ws.iter_rows(values_only=True)]
-            sheets.append((title, rows))
+            sheet_rows: list[list[Any]] = []
+            for idx, r in enumerate(ws.iter_rows(values_only=True), 1):
+                if idx > _MAX_TABULAR_ROWS:
+                    raise SpecError(
+                        f"{filename} [{title}]: 工作表行数超过上限 {_MAX_TABULAR_ROWS}",
+                        code="doc_too_large",
+                        file=filename,
+                    )
+                row_list = list(r)
+                if len(row_list) > _MAX_TABULAR_COLS:
+                    raise SpecError(
+                        f"{filename} [{title}]: 工作表列数超过上限 {_MAX_TABULAR_COLS}",
+                        code="doc_too_large",
+                        file=filename,
+                    )
+                sheet_rows.append(row_list)
+            sheets.append((title, sheet_rows))
     finally:
         wb.close()
     return sheets
+
+
+def _detect_tabular_kind(sheets: list[tuple[str, list[list[Any]]]]) -> str:
+    for _, rows in sheets:
+        for row in rows[:25]:
+            normed = {_norm_header(c) for c in row if _cell_str(c)}
+            has_host_cols = any(h in normed for h in ("offset", "偏移", "偏移量", "byte.bit", "db", "db_name", "数据块", "field", "字段", "字段名"))
+            has_io_addr = any(h in normed for h in ("logical address", "logicaladdress", "物理地址", "io地址", "plc地址"))
+            if has_host_cols and not has_io_addr:
+                return "host_comm"
+    return "io_excel"
 
 
 def detect_doc_kind(filename: str, data: bytes, hint: str = "auto") -> str:
@@ -311,18 +401,11 @@ def detect_doc_kind(filename: str, data: bytes, hint: str = "auto") -> str:
         return "db_scl"
 
     sheets = _read_tabular_sheets(data, filename)
-    for _, rows in sheets:
-        for row in rows[:10]:
-            normed = {_norm_header(c) for c in row if _cell_str(c)}
-            has_host_cols = any(h in normed for h in ("offset", "偏移", "偏移量", "byte.bit", "db", "db_name", "数据块", "field", "字段", "字段名"))
-            has_io_addr = any(h in normed for h in ("logical address", "logicaladdress", "物理地址", "io地址", "plc地址"))
-            if has_host_cols and not has_io_addr:
-                return "host_comm"
-    return "io_excel"
+    return _detect_tabular_kind(sheets)
 
 
 def _find_header(rows: list[list[Any]], aliases: dict[str, str], required: set[str]) -> tuple[int, dict[int, str]] | None:
-    for r_idx, row in enumerate(rows[:10]):
+    for r_idx, row in enumerate(rows[:25]):
         mapping: dict[int, str] = {}
         for c_idx, cell in enumerate(row):
             field = aliases.get(_norm_header(cell))
@@ -333,13 +416,18 @@ def _find_header(rows: list[list[Any]], aliases: dict[str, str], required: set[s
     return None
 
 
-def parse_io_spreadsheet_bytes(data: bytes, filename: str) -> dict[str, Any]:
+def parse_io_spreadsheet_bytes(
+    data: bytes,
+    filename: str,
+    *,
+    sheets: list[tuple[str, list[list[Any]]]] | None = None,
+) -> dict[str, Any]:
     """Parse an Excel/CSV IO table strictly in memory with provenance and duplicate checks.
 
     Only physical IO (``%I`` / ``%Q``) rows become entries. Every other named row is a non-IO
     variable: counted in ``non_io_count`` and dropped, never a reason to reject the document.
     """
-    sheets = _read_tabular_sheets(data, filename)
+    sheets = sheets if sheets is not None else _read_tabular_sheets(data, filename)
     entries: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     non_io_rows: list[tuple[str, int, str, str]] = []
@@ -458,6 +546,30 @@ def _infer_comm_direction(section: str, field_name: str, raw_dir: str = "") -> s
     return "status"
 
 
+_HOST_DB_NAME_RE = re.compile(
+    r"(?:^|[_\-\s\d])(?:host|mes|wms|pc|scada|upper)(?:[_\-\s\d]|$)|上位机|communication_pc|db_host",
+    re.IGNORECASE,
+)
+
+
+def _is_host_db(db_name: str) -> bool:
+    return bool(_HOST_DB_NAME_RE.search(db_name or ""))
+
+
+def _sanitize_struct_field(name: str) -> tuple[str, str]:
+    """Return ``(section, sanitized_field_name)`` while keeping single-level section.field names intact."""
+    if "." not in name:
+        clean = re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_") or name
+        return "", clean
+    if name.count(".") >= 2:
+        section = name.split(".", 1)[0]
+        clean = re.sub(r"[^A-Za-z0-9_]+", "_", name).strip("_") or name
+        return section, clean
+    section, _, field = name.partition(".")
+    clean_field = re.sub(r"[^A-Za-z0-9_]+", "_", field).strip("_") or field
+    return section, clean_field
+
+
 def _db_struct_to_host_comm(db_block: dict[str, Any], filename: str, sheet: str) -> list[dict[str, Any]]:
     db_name = str(db_block.get("name") or "DB_Host")
     out: list[dict[str, Any]] = []
@@ -465,7 +577,7 @@ def _db_struct_to_host_comm(db_block: dict[str, Any], filename: str, sheet: str)
         name = str(m.get("name") or "")
         if not name:
             continue
-        section, _, field = name.partition(".") if "." in name else ("", "", name)
+        section, field = _sanitize_struct_field(name)
         dtype = _canon_type(str(m.get("data_type") or "Bool"))
         initial = m.get("initial_value")
         if initial in (None, ""):
@@ -475,6 +587,7 @@ def _db_struct_to_host_comm(db_block: dict[str, Any], filename: str, sheet: str)
             "db_name": db_name,
             "section": section,
             "field_name": field,
+            "symbol_path": name,
             "full_name": name,
             "direction": _infer_comm_direction(section, field),
             "data_type": dtype,
@@ -539,18 +652,29 @@ def parse_tia_pdf_bytes(data: bytes, filename: str) -> dict[str, Any]:
         })
 
     host_comm: list[dict[str, Any]] = []
+    tagged_blocks: list[dict[str, Any]] = []
     for db in db_structs:
-        host_comm.extend(_db_struct_to_host_comm(db, filename, str(db.get("name") or "PDF_DB")))
+        db_name = str(db.get("name") or "PDF_DB")
+        role = "host" if _is_host_db(db_name) else "device_db"
+        tagged = {**db, "role": role}
+        tagged_blocks.append(tagged)
+        if role == "host":
+            host_comm.extend(_db_struct_to_host_comm(tagged, filename, db_name))
 
     warnings: list[str] = []
     if not io_entries and non_io_count:
         warnings.append(f"{filename}: 没有解析到物理 IO 变量（%I/%Q），{non_io_count} 个非 IO 变量未采用")
-    return {"io_entries": io_entries, "host_comm": host_comm, "db_blocks": db_structs, "non_io_count": non_io_count, "warnings": warnings}
+    return {"io_entries": io_entries, "host_comm": host_comm, "db_blocks": tagged_blocks, "non_io_count": non_io_count, "warnings": warnings}
 
 
-def parse_host_comm_bytes(data: bytes, filename: str) -> dict[str, Any]:
+def parse_host_comm_bytes(
+    data: bytes,
+    filename: str,
+    *,
+    sheets: list[tuple[str, list[list[Any]]]] | None = None,
+) -> dict[str, Any]:
     """Parse an Excel/CSV host communication table with S7 offset overlap validation."""
-    sheets = _read_tabular_sheets(data, filename)
+    sheets = sheets if sheets is not None else _read_tabular_sheets(data, filename)
     entries: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     spans_by_db: dict[str, list[tuple[int, int, str, int, str]]] = {}
@@ -626,6 +750,7 @@ def parse_host_comm_bytes(data: bytes, filename: str) -> dict[str, Any]:
                     continue
                 start_bit = byte_no * 8 + bit_no
                 end_bit = start_bit + bits
+                overlap = False
                 for prev_start, prev_end, prev_sheet, prev_row, prev_field in spans_by_db.get(db_name, []):
                     if start_bit < prev_end and prev_start < end_bit:
                         errors.append({
@@ -639,15 +764,23 @@ def parse_host_comm_bytes(data: bytes, filename: str) -> dict[str, Any]:
                                 f"与 [{prev_sheet}] 第 {prev_row} 行 {prev_field} 重叠"
                             ),
                         })
+                        overlap = True
                         break
+                if overlap:
+                    continue
                 spans_by_db.setdefault(db_name, []).append((start_bit, end_bit, sheet_name, excel_row, field_name))
 
+            raw_field = field_name
+            sym_path = f"{section}.{raw_field}" if section else raw_field
+            if "." in raw_field:
+                _, field_name = _sanitize_struct_field(raw_field)
             entries.append({
                 "id": f"hc_{uuid.uuid4().hex[:10]}",
                 "db_name": db_name,
                 "section": section,
                 "field_name": field_name,
-                "full_name": f"{section}.{field_name}" if section else field_name,
+                "symbol_path": sym_path,
+                "full_name": sym_path,
                 "direction": direction,
                 "data_type": dtype,
                 "offset": offset,
@@ -698,15 +831,19 @@ def parse_db_scl_bytes(data: bytes, filename: str) -> dict[str, Any]:
             }
             for item in (unit.get("interface") or [])
         ]
+        db_name = str(unit.get("name") or "DB_Imported")
+        role = "host" if _is_host_db(db_name) else "device_db"
         block = {
-            "name": unit.get("name", "DB_Imported"),
+            "name": db_name,
+            "role": role,
             "optimized_access": unit.get("optimized_access", "TRUE"),
             "members": members,
             "initial_assignments": unit.get("initial_assignments") or {},
             "scl_body": unit.get("scl_body", ""),
         }
         db_blocks.append(block)
-        host_comm.extend(_db_struct_to_host_comm(block, filename, block["name"]))
+        if role == "host":
+            host_comm.extend(_db_struct_to_host_comm(block, filename, block["name"]))
     return {"io_entries": [], "host_comm": host_comm, "db_blocks": db_blocks, "warnings": []}
 
 
@@ -806,16 +943,31 @@ def upload_document(
     data: bytes,
     doc_kind: str = "auto",
 ) -> dict[str, Any]:
-    safe_name = Path(filename or "upload").name
+    from gateway.app.config import get_settings
+
+    safe_name = _sanitize_filename(filename)
     if not data:
         raise SpecError(f"{safe_name}: 上传文件为空", code="empty_file", file=safe_name)
-    resolved_kind = detect_doc_kind(safe_name, data, doc_kind)
+    max_mb = max(1, int(get_settings().plc_upload_max_mb))
+    if len(data) > max_mb * 1024 * 1024:
+        raise SpecError(
+            f"{safe_name}: 上传文件体积超过上限 {max_mb} MB",
+            code="file_too_large",
+            file=safe_name,
+        )
+    suffix = Path(safe_name).suffix.lower()
+    if doc_kind == "auto" and suffix in {".xlsx", ".xlsm", ".csv"}:
+        sheets = _read_tabular_sheets(data, safe_name)
+        resolved_kind = _detect_tabular_kind(sheets)
+    else:
+        sheets = None
+        resolved_kind = detect_doc_kind(safe_name, data, doc_kind)
     if resolved_kind == "io_excel":
-        parsed = parse_io_spreadsheet_bytes(data, safe_name)
+        parsed = parse_io_spreadsheet_bytes(data, safe_name, sheets=sheets)
     elif resolved_kind == "tia_pdf":
         parsed = parse_tia_pdf_bytes(data, safe_name)
     elif resolved_kind == "host_comm":
-        parsed = parse_host_comm_bytes(data, safe_name)
+        parsed = parse_host_comm_bytes(data, safe_name, sheets=sheets)
     elif resolved_kind == "db_scl":
         parsed = parse_db_scl_bytes(data, safe_name)
     else:

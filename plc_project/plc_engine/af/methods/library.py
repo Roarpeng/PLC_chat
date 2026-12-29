@@ -44,7 +44,7 @@ class Method(BaseModel):
     question: str
     check: Literal["dual_feedback/1", "instance_identity/1", "task_resume/1", "resource_recovery/1"]
     diagnosis: str
-    approval: Literal["approved", "draft"]
+    approval: Literal["approved", "draft", "archived"]
     binding: Binding | None = None
     cases: list[Case | InstanceCheck | Trace | ResourceCase] = Field(min_length=1, max_length=64)
 
@@ -73,10 +73,12 @@ class Method(BaseModel):
 CATALOG = Path(__file__).parent / "catalog"
 
 
-def _entries(project: Path, scope: str):
-    folder = CATALOG if scope == "shared" else project / "methods"
+def _entries(project: Path, scope: str, *, include_archived: bool = False, folder_override: Path | None = None):
+    folder = folder_override or (CATALOG if scope == "shared" else project / "methods")
     if scope == "project" and not folder.resolve().is_relative_to(project.resolve()):
         raise SpecError("工程方法目录不属于当前项目", code="method_scope")
+    if not folder.is_dir():
+        return
     for file in sorted(folder.glob("*.json")):
         if not file.resolve().is_relative_to(folder.resolve()):
             raise SpecError("工程方法引用越界", code="method_scope")
@@ -84,7 +86,9 @@ def _entries(project: Path, scope: str):
             entry = Method.model_validate_json(file.read_bytes())
         except (ValidationError, OSError) as exc:
             raise SpecError(f"无法读取工程方法 {file.name}", code="method_invalid") from exc
-        if entry.approval == "approved":
+        if entry.approval == "archived" and not include_archived:
+            continue
+        if entry.approval == "approved" or (include_archived and entry.approval in ("approved", "archived")):
             yield entry
 
 
@@ -111,7 +115,7 @@ def lock(project: Path) -> list[dict]:
 
 
 def resolve(project: Path, refs: list[dict]) -> list[dict]:
-    """Resolve by exact version AND content. No substitution when an old file is missing."""
+    """Resolve by exact version AND content. Falls back to methods_archive for archived historical refs."""
     catalog = {}
     for scope in ("shared", "project"):
         for rule in _entries(project, scope):
@@ -121,14 +125,32 @@ def resolve(project: Path, refs: list[dict]) -> list[dict]:
                     f"重复的工程方法 {rule.id} v{rule.version}", code="method_duplicate"
                 )
             catalog[key] = rule
+    archive_catalog = {}
+    archive_dir = project / "methods_archive"
+    if archive_dir.is_dir():
+        for rule in _entries(project, "project", include_archived=True, folder_override=archive_dir):
+            key = ("project", rule.id, rule.version)
+            archive_catalog.setdefault(key, rule)
     resolved = []
     for ref in refs:
         key = (ref["scope"], ref["id"], ref["version"])
         rule = catalog.get(key)
-        if rule is None or rule.digest() != ref["sha256"]:
-            reason = "缺少" if rule is None else "内容已变化"
+        archived_hit = False
+        if rule is None:
+            rule = archive_catalog.get(key)
+            archived_hit = rule is not None
+        if rule is None:
             raise SpecError(
-                f"工程方法 {key[1]} v{key[2]} {reason}，请恢复原版本。", code="method_unavailable"
+                f"工程方法 {key[1]} v{key[2]} 缺少，请恢复原版本。", code="method_unavailable"
+            )
+        digest_ok = rule.digest() == ref["sha256"] or (
+            archived_hit
+            and rule.approval == "archived"
+            and rule.model_copy(update={"approval": "approved"}).digest() == ref["sha256"]
+        )
+        if not digest_ok:
+            raise SpecError(
+                f"工程方法 {key[1]} v{key[2]} 内容已变化，请恢复原版本。", code="method_unavailable"
             )
         resolved.append({"ref": ref, "definition": rule.model_dump()})
     return resolved

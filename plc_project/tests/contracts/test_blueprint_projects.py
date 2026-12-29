@@ -648,6 +648,21 @@ def test_ac08_versioned_builds_and_historical_archive_download(monkeypatch) -> N
 
     monkeypatch.setattr(build_v19, "build", fake_native_build)
 
+    bp.save_hardware_profile(
+        pid,
+        {
+            "controller_model_id": "siemens_s7_1511",
+            "profile_name": "S7-1511",
+            "safety_channels": [
+                {
+                    "logical_signal": "Safety.EStopOk",
+                    "channel_type": "HARDWIRED_SAFETY_RELAY",
+                    "physical_address": "%I0.0",
+                }
+            ],
+        },
+    )
+
     # Build the historical v1 snapshot even though head is v2
     job_rec = bp.start_native(pid, v1_hash, confirmation=bp.release_scope(pid,v1_hash)["fingerprint"])
     assert job_rec["is_historical"] is True
@@ -745,9 +760,19 @@ def test_step_insert_edit_move_and_delete_keep_station_comments() -> None:
     assert edited["on_timeout"]["alarm"]["problem"] == "动作超时" and edited["then"] == [{"call": "Robot.Hold"}]
     assert comments(station_text()) == base_comments
 
-    # 清掉字段（传 null）同样只动那几行，不再把整个文件重写一遍
-    head = apply(head, {"kind": "edit_step", "station": "ST60", "step": 35, "changes": {
+    # 清掉字段（传 null）同样只动那几行，不再把整个文件重写一遍；删除 on_timeout 属 SAFETY_CRITICAL
+    clear_prop = bp.propose(pid, chat["id"], head, {"kind": "edit_step", "station": "ST60", "step": 35, "changes": {
         "timeout_ms": None, "on_timeout": None, "then": [], "stable_ms": 0}})
+    assert clear_prop["graph_diff"]["risk_level"] == "SAFETY_CRITICAL"
+    with pytest.raises(SpecError, match="SAFETY_CRITICAL"):
+        bp.apply(pid, chat["id"], clear_prop["proposal_id"])
+    head = bp.apply(
+        pid,
+        chat["id"],
+        clear_prop["proposal_id"],
+        confirm_safety=True,
+        safety_ack_reason="清理临时测试步骤 35 的超时报警",
+    )["spec_hash"]
     cleared = steps(station_text())[35]
     assert "timeout_ms" not in cleared and "on_timeout" not in cleared
     assert cleared["then"] == [] and cleared["stable_ms"] == 0 and cleared["next"] == 32
@@ -765,8 +790,20 @@ def test_step_insert_edit_move_and_delete_keep_station_comments() -> None:
         bp.propose(pid, chat["id"], head, {"kind": "set_step_exits", "station": "ST60", "edits": [
             {"step": 50, "next": 53}, {"step": 51, "next": 53}, {"step": 52, "next": 53}]})
 
-    # 删除：前后的顺序出口自动接上，其余步骤原样
-    head = apply(head, {"kind": "delete_step", "station": "ST60", "step": 35})
+    # 删除：属 SAFETY_CRITICAL，未二次确认时阻断，确认后前后的顺序出口自动接上并生成审计票据
+    del_prop = bp.propose(pid, chat["id"], head, {"kind": "delete_step", "station": "ST60", "step": 35})
+    assert del_prop["graph_diff"]["risk_level"] == "SAFETY_CRITICAL"
+    with pytest.raises(SpecError, match="SAFETY_CRITICAL"):
+        bp.apply(pid, chat["id"], del_prop["proposal_id"])
+    del_applied = bp.apply(
+        pid,
+        chat["id"],
+        del_prop["proposal_id"],
+        confirm_safety=True,
+        safety_ack_reason="删除临时测试步 35",
+    )
+    assert del_applied["safety_audit_ticket"]["risk_level"] == "SAFETY_CRITICAL"
+    head = del_applied["spec_hash"]
     deleted = steps(station_text())
     assert set(deleted) == original_numbers and deleted[31]["next"] == 32
     assert comments(station_text()) == base_comments
@@ -800,9 +837,18 @@ def test_editing_one_handler_or_action_keeps_the_other_rows_and_comments() -> No
     def step(number: int, field: str):
         return next(item for item in yaml.safe_load(station_text())["steps"] if item["step"] == number)[field]
 
-    def apply(head: str, number: int, changes: dict) -> str:
+    def apply(head: str, number: int, changes: dict, *, confirm_safety: bool = False) -> str:
         proposal = bp.propose(pid, chat["id"], head, {"kind": "edit_step", "station": "ST60", "step": number, "changes": changes})
-        return bp.apply(pid, chat["id"], proposal["proposal_id"])["spec_hash"]
+        if proposal["graph_diff"]["requires_second_confirmation"] and not confirm_safety:
+            with pytest.raises(SpecError, match="SAFETY_CRITICAL"):
+                bp.apply(pid, chat["id"], proposal["proposal_id"])
+        return bp.apply(
+            pid,
+            chat["id"],
+            proposal["proposal_id"],
+            confirm_safety=confirm_safety,
+            safety_ack_reason="测试清理报警处理器" if confirm_safety else "",
+        )["spec_hash"]
 
     head = project["spec_hash"]
     base_comments = comments(station_text())
@@ -820,7 +866,7 @@ def test_editing_one_handler_or_action_keeps_the_other_rows_and_comments() -> No
     head = apply(head, 11, {"when": appended})
     assert step(11, "when") == appended and comments(station_text()) == base_comments
     removed = [item for index, item in enumerate(appended) if index != 1]
-    head = apply(head, 11, {"when": removed})
+    head = apply(head, 11, {"when": removed}, confirm_safety=True)
     assert step(11, "when") == removed and comments(station_text()) == base_comments
 
     # 原样提交一遍：文件一个字节都不变
@@ -840,7 +886,7 @@ def test_editing_one_handler_or_action_keeps_the_other_rows_and_comments() -> No
     inner = [line.strip() for line in text[text.index("step: 11"):text.index("step: 12")].splitlines()
              if line.strip().startswith("#") and not line.strip().startswith("# ====")]
     assert len(inner) == 2, inner
-    head = apply(head, 11, {"when": []})
+    head = apply(head, 11, {"when": []}, confirm_safety=True)
     assert step(11, "when") == []
     lost = [item.strip() for item in base_comments if item not in comments(station_text())]
     assert sorted(lost) == sorted(inner)

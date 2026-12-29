@@ -17,7 +17,29 @@ from typing import Any
 
 from . import expr, graph
 from .capture import Observation, windows
-from .spec import AlarmRef, Handler, Statement, Station, Workspace, alarm_reaction
+from .packml import (
+    MODE_MAINTENANCE,
+    MODE_PRODUCTION,
+    STATE_ABORTED,
+    STATE_ABORTING,
+    STATE_CLEARING,
+    STATE_COMPLETE,
+    STATE_COMPLETING,
+    STATE_EXECUTE,
+    STATE_HELD,
+    STATE_HOLDING,
+    STATE_RESETTING,
+    STATE_STARTING,
+    STATE_STOPPING,
+    STATE_SUSPENDED,
+    STATE_SUSPENDING,
+    STATE_UNHOLDING,
+    STATE_UNSUSPENDING,
+    UnitController,
+)
+from .spec import AlarmRef, Handler, SpecError, Statement, Station, Workspace, alarm_reaction
+
+MAX_REPLAY_SCANS = 5000
 
 
 def _time_ms(value: str) -> int:
@@ -123,12 +145,21 @@ def _providers(ws: Workspace, station_id: str, expression: str) -> list[dict[str
 
 
 class StationReplay:
-    def __init__(self, ws: Workspace, station_id: str, *, managed: bool = False) -> None:
+    def __init__(
+        self,
+        ws: Workspace,
+        station_id: str,
+        *,
+        managed: bool = False,
+        packml: bool = False,
+    ) -> None:
         if ws.coordination and not managed:
             from .spec import SpecError
             raise SpecError("存在跨设备资源互锁，请使用全单元回放，单站无法判定许可")
         self.ws = ws
         self.station: Station = ws.stations[station_id]
+        self.managed = managed
+        self.packml = packml
         self.steps = {step.step: step for step in self.station.steps}
         self.step = self.station.initial_step
         self.previous_step = -1
@@ -147,19 +178,61 @@ class StationReplay:
         self.params = {name: value.default for name, value in ws.cell.params.items()}
         self.elapsed_ms = 0
         self.wait_elapsed_ms = 0
+        self._step_timing = False
+        self._wait_timing = False
         self.request_id = 0
         self.trace: list[Scan] = []
+        self.unit_trace: list[dict[str, Any]] = []
         self.denied:set[tuple[str,int]]=set()
         self.inhibited=False
         self.windows = windows(ws, self.station)
         self.capture: Observation | None = None
         self.provided_ports: set[str] = set()
+        self._em_cmd_flags: dict[str, bool] = {
+            "cmd_abort": False,
+            "cmd_stop": False,
+            "cmd_hold": False,
+            "cmd_suspend": False,
+            "cmd_clear": False,
+        }
+        self.unit_ctrl: UnitController | None = None
+        if self.packml and not self.managed:
+            from .scope import station_names
+
+            unit_id = station_names(ws)[station_id].unit
+            has_fault = graph.has_fault_step(self.station)
+            self.unit_ctrl = UnitController(
+                unit_id=unit_id,
+                stop_enabled=self.station.stop_step is not None,
+                hold_enabled=True,
+                clear_on_host_reset=not has_fault,
+            )
         # 和生成的步序一致：到了这几个步骤，之前没返回的调用全部作废
         self._landing = {self.station.initial_step}
         if graph.has_fault_step(self.station):
             self._landing.add(self.station.fault_step)
         if self.station.stop_step is not None:
             self._landing.add(self.station.stop_step)
+            self._stop_path = {
+                self.station.initial_step,
+                *graph.path_steps(self.station, self.station.stop_step),
+            }
+        else:
+            self._stop_path = set()
+
+    def em_report(self) -> dict[str, Any]:
+        has_fault = graph.has_fault_step(self.station)
+        abort_step = self.station.fault_step if has_fault else self.station.initial_step
+        return {
+            "is_linked": True,
+            "at_initial": self.step == self.station.initial_step,
+            "at_abort_step": self.step == abort_step,
+            **self._em_cmd_flags,
+        }
+
+    def _clear_em_cmds(self) -> None:
+        for key in self._em_cmd_flags:
+            self._em_cmd_flags[key] = False
 
     def _ref(self, name: str, index: tuple | None, member: str | None) -> Any:
         if name == "Step":
@@ -208,6 +281,16 @@ class StationReplay:
             return True
         if a is None or b is None or (op == "/" and b == 0):
             return None
+        if op == "/":
+            if (
+                isinstance(a, int)
+                and isinstance(b, int)
+                and not isinstance(a, bool)
+                and not isinstance(b, bool)
+            ):
+                q = abs(a) // abs(b)
+                return -q if (a < 0) ^ (b < 0) else q
+            return a / b
         return {
             "OR": lambda: bool(a or b),
             "AND": lambda: bool(a and b),
@@ -220,7 +303,6 @@ class StationReplay:
             "+": lambda: a + b,
             "-": lambda: a - b,
             "*": lambda: a * b,
-            "/": lambda: a / b,
         }[op]()
 
     def _value(self, value: Any) -> Any:
@@ -335,16 +417,36 @@ class StationReplay:
         self.step = target
         self.elapsed_ms = 0
         self.wait_elapsed_ms = 0
+        self._step_timing = False
+        self._wait_timing = False
 
     def _alarm_jump(self, alarm: AlarmRef) -> None:
-        """Where an alarm without goto or call takes the steps. Only the abort reaction can be replayed."""
+        """Where an alarm without goto or call takes the steps."""
         reaction = alarm_reaction(alarm, False)
-        if reaction != "abort":
-            raise ValueError(
-                f"{self.station.station}: 报警 {alarm.component}/{alarm.problem} 的 reaction 是 {reaction}，"
-                "回放只推演步序，不推演 Unit 的停止和保持"
-            )
-        self._jump(self.station.fault_step)
+        if not self.packml:
+            if reaction != "abort":
+                raise ValueError(
+                    f"{self.station.station}: 报警 {alarm.component}/{alarm.problem} 的 reaction 是 {reaction}，"
+                    "回放只推演步序，不推演 Unit 的停止和保持"
+                )
+            self._jump(self.station.fault_step)
+            return
+        self._clear_em_cmds()
+        if reaction == "abort":
+            self._em_cmd_flags["cmd_abort"] = True
+            target = self.station.fault_step if graph.has_fault_step(self.station) else self.station.initial_step
+            self._jump(target)
+        elif reaction == "stop":
+            self._em_cmd_flags["cmd_stop"] = True
+            target = self.station.stop_step if self.station.stop_step is not None else self.station.initial_step
+            self._jump(target)
+        elif reaction == "hold":
+            self._em_cmd_flags["cmd_hold"] = True
+        elif reaction == "suspend":
+            self._em_cmd_flags["cmd_suspend"] = True
+        else:
+            self._em_cmd_flags["cmd_abort"] = True
+            self._jump(self.station.fault_step)
 
     def _handlers(
         self,
@@ -390,6 +492,8 @@ class StationReplay:
         status: dict[str, Any] | None = None,
         ports: dict[str, Any] | None = None,
         dt_ms: int = 100,
+        hmi: dict[str, Any] | None = None,
+        unit_snap: dict[str, Any] | None = None,
     ) -> Scan:
         if dt_ms <= 0:
             raise ValueError("dt_ms must be positive")
@@ -414,16 +518,74 @@ class StationReplay:
         if self.inhibited:
             self.step=self.station.fault_step
             self.host["Reset"]=self.host["Start"]=False
+
+        active_unit = unit_snap
+        if self.packml and not self.managed and self.unit_ctrl is not None:
+            host_edges = {k: bool(self.host.get(k)) for k in ("Start", "Cancel", "Reset")}
+            active_unit = self.unit_ctrl.tick([self.em_report()], host_edges=host_edges, hmi=hmi)
+            self.unit_trace.append(active_unit)
+
+        em_enabled = True
+        if self.packml and active_unit is not None:
+            mode = int(active_unit["mode"])
+            state = int(active_unit["state"])
+            has_fault = graph.has_fault_step(self.station)
+            abort_step = self.station.fault_step if has_fault else self.station.initial_step
+            stop_step = self.station.stop_step
+            mode_ok = mode in {MODE_PRODUCTION, MODE_MAINTENANCE}
+            extra_states: set[int] = set()
+            if has_fault:
+                extra_states.update({STATE_ABORTED, STATE_CLEARING})
+            if stop_step is not None:
+                extra_states.add(STATE_STOPPING)
+            if self.station.reset_step is not None:
+                extra_states.add(STATE_RESETTING)
+            if self.station.start_step is not None:
+                extra_states.add(STATE_STARTING)
+            if self.station.hold_step is not None:
+                extra_states.update({STATE_HOLDING, STATE_HELD, STATE_UNHOLDING})
+            if self.station.suspend_step is not None:
+                extra_states.update({STATE_SUSPENDING, STATE_SUSPENDED, STATE_UNSUSPENDING})
+            if self.station.complete_step is not None:
+                extra_states.update({STATE_COMPLETING, STATE_COMPLETE})
+            em_enabled = mode_ok and (
+                state == STATE_EXECUTE
+                or (state in extra_states and self.step != self.station.initial_step)
+            )
+            if mode_ok and state == STATE_ABORTING and self.step != abort_step:
+                self._jump(abort_step)
+            if (
+                mode_ok
+                and state == STATE_STOPPING
+                and stop_step is not None
+                and self.step not in self._stop_path
+            ):
+                self._jump(stop_step)
+            self._clear_em_cmds()
+
         if self.step in self._landing:
             self.stack.clear()
         current = self.steps[self.step]
-        entered = self.step != self.previous_step
-        self.previous_step = self.step
-        if entered:
+        if em_enabled:
+            entered = self.step != self.previous_step
+            self.previous_step = self.step
+            if entered:
+                self.elapsed_ms = 0
+                self.wait_elapsed_ms = 0
+                self._step_timing = False
+                self._wait_timing = False
+            else:
+                if not self._step_timing:
+                    self.elapsed_ms = 0
+                    self._step_timing = True
+                else:
+                    self.elapsed_ms += dt_ms
+        else:
+            entered = False
             self.elapsed_ms = 0
             self.wait_elapsed_ms = 0
-        else:
-            self.elapsed_ms += dt_ms
+            self._step_timing = False
+            self._wait_timing = False
 
         guarded = not current.no_guard and self.step != self.station.fault_step
         wait_info = (
@@ -461,19 +623,21 @@ class StationReplay:
 
         actions: list[dict[str, Any]] = []
         window = self.windows.get(current.step)
-        if entered and window:
+        if em_enabled and entered and window:
             self.capture = Observation(window)
             self.vars["SampleReady"] = False
         if (
-            entered
+            em_enabled
+            and entered
             and not window
             and any(s.set == "SampleReady" and s.value is False for s in current.do)
         ):
             self.capture = None
         alarm = ""
-        if guarded:
+        step_before_exec = self.step
+        if em_enabled and guarded:
             alarm = self._handlers(self.station.guards, actions)
-        if self.step == current.step:
+        if em_enabled and self.step == current.step:
             if entered:
                 self._statements(current.do, actions)
                 if current.call is not None:
@@ -499,7 +663,15 @@ class StationReplay:
                     ready = ready and bool(self._value(current.wait))
                 if (self.station.station,current.step) in self.denied:
                     ready=False
-                self.wait_elapsed_ms = self.wait_elapsed_ms + dt_ms if ready and not entered else 0
+                if ready and not entered:
+                    if not self._wait_timing:
+                        self.wait_elapsed_ms = 0
+                        self._wait_timing = True
+                    else:
+                        self.wait_elapsed_ms += dt_ms
+                else:
+                    self.wait_elapsed_ms = 0
+                    self._wait_timing = False
                 if ready and not entered and self.wait_elapsed_ms >= stable_target:
                     self._statements(current.then, actions)
                     if window and self.capture:
@@ -518,6 +690,15 @@ class StationReplay:
                             self._jump(current.on_timeout.goto)
                         else:
                             self._alarm_jump(current.on_timeout.alarm)
+
+        if self.packml and active_unit is not None:
+            has_fault = graph.has_fault_step(self.station)
+            u_state = int(active_unit["state"])
+            if has_fault:
+                if u_state == STATE_ABORTED and self.step != self.station.fault_step:
+                    self._em_cmd_flags["cmd_clear"] = True
+                if self.step == self.station.fault_step and u_state not in {STATE_ABORTING, STATE_ABORTED}:
+                    self._em_cmd_flags["cmd_abort"] = True
 
         if window and self.capture and self.step != current.step and not self.capture.complete:
             self.capture.interrupted = True
@@ -596,9 +777,18 @@ class StationReplay:
             if self.step == self.station.initial_step
             else 1
         )
+        packml_tool_ok = (
+            not self.packml
+            or active_unit is None
+            or (
+                int(active_unit["mode"]) == MODE_PRODUCTION
+                and int(active_unit["state"]) == STATE_EXECUTE
+            )
+        )
         tool_on = bool(
             tool
             and step_state == 1
+            and packml_tool_ok
             and self.steps[self.step].tool_on
             and (not tool.allow or self._value(tool.allow))
         )
@@ -621,9 +811,49 @@ class StationReplay:
         return result
 
 
-def replay_scenario(ws: Workspace, station_id: str, scans: list[dict[str, Any]]) -> dict[str, Any]:
+def _station_uses_packml(st: Station) -> bool:
+    """Return True when station declares stop/hold/suspend reactions or PackML hooks."""
+    if st.stop_step is not None:
+        return True
+    if any(
+        getattr(st, hook, None) is not None
+        for hook in ("reset_step", "start_step", "hold_step", "suspend_step", "complete_step")
+    ):
+        return True
+    if any(g.alarm is not None and g.alarm.reaction not in (None, "abort") for g in st.guards):
+        return True
+    for step in st.steps:
+        if any(h.alarm is not None and h.alarm.reaction not in (None, "abort") for h in step.when):
+            return True
+        if step.on_timeout is not None and step.on_timeout.alarm.reaction not in (None, "abort"):
+            return True
+    return False
+
+
+def workspace_uses_packml(ws: Workspace, station_id: str = "") -> bool:
+    """Return True when the station (or any station in workspace) declares PackML hooks/reactions."""
+    if station_id:
+        st = ws.stations.get(station_id)
+        return _station_uses_packml(st) if st is not None else False
+    return any(_station_uses_packml(st) for st in ws.stations.values())
+
+
+def replay_scenario(
+    ws: Workspace,
+    station_id: str,
+    scans: list[dict[str, Any]],
+    *,
+    packml: bool | None = None,
+) -> dict[str, Any]:
     """Run a JSON scan sequence and return the complete decision trace."""
-    runner = StationReplay(ws, station_id)
+    if len(scans) > MAX_REPLAY_SCANS:
+        raise SpecError(f"回放扫描序列最多 {MAX_REPLAY_SCANS} 项", code="replay_scan_limit")
+    use_packml = (
+        bool(packml)
+        if packml is not None
+        else any(isinstance(item, dict) and "hmi" in item for item in scans)
+    )
+    runner = StationReplay(ws, station_id, packml=use_packml)
     for number, item in enumerate(scans, 1):
         if not isinstance(item, dict) or not isinstance(item.get("host", {}), dict) or not isinstance(item.get("status", {}), dict):
             raise TypeError(f"scan {number} needs host and status objects")
@@ -632,21 +862,48 @@ def replay_scenario(ws: Workspace, station_id: str, scans: list[dict[str, Any]])
             status=item.get("status"),
             ports=item.get("ports"),
             dt_ms=int(item.get("dt_ms", 100)),
+            hmi=item.get("hmi"),
         )
+    trace_out = []
+    for idx, scan in enumerate(runner.trace):
+        row = asdict(scan)
+        if use_packml and idx < len(runner.unit_trace):
+            row["unit"] = runner.unit_trace[idx]
+        trace_out.append(row)
     return {
         "schema": "af-replay/1",
         "spec_hash": ws.spec_hash(),
         "station": station_id,
+        "simulation_scope": {
+            "kind": "station",
+            "packml": use_packml,
+            "includes_unit_state": use_packml,
+            "includes_coordination": False,
+            "excludes_physical_plc_io": True,
+        },
         "final_step": runner.step,
         "vars": runner.vars,
-        "trace": [asdict(scan) for scan in runner.trace],
+        **({"unit": runner.unit_trace[-1]} if use_packml and runner.unit_trace else {}),
+        "trace": trace_out,
     }
 
 
-def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
+def replay_cell(
+    ws: Workspace,
+    scans: list[dict[str, Any]],
+    *,
+    packml: bool | None = None,
+) -> dict[str, Any]:
     """Route outputs after each call in the actual Unit / EM execution order."""
     from .coordination import Coordinator
-    from .spec import SpecError
+
+    if len(scans) > MAX_REPLAY_SCANS:
+        raise SpecError(f"回放扫描序列最多 {MAX_REPLAY_SCANS} 项", code="replay_scan_limit")
+    use_packml = (
+        bool(packml)
+        if packml is not None
+        else any(isinstance(item, dict) and "hmi" in item for item in scans)
+    )
 
     def boot():
         coordination = Coordinator(ws) if ws.coordination else None
@@ -654,9 +911,24 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
 
         names = station_names(ws)
         runners = {
-            sid: StationReplay(ws, sid, managed=True)
+            sid: StationReplay(ws, sid, managed=True, packml=use_packml)
             for sid in sorted(names, key=lambda k: (names[k].index, names[k].em_index))
         }
+        unit_ctrls: dict[str, UnitController] = {}
+        unit_by_station: dict[str, str] = {}
+        if use_packml:
+            by_unit: dict[str, list[StationReplay]] = {}
+            for sid, r in runners.items():
+                uid = names[sid].unit
+                unit_by_station[sid] = uid
+                by_unit.setdefault(uid, []).append(r)
+            for uid, members in by_unit.items():
+                unit_ctrls[uid] = UnitController(
+                    unit_id=uid,
+                    stop_enabled=any(m.station.stop_step is not None for m in members),
+                    hold_enabled=True,
+                    clear_on_host_reset=all(not graph.has_fault_step(m.station) for m in members),
+                )
         status_keys = {
             sid: set(runner.station.devices) | {"IO", "Alarm", "Req"}
             for sid, runner in runners.items()
@@ -671,12 +943,13 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
             hs_id: {"state": "idle", "req": False, "ack": False, "transactions": 0}
             for hs_id in ws.cell.handshakes
         }
-        return coordination, runners, status_keys, bus, hs_tracker
+        return coordination, runners, unit_ctrls, unit_by_station, status_keys, bus, hs_tracker
 
-    coordination, runners, status_keys, bus, hs_tracker = boot()
+    coordination, runners, unit_ctrls, unit_by_station, status_keys, bus, hs_tracker = boot()
     all_violations: list[dict[str, Any]] = []
     default_host_owner = ws.cell.host.owner_station or min(runners)
     step_station = ws.cell.host.step_station or min(runners)
+    prev_host: dict[str, bool] = {}
     trace: list[dict[str, Any]] = []
 
     for number, item in enumerate(scans, 1):
@@ -685,6 +958,7 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
         states: dict[str, Any] = {}
         statuses = item.get("status", {})
         host_cmd = dict(item.get("host") or {})
+        hmi_cmd = item.get("hmi") or {}
         dt_ms = int(item.get("dt_ms", 100))
         control = None
         cycle = item.get("power_cycle", False)
@@ -692,8 +966,24 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
             raise SpecError("掉电事件需要已声明的资源复核规则及布尔标记")
         previous = trace[-1] if trace else {}
         if cycle:
-            coordination, runners, status_keys, bus, hs_tracker = boot()
+            coordination, runners, unit_ctrls, unit_by_station, status_keys, bus, hs_tracker = boot()
             coordination.cold_start()
+        host_edges: dict[str, bool] = {}
+        for edge in ("Start", "Cancel", "Reset"):
+            high = bool(host_cmd.get(edge, False))
+            host_edges[edge] = high and not prev_host.get(edge, False)
+            prev_host[edge] = high
+
+        pre_unit_snaps: dict[str, dict[str, Any]] = {}
+        if use_packml:
+            for uid, ctrl in unit_ctrls.items():
+                members = [runners[sid] for sid in runners if unit_by_station[sid] == uid]
+                unit_hmi = hmi_cmd.get(uid) if isinstance(hmi_cmd, dict) and uid in hmi_cmd else hmi_cmd
+                pre_unit_snaps[uid] = ctrl.tick(
+                    [m.em_report() for m in members],
+                    host_edges=host_edges,
+                    hmi=unit_hmi if isinstance(unit_hmi, dict) else {},
+                )
         if coordination:
             denied, control = coordination.tick(
                 {} if cycle else previous.get("stations", {}),
@@ -741,7 +1031,13 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
                 station_status = {}
             evaluated_step = runner.step
             local_before = dict(runner.vars)
-            result = runner.scan(host=host_cmd, status=station_status, ports=inputs, dt_ms=dt_ms)
+            result = runner.scan(
+                host=host_cmd,
+                status=station_status,
+                ports=inputs,
+                dt_ms=dt_ms,
+                unit_snap=pre_unit_snaps.get(unit_by_station.get(sid, "")) if use_packml else None,
+            )
             # Inputs read by this EM, not the end-of-scan bus (another EM may write later).
             # Missing variables must remain absent. Never fill in a missing contact with False.
             observations = {
@@ -863,10 +1159,16 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
             }
             for hs_id in ws.cell.handshakes
         }
+        if use_packml:
+            for sid, state_item in states.items():
+                uid = unit_by_station[sid]
+                state_item["unit"] = pre_unit_snaps[uid]
+
         trace.append({
             "scan": number,
             "dt_ms": dt_ms,
             **({"coordination":control} if control else {}),
+            **({"units": pre_unit_snaps} if use_packml else {}),
             "stations": states,
             "links": {key: bus[tuple(link.source.split("."))] for key, link in ws.cell.links.items()},
             "host": {"cmd": host_cmd, "status": host_sts},
@@ -877,8 +1179,16 @@ def replay_cell(ws: Workspace, scans: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "schema": "af-cell-replay/1",
         "spec_hash": ws.spec_hash(),
+        "simulation_scope": {
+            "kind": "cell",
+            "packml": use_packml,
+            "includes_unit_state": use_packml,
+            "includes_coordination": bool(ws.coordination),
+            "excludes_physical_plc_io": True,
+        },
         "trace": trace,
         "handshake_violations": all_violations,
+        **({"units": {uid: ctrl.manager.snapshot() for uid, ctrl in unit_ctrls.items()}} if use_packml else {}),
         "final": {
             sid: {
                 "step": runner.step,

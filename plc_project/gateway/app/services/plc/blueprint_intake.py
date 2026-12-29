@@ -7,22 +7,17 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, coordination, craft_draft, workflow
+from gateway.app.services.plc import blueprint_nl, blueprint_synthesizer, coordination, craft_draft, patch_dsl, workflow
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
 from plc_engine.af.station.spec import SpecError
 
 DOMAINS: tuple[str, ...] = ("architecture", "stations", "devices", "safety", "interfaces")
 MAX_GUIDED_TURNS = 5
-_CODEGEN_FORBIDDEN_RE = re.compile(
-    r"(FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR_INPUT|VAR_OUTPUT|<SW\.Blocks\.|<\?xml\b)",
-    re.IGNORECASE,
-)
 
 
 def _now_iso() -> str:
@@ -102,9 +97,43 @@ def get_intake_session(project_id: str, project_root: Path) -> dict[str, Any]:
 
 def update_craft_draft(project_id: str, project_root: Path, patch: dict[str, Any]) -> dict[str, Any]:
     """Apply direct zero-LLM user edits to the CraftSpec whiteboard (<10ms)."""
+    try:
+        patch_dsl.assert_no_plc_code(patch, field_path="craft_draft_patch")
+    except ValueError as exc:
+        raise SpecError(str(exc), code="codegen_guard_rejected") from exc
+
     session = get_intake_session(project_id, project_root)
     updated_spec = craft_draft.apply_craft_draft_patch(session.get("spec") or _default_spec(), patch)
+    if "flows" in patch or "parse_flow_text" in patch:
+        updated_spec.pop("workflow", None)
     session["spec"] = updated_spec
+    session["preview_analysis"] = None
+
+    gaps = [
+        g for g in (session.get("blocking_gaps") or [])
+        if isinstance(g, dict) and g.get("id") != "workflow"
+    ]
+    safety = updated_spec.get("safety") or {}
+    domain_status = dict(session.get("domain_status") or {d: "incomplete" for d in DOMAINS})
+    if safety.get("fault_reaction") in {"stop", "hold", "abort"}:
+        gaps = [g for g in gaps if g.get("domain") != "safety"]
+        domain_status["safety"] = "complete"
+    override = updated_spec.get("craft_draft_override") or {}
+    if isinstance(override.get("stations"), list) and override["stations"]:
+        gaps = [g for g in gaps if g.get("domain") != "stations"]
+        domain_status["stations"] = "complete"
+    session["blocking_gaps"] = gaps
+    session["domain_status"] = domain_status
+    score_map = {"complete": 1.0, "assumed": 0.75, "incomplete": 0.0}
+    session["completeness_pct"] = round(
+        sum(score_map.get(domain_status.get(d, "incomplete"), 0.0) for d in DOMAINS) / len(DOMAINS) * 100
+    )
+    session["ready_to_generate"] = bool(
+        not gaps
+        and (updated_spec.get("stations") or override.get("stations"))
+        and safety.get("fault_reaction") in {"stop", "hold", "abort"}
+    )
+
     session["craft_draft"] = craft_draft.build_craft_draft(
         updated_spec,
         str(session.get("combined_prompt") or ""),
@@ -151,7 +180,7 @@ def _merge_spec(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
         if isinstance(p_safety.get("outputs"), dict):
             safety.setdefault("outputs", {}).update(p_safety["outputs"])
         reaction = p_safety.get("fault_reaction")
-        if isinstance(reaction, str) and reaction.strip().lower() in {"abort", "stop"}:
+        if isinstance(reaction, str) and reaction.strip().lower() in {"abort", "stop", "hold"}:
             safety["fault_reaction"] = reaction.strip().lower()
         if isinstance(p_safety.get("homing"), str) and p_safety["homing"].strip():
             safety["homing"] = p_safety["homing"].strip()
@@ -273,7 +302,7 @@ def _validate_intake_state(
                 "reason": "相同元器件将共用只读标准驱动 FB 并分配全局唯一设备编号（device_id）。",
                 "options": [
                     {"id": "cyl_sensor", "label": "气缸 + 到位传感器", "value": "每个物理工位配置双控气缸(actuator_2pos)与光电到位传感器(digital_sensor)"},
-                    {"id": "servo_cyl", "label": "伺服轴 + 夹紧气缸", "value": "配置单轴运动(motion_axis)与夹紧气缸(actuator_2pos)"},
+                    {"id": "servo_cyl", "label": "伺服轴 + 夹紧气缸", "value": "配置单轴运动(servo_axis)与夹紧气缸(actuator_2pos)"},
                 ],
             })
 
@@ -327,7 +356,16 @@ def _validate_and_preview_workflow(
     project_name: str,
     reg_text: str,
 ) -> dict[str, Any]:
-    if turn_count > 1 and spec.get("workflow") and not (spec_patch or {}).get("workflow"):
+    patch_nonempty = {k for k, v in (spec_patch or {}).items() if v not in (None, {}, [], "")}
+    only_non_workflow = patch_nonempty <= {
+        "safety",
+        "host",
+        "architecture",
+        "structure",
+        "process",
+        "project_summary",
+    }
+    if turn_count > 1 and spec.get("workflow") and not (spec_patch or {}).get("workflow") and not only_non_workflow:
         raise SpecError("补充条件尚未合入现有工序，请重新核对完整流程。")
     if coordination.requested(combined_prompt) and not spec.get("coordination"):
         raise SpecError("共享资源或恢复约束尚未落实，请明确区域、参与方、申请与占用步骤、释放反馈、优先级、时限和复位策略。")
@@ -442,7 +480,11 @@ def _try_repair_intake_workflow(
         )
     except Exception:  # noqa: BLE001
         return None
-    if not raw or _CODEGEN_FORBIDDEN_RE.search(raw):
+    if not raw:
+        return None
+    try:
+        patch_dsl.assert_clean_intake_text(raw)
+    except ValueError:
         return None
     try:
         parsed = json.loads(raw)
@@ -559,6 +601,162 @@ def _build_preview_analysis(
     }
 
 
+def _run_deterministic_intake_turn(
+    project_root: Path,
+    session: dict[str, Any],
+    clean_msg: str,
+    opts: dict[str, str],
+    *,
+    facts: dict[str, Any] | None,
+    project_name: str,
+    reg_text: str,
+    catalog: dict[str, Any],
+    status: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute a zero-LLM deterministic intake turn using _deterministic_craft_plan + craft/parser."""
+    opt_desc = "; ".join(
+        f"{k}={v}" for k, v in opts.items() if not (k == "workflow" and v in {"accept_latest", "redescribe"})
+    )
+    user_display = (
+        clean_msg
+        if not opt_desc
+        else (f"{clean_msg}\n[已选澄清项] {opt_desc}" if clean_msg else f"[已选澄清项] {opt_desc}")
+    )
+    is_rewrite = clean_msg.startswith("[工位运行逻辑完整重写") or opts.get("workflow") in {"accept_latest", "redescribe"}
+
+    messages = list(session.get("messages") or [])
+    sources = list(session.get("source_turns") or [m for m in messages if m.get("role") == "user"])
+    questions = {
+        str(gap.get("id")): str(gap.get("question") or "")
+        for gap in session.get("blocking_gaps") or []
+        if isinstance(gap, dict) and gap.get("question")
+    }
+    turn_rec = {"role": "user", "content": user_display, "at": _now_iso(), "selected_options": opts}
+    if user_display:
+        messages.append(turn_rec)
+        sources.append({**turn_rec, "questions": questions})
+    session["source_turns"] = sources
+
+    if is_rewrite and clean_msg:
+        combined_prompt = clean_msg
+        session["source_turns"] = [{**turn_rec, "questions": {}}]
+    else:
+        combined_prompt = "\n".join(
+            str(m.get("content") or "") for m in sources if str(m.get("content") or "").strip()
+        )
+    session["combined_prompt"] = combined_prompt
+
+    base_spec = copy.deepcopy(session.get("spec") or _default_spec())
+    if is_rewrite:
+        for stale_key in ("workflow", "stations", "calls", "process", "coordination", "craft_draft_override"):
+            base_spec.pop(stale_key, None)
+
+    answers: dict[str, Any] = {}
+    if opts.get("gap_safety_reaction") in {"stop", "hold", "abort"}:
+        answers["safety_reaction"] = opts["gap_safety_reaction"]
+    elif (base_spec.get("safety") or {}).get("fault_reaction") in {"stop", "hold", "abort"}:
+        answers["safety_reaction"] = base_spec["safety"]["fault_reaction"]
+    elif any(tok in combined_prompt.lower() for tok in ("受控停止", "受控停机", "stop_step")):
+        answers["safety_reaction"] = "stop"
+    elif any(tok in combined_prompt.lower() for tok in ("立即中止", "abort")):
+        answers["safety_reaction"] = "abort"
+
+    if opts.get("gap_architecture_structure") in {"process", "line"}:
+        answers["structure_mode"] = opts["gap_architecture_structure"]
+    elif base_spec.get("structure") in {"process", "line"}:
+        answers["structure_mode"] = base_spec["structure"]
+
+    spec_patch: dict[str, Any] = {}
+    warnings: list[str] = []
+    if combined_prompt.strip():
+        try:
+            det_plan = blueprint_synthesizer._deterministic_craft_plan(
+                combined_prompt,
+                facts=facts,
+                answers=answers,
+                project_name=project_name or "AF_Cell",
+                registry_text=reg_text,
+            )
+            spec_patch = {
+                "project_summary": det_plan.get("project_summary") or combined_prompt[:80],
+                "structure": det_plan.get("structure") or "line",
+                "process": det_plan.get("process"),
+                "stations": det_plan.get("stations") or [],
+                "calls": det_plan.get("calls") or [],
+                "safety": {
+                    "inputs": (det_plan.get("safety") or {}).get("inputs") or {},
+                    "outputs": (det_plan.get("safety") or {}).get("outputs") or {},
+                    **({"fault_reaction": answers["safety_reaction"]} if answers.get("safety_reaction") else {}),
+                },
+            }
+        except SpecError as exc:
+            warnings.append(str(exc))
+    elif answers.get("safety_reaction") or answers.get("structure_mode"):
+        spec_patch = {
+            **({"structure": answers["structure_mode"]} if answers.get("structure_mode") else {}),
+            **({"safety": {"fault_reaction": answers["safety_reaction"]}} if answers.get("safety_reaction") else {}),
+        }
+
+    merged_spec = _merge_spec(base_spec, spec_patch)
+    parsed_flows = craft_draft.parse_arrow_flows(combined_prompt)
+    if parsed_flows:
+        override = dict(merged_spec.get("craft_draft_override") or {})
+        if not override.get("flows"):
+            override["flows"] = parsed_flows
+        merged_spec["craft_draft_override"] = override
+
+    merged_assumptions = list(session.get("assumptions") or [])
+    gaps, domain_status, pct, ready = _validate_intake_state(
+        merged_spec, [], merged_assumptions, set(catalog["drivers"])
+    )
+    preview_analysis: dict[str, Any] | None = None
+    if merged_spec.get("stations"):
+        try:
+            preview_analysis = _build_preview_analysis(
+                merged_spec, combined_prompt or clean_msg, facts, project_name, reg_text,
+            )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"确定性预览提示：{exc}")
+
+    session["turn_count"] = int(session.get("turn_count") or 0) + 1
+    session["remaining_turns"] = max(0, MAX_GUIDED_TURNS - int(session["turn_count"]))
+    session["turn_budget"] = MAX_GUIDED_TURNS
+    session["interview_mode"] = "guided"
+    session["spec"] = merged_spec
+    session["assumptions"] = merged_assumptions
+    session["blocking_gaps"] = gaps[:1] if not ready else []
+    session["domain_status"] = domain_status
+    session["completeness_pct"] = pct
+    session["ready_to_generate"] = ready
+    session["warnings"] = warnings
+    draft_state = craft_draft.build_craft_draft(
+        merged_spec, combined_prompt, merged_assumptions, warnings
+    )
+    session["craft_draft"] = draft_state
+    session["preview_analysis"] = preview_analysis
+
+    reply = (
+        f"已按确定性规则解析 {len(merged_spec.get('stations') or [])} 个工位并更新工艺草稿。"
+        if ready
+        else f"已按确定性规则提取工艺草稿，仍待确认：{gaps[0]['question']}" if gaps
+        else "已按确定性规则更新工艺草稿。"
+    )
+    messages.append({"role": "assistant", "content": reply, "at": _now_iso()})
+    session["messages"] = messages[-30:]
+    session["updated_at"] = _now_iso()
+    _write_json(_session_path(project_root), session)
+
+    return {
+        "status": "ok",
+        "engine": "deterministic",
+        "assistant_reply": reply,
+        "session": session,
+        "preview_analysis": preview_analysis,
+        "craft_draft": draft_state,
+        "llm_status": status,
+    }
+
+
 def run_intake_turn(
     project_id: str,
     project_root: Path,
@@ -568,14 +766,34 @@ def run_intake_turn(
     facts: dict[str, Any] | None = None,
     project_name: str = "",
     registry_text: str = "",
+    use_llm: bool = True,
+    require_llm: bool = True,
 ) -> dict[str, Any]:
-    """Run one turn of slot-driven LLM craft interview without generating PLC code."""
+    """Run one turn of slot-driven LLM or deterministic craft interview without generating PLC code."""
     reg_text = registry_text.strip() or blueprint_synthesizer.default_registry_text()
     catalog = blueprint_synthesizer.load_driver_catalog(reg_text)
     available_drivers = sorted(k for k in catalog["drivers"] if k not in {"req_id", "alarm_manager"})
     session = get_intake_session(project_id, project_root)
     status = blueprint_nl.llm_status()
     settings = llm_settings()
+    clean_msg = (message or "").strip()
+    opts = dict(selected_options or {})
+
+    if not use_llm or (settings is None and not require_llm):
+        if not clean_msg and not opts:
+            raise SpecError("请输入工艺描述或选择至少一项澄清选项")
+        return _run_deterministic_intake_turn(
+            project_root,
+            session,
+            clean_msg,
+            opts,
+            facts=facts,
+            project_name=project_name,
+            reg_text=reg_text,
+            catalog=catalog,
+            status=status,
+        )
+
     if settings is None:
         return {
             "status": "llm_required",
@@ -585,13 +803,43 @@ def run_intake_turn(
             "preview_analysis": session.get("preview_analysis"),
         }
 
-    clean_msg = (message or "").strip()
-    is_rewrite = clean_msg.startswith("[工位运行逻辑完整重写")
-    opts = dict(selected_options or {})
     if not clean_msg and not opts:
         raise SpecError("请输入工艺描述或选择至少一项澄清选项")
 
-    opt_desc = "; ".join(f"{k}={v}" for k, v in opts.items())
+    is_accept_latest = opts.get("workflow") == "accept_latest"
+    is_redescribe_opt = opts.get("workflow") == "redescribe"
+    if is_redescribe_opt and not clean_msg:
+        session["interview_mode"] = "redescribe"
+        session["ready_to_generate"] = False
+        session["preview_analysis"] = None
+        session["warnings"] = []
+        session["blocking_gaps"] = [
+            {
+                "id": "gap_redescribe_logic",
+                "domain": "stations",
+                "question": "请一次性描述各工位的完整运行逻辑（将覆盖此前冲突描述）。",
+                "reason": "可直接按「工位清单与归属 → 正常动作顺序 → 互锁/双反馈防呆 → 故障/急停/断点恢复」一段写清，提交后直接生成蓝图。",
+                "options": [],
+            }
+        ]
+        reply = "已切换为完整重写模式，请在下方直接描述各工位的完整运行逻辑。"
+        messages = list(session.get("messages") or [])
+        messages.append({"role": "assistant", "content": reply, "at": _now_iso()})
+        session["messages"] = messages[-30:]
+        session["updated_at"] = _now_iso()
+        _write_json(_session_path(project_root), session)
+        return {
+            "status": "refining",
+            "assistant_reply": reply,
+            "session": session,
+            "preview_analysis": None,
+            "llm_status": status,
+        }
+
+    is_rewrite = clean_msg.startswith("[工位运行逻辑完整重写") or bool(is_redescribe_opt and clean_msg) or bool(is_accept_latest and clean_msg)
+    opt_desc = "; ".join(
+        f"{k}={v}" for k, v in opts.items() if not (k == "workflow" and v in {"accept_latest", "redescribe"})
+    )
     user_display = clean_msg if not opt_desc else (f"{clean_msg}\n[已选澄清项] {opt_desc}" if clean_msg else f"[已选澄清项] {opt_desc}")
 
     io_summary = [
@@ -709,10 +957,12 @@ def run_intake_turn(
             "preview_analysis": session.get("preview_analysis"),
         }
 
-    if _CODEGEN_FORBIDDEN_RE.search(raw or ""):
+    try:
+        patch_dsl.assert_clean_intake_text(raw or "")
+    except ValueError as exc:
         return {
             "status": "llm_error",
-            "message": "AI 返回包含原始 PLC 代码片段，已被安全边界拦截，请重新补充工艺描述。",
+            "message": f"AI 返回包含原始 PLC 代码片段，已被安全边界拦截：{exc}",
             "llm_status": status,
             "session": session,
             "preview_analysis": session.get("preview_analysis"),
@@ -737,15 +987,19 @@ def run_intake_turn(
             "preview_analysis": session.get("preview_analysis"),
         }
 
-    base_spec = session.get("spec") or _default_spec()
-    if is_rewrite and "coordination" not in (parsed.get("spec_patch") or {}):
-        base_spec = {k: v for k, v in base_spec.items() if k != "coordination"}
+    base_spec = copy.deepcopy(session.get("spec") or _default_spec())
+    if is_rewrite or is_accept_latest:
+        for stale_key in ("workflow", "stations", "calls", "process", "coordination", "craft_draft_override"):
+            base_spec.pop(stale_key, None)
     merged_spec = _merge_spec(base_spec, parsed.get("spec_patch") or {})
     merged_assumptions = _merge_assumptions(session.get("assumptions") or [], parsed.get("assumptions") or [])
     llm_gaps = parsed.get("blocking_gaps") if isinstance(parsed.get("blocking_gaps"), list) else []
     gaps, domain_status, pct, ready = _validate_intake_state(
         merged_spec, llm_gaps, merged_assumptions, set(catalog["drivers"])
     )
+    if parsed.get("ready_to_generate") is False:
+        ready = False
+        pct = min(pct, 95)
 
     session["turn_count"] = int(session.get("turn_count") or 0) + 1
     messages = list(session.get("messages") or [])
@@ -753,8 +1007,9 @@ def run_intake_turn(
     questions = {str(gap.get("id")):str(gap.get("question") or "")
                  for gap in session.get("blocking_gaps") or [] if isinstance(gap,dict) and gap.get("question")}
     turn = {"role":"user","content":user_display,"at":_now_iso(),"selected_options":opts}
-    messages.append(turn)
-    sources.append({**turn, "questions":questions})
+    if user_display:
+        messages.append(turn)
+        sources.append({**turn, "questions":questions})
     session["source_turns"] = sources
     reply = str(parsed.get("assistant_reply") or "").strip() or (
         "所有关键工艺槽位已确认完毕，可预览骨架并生成 AF V3.0 蓝图。" if ready else "已更新当前理解，请补充以下关键确认项。"
@@ -771,6 +1026,10 @@ def run_intake_turn(
     if is_rewrite:
         combined_prompt = clean_msg
         session["source_turns"] = [{**turn, "questions": {}}]
+    elif is_accept_latest:
+        prior_msgs = [str(m.get("content") or "").strip() for m in sources if str(m.get("content") or "").strip()]
+        combined_prompt = prior_msgs[-1] if prior_msgs else str(session.get("combined_prompt") or "")
+        session["source_turns"] = [{**turn, "content": combined_prompt, "questions": {}}] if combined_prompt else []
     else:
         combined_prompt = "\n".join(
             str(m["content"]) for m in sources if str(m.get("content") or "").strip()

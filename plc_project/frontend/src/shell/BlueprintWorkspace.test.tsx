@@ -23,6 +23,7 @@ import {
 } from "./BlueprintReplayPanel";
 import {
   BlueprintWorkspace,
+  CollapsedDraftBanner,
   deleteClick,
   deriveObjectStates,
   detectConflictCollisions,
@@ -31,6 +32,7 @@ import {
   expandCollapsedForStations,
   focusDiagnosticView,
   generationBindingSummary,
+  isSafetyCriticalProposal,
   localParseGatewayDetail,
   resolveQuickAddState,
   type ExtendedBlueprintProposal,
@@ -915,5 +917,70 @@ describe("Physical workstations have no step sequence of their own", () => {
     const markup = renderToStaticMarkup(<BlueprintWorkspace />);
     expect(markup).toContain("openControl · 工控蓝图");
     expect(markup).toContain("新建");
+  });
+
+  it("detects SAFETY_CRITICAL proposals on collapsed draft banner and routes to dock instead of direct apply (H-G1)", () => {
+    const safetyProposal = {
+      proposal_id: "prop-safe-1",
+      project_id: "prj-1",
+      conversation_id: "cv-1",
+      base_hash: "aaaa11112222",
+      candidate_hash: "bbbb33334444",
+      operation: { kind: "delete_step", station: "ST01", step: 10 },
+      files: {},
+      diff: "- step 10",
+      state: "draft",
+      graph_diff: {
+        risk_level: "SAFETY_CRITICAL",
+        requires_second_confirmation: true,
+      },
+      preview: {} as ExtendedBlueprintProposal["preview"],
+    } as ExtendedBlueprintProposal;
+
+    expect(isSafetyCriticalProposal(safetyProposal)).toBe(true);
+
+    const safetyHtml = renderToStaticMarkup(
+      <CollapsedDraftBanner
+        proposal={safetyProposal}
+        activeConfirmPlan={null}
+        activeClarify={null}
+        activeCandidates={[]}
+        busy={false}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        explain={(t) => t}
+        onOpenDock={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+      />,
+    );
+    expect(safetyHtml).toContain("SAFETY_CRITICAL");
+    expect(safetyHtml).toContain("展开进行安全二次确认");
+    expect(safetyHtml).not.toContain("确认应用");
+
+    const normalProposal = {
+      ...safetyProposal,
+      graph_diff: { risk_level: "PROCESS_LOGIC", requires_second_confirmation: false },
+    } as ExtendedBlueprintProposal;
+    expect(isSafetyCriticalProposal(normalProposal)).toBe(false);
+    const normalHtml = renderToStaticMarkup(
+      <CollapsedDraftBanner
+        proposal={normalProposal}
+        activeConfirmPlan={null}
+        activeClarify={null}
+        activeCandidates={[]}
+        busy={false}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        explain={(t) => t}
+        onOpenDock={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+      />,
+    );
+    expect(normalHtml).not.toContain("SAFETY_CRITICAL");
+    expect(normalHtml).toContain("确认应用");
   });
 });

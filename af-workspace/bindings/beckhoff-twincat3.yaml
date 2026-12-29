@@ -1,0 +1,32 @@
+schema: binding/1
+binding_id: beckhoff-twincat3
+display_name: 倍福 CX5140 TwinCAT 3 (EtherCAT)
+target: twincat3
+controller_model_id: beckhoff_cx5140
+profile:
+  vendor: Beckhoff
+  ide: TwinCAT 3.1 Build 4024+
+  delivery_level: L1
+safety_channels:
+  - logical_signal: Safety.EStopOk
+    channel_type: HARDWIRED_SAFETY_RELAY
+    physical_address: ""
+    safety_module: ""
+tasks:
+  - name: Task_Fast
+    type: cyclic
+    interval: T#2ms
+    priority: 2
+    pou_instance: PRG_AF_Fast
+  - name: Task_Main
+    type: cyclic
+    interval: T#10ms
+    priority: 10
+    pou_instance: PRG_AF_Main
+    startup_pou: PRG_AF_Startup
+io_bindings: {}
+opcua:
+  endpoint: ""
+  address_style: twincat_ads
+  namespace: 4
+  application_name: PLC1

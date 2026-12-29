@@ -154,11 +154,20 @@ export function groups(st: BlueprintStation): PathGroup[] {
   for (const s of st.steps) if (!seen.has(s.step)) walk({ entry: s.step, title: s.name });
   return result.sort((a, b) => Number(!!a.special) - Number(!!b.special));
 }
-export function wiring(project: BlueprintProject, st: BlueprintStation, ref: string) {
+export type WiringPin = {
+  pin: string;
+  key: string;
+  id: string;
+  location: string;
+  contract?: string;
+  signal: BlueprintProject["signals"][string] | undefined;
+};
+
+export function wiring(project: BlueprintProject, st: BlueprintStation, ref: string): WiringPin[] {
   const [name] = ref.split(".");
   if (name === "IO")
     return [
-      { pin: "IO", key: ref.slice(3), id: "", location: st.name, signal: project.signals[ref.slice(3)] },
+      { pin: "IO", key: ref.slice(3), id: "", location: st.name, contract: undefined, signal: project.signals[ref.slice(3)] },
     ];
   const [base, idx] = name.replace("]", "").split("[");
   const dev = st.devices?.[base];
@@ -169,13 +178,17 @@ export function wiring(project: BlueprintProject, st: BlueprintStation, ref: str
     const id = (Array.isArray(dev.device_id) ? dev.device_id[i] : dev.device_id) || "";
     const location = (Array.isArray(dev.location) ? dev.location[i] : dev.location) || st.name;
     const pins = Object.entries(row);
-    return (pins.length ? pins : [["", ""]]).map(([pin, key]) => ({
-      pin,
-      key,
-      id,
-      location,
-      signal: project.signals[key],
-    }));
+    return (pins.length ? pins : [["", ""]]).map(([pin, key]) => {
+      const isContract = typeof key === "string" && key.startsWith("@");
+      return {
+        pin,
+        key,
+        id,
+        location,
+        contract: isContract ? "报文块契约" : undefined,
+        signal: project.signals[key],
+      };
+    });
   });
 }
 export function refsAt(st: BlueprintStation, step: StationStep, v: Values = {}) {
@@ -306,6 +319,76 @@ export function connections(
       Number(b.active) - Number(a.active) || Number(a.direction === "out") - Number(b.direction === "out"),
   );
 }
+type BlockedPortWait = { port: string; expected: boolean };
+
+function findBlockedPortInTree(
+  node: ConditionTree | undefined,
+  values: Values,
+  negated = false,
+): BlockedPortWait | undefined {
+  if (!node) return undefined;
+  if (node[0] === "un" && node[1] === "NOT") {
+    return findBlockedPortInTree(node[2], values, !negated);
+  }
+  if (node[0] === "ref") {
+    if (node[1] === "Port" && !node[2] && node[3]) {
+      const raw = values["Port." + node[3]];
+      const expected = !negated;
+      if (raw != null && Boolean(raw) !== expected) {
+        return { port: node[3], expected };
+      }
+      if (raw == null) {
+        return { port: node[3], expected };
+      }
+    }
+    return undefined;
+  }
+  if (node[0] === "bin" && (node[1] === "AND" || node[1] === "OR")) {
+    const isAnd = node[1] === "AND";
+    const effectiveAnd = negated ? !isAnd : isAnd;
+    const leftVal = read(node[2], values);
+    const rightVal = read(node[3], values);
+    const leftBlocked = leftVal == null ? true : negated ? Boolean(leftVal) : !Boolean(leftVal);
+    const rightBlocked = rightVal == null ? true : negated ? Boolean(rightVal) : !Boolean(rightVal);
+    if (effectiveAnd) {
+      return (
+        (leftBlocked ? findBlockedPortInTree(node[2], values, negated) : undefined) ??
+        (rightBlocked ? findBlockedPortInTree(node[3], values, negated) : undefined)
+      );
+    }
+    if (leftBlocked && rightBlocked) {
+      return (
+        findBlockedPortInTree(node[2], values, negated) ??
+        findBlockedPortInTree(node[3], values, negated)
+      );
+    }
+  }
+  return undefined;
+}
+
+function findBlockedPortWait(
+  station: BlueprintStation,
+  wait: string,
+  values: Values,
+): BlockedPortWait | undefined {
+  const tree = station.condition_trees?.[wait];
+  if (tree) {
+    const found = findBlockedPortInTree(tree, values);
+    if (found) return found;
+  }
+  const matches = [...wait.matchAll(/\b(NOT\s+)?Port\.(\w+)\b/gi)];
+  if (!matches.length) return undefined;
+  for (const match of matches) {
+    const port = match[2];
+    const expected = !match[1];
+    const raw = values["Port." + port];
+    if (raw == null || Boolean(raw) !== expected) {
+      return { port, expected };
+    }
+  }
+  return undefined;
+}
+
 export function causeChain(project: BlueprintProject, sid: string, frame: Frame) {
   const visited = new Set<string>(),
     path: { station: string; step: number; wait?: string; cycle: boolean; changed: boolean }[] = [];
@@ -320,17 +403,15 @@ export function causeChain(project: BlueprintProject, sid: string, frame: Frame)
     const node = { station: sid, step: state.step, wait, cycle: false, changed: false };
     path.push(node);
     if (!wait) break;
-    // Only attribute an unambiguous input wait. Composite gates are inspected at their leaves.
-    const port = wait.match(/^\s*(?:NOT\s+)?Port\.(\w+)\s*$/i)?.[1];
-    if (!port) break;
-    const link = Object.values(project.links ?? {}).find((l) => l.target === sid + "." + port);
+    const blocked = findBlockedPortWait(station, wait, valuesAt(frame, sid));
+    if (!blocked) break;
+    const link = Object.values(project.links ?? {}).find((l) => l.target === sid + "." + blocked.port);
     if (!link) break;
     const [source, output] = link.source.split(".");
     const end = frame.stations[source]?.ports?.[output];
-    const atRead = state.observations?.["Port." + port];
-    const expected = !/^\s*NOT\s+/i.test(wait);
+    const atRead = state.observations?.["Port." + blocked.port];
     // A later producer can have satisfied this wait after the consumer's turn.
-    if (end != null && Boolean(end) === expected) {
+    if (end != null && Boolean(end) === blocked.expected) {
       node.changed = true;
       break;
     }

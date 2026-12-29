@@ -68,13 +68,19 @@ def build_craft_draft(
                     item["status"] = "confirmed"
 
     safety_spec = spec.get("safety") or {}
-    safety_summary = copy.deepcopy(override["safety"]) if isinstance(override.get("safety"), dict) else {
-        "fault_reaction": safety_spec.get("fault_reaction") or "stop",
-        "recovery_mode": "review_reset",
-        "estop_readonly": True,
-        "debounce_ms": 200,
-        "default_timeout_ms": 5000,
-    }
+    fault_reaction_confirmed = bool(safety_spec.get("fault_reaction"))
+    if isinstance(override.get("safety"), dict):
+        safety_summary = copy.deepcopy(override["safety"])
+        safety_summary.setdefault("fault_reaction_confirmed", fault_reaction_confirmed)
+    else:
+        safety_summary = {
+            "fault_reaction": safety_spec.get("fault_reaction") or "stop",
+            "fault_reaction_confirmed": fault_reaction_confirmed,
+            "recovery_mode": "review_reset",
+            "estop_readonly": True,
+            "debounce_ms": 200,
+            "default_timeout_ms": 5000,
+        }
 
     return {
         "schema": "opencontrol-craft-draft/2",

@@ -1,4 +1,4 @@
-import { GatewayError, requestPlc } from "../lib/plcGateway";
+import { GATEWAY_BASE, GatewayError, requestPlc } from "../lib/plcGateway";
 
 export const STATION_API = "/api/v1/plc/af-workspace";
 export type WorkspaceFiles = Record<string, string>;
@@ -199,6 +199,9 @@ export interface GraphDiffSummary {
   external_refs?: string[];
   validation_ok?: boolean;
   diagnostics?: BlueprintDiagnostic[];
+  risk_level?: "SAFETY_CRITICAL" | "PROCESS_LOGIC" | "TIMING_ONLY" | string;
+  requires_second_confirmation?: boolean;
+  risk_reasons?: { rule: string; level: string; where?: string; message: string }[];
 }
 export interface ClarifyCandidate {
   station: string;
@@ -224,6 +227,8 @@ export interface ConditionTrace {
 export interface StationProject {
   name: string; title: string; profile: Record<string, string>; signal_count: number;
   signals: Record<string, { dir: string; type: string; label: string; station?: number; component?: string; address?:string; tag_name?:string; source_file?:string; source_row?:number }>; stations: Station[];
+  params?: Record<string, { type: string; default: string; label?: string }>;
+  external_dbs?: Record<string, Record<string, unknown>>;
   locations?: Record<string, string>; links?: Record<string, StationLink>;
   handshakes?: Record<string, { relation: string; request: string; ack: string; request_hold: string; request_reset: string; ack_reset: string; next_accept: string }>;
   references?: Record<string, ReferenceEntry>;
@@ -232,6 +237,7 @@ export interface StationProject {
     step_station?: string;
     fault_rule?: string;
     status?: Record<string, { type?: string; value?: string; label?: string }>;
+    cmds?: Record<string, { type?: string; comment?: string; offset?: string; init?: unknown }>;
   };
 }
 export type ConditionTree = ["lit",string] | ["ref", string,ConditionTree|null,string|null] | ["un",string,ConditionTree] | ["bin",string,ConditionTree,ConditionTree];
@@ -279,6 +285,13 @@ export interface LlmStatus {
   base_url: string;
   env_vars?: string[];
   reason?: string;
+  provider_id?: string | null;
+  provider_name?: string | null;
+  provider_type?: string | null;
+  preset_id?: string | null;
+  role_bindings?: string[] | Record<string, string>;
+  has_secret?: boolean;
+  masked_key?: string;
 }
 export interface IntakeGap {
   id: string;
@@ -294,6 +307,7 @@ export interface IntakeAssumption {
   label: string;
   value: unknown;
   confirmed?: boolean;
+  status?: "confirmed" | "rejected" | "pending" | string;
 }
 export interface IntakeMessage {
   role: "user" | "assistant" | string;
@@ -344,7 +358,8 @@ export interface CraftDraft {
   standard_nodes?: CraftDraftFlowStep[];
   interlocks: CraftDraftInterlock[];
   safety: {
-    fault_reaction: "stop" | "abort" | string;
+    fault_reaction: "stop" | "hold" | "abort" | string;
+    fault_reaction_confirmed?: boolean;
     recovery_mode: string;
     estop_readonly: boolean;
     debounce_ms: number;
@@ -369,10 +384,32 @@ export interface CodesysExportResult {
     gvls: string[];
     pous: string[];
     ir_hash?: string;
+    sys_time_dependency?: {
+      uses_sys_time: boolean;
+      callers: string[];
+      severity?: "warning" | "info" | string;
+    };
     warnings?: string[];
     verification?: {
       tc6_deep?: { passed: boolean; errors?: string[] };
-      ironplc?: { checked: boolean; passed: boolean; version?: string; scope?: string; reason?: string };
+      full_st_static?: {
+        checked: boolean;
+        passed: boolean;
+        scope?: string;
+        engine?: string;
+        external_compiler?: { name: string; path: string } | null;
+        files_checked?: number;
+        error_count?: number;
+        errors?: string[];
+      };
+      ironplc?: {
+        checked: boolean;
+        passed: boolean;
+        version?: string;
+        scope?: string;
+        scope_detail?: string;
+        reason?: string;
+      };
     };
   };
   lint_report: {
@@ -404,7 +441,8 @@ export interface IntakeSession {
   updated_at?: string;
 }
 export interface IntakeTurnResult {
-  status: "ready" | "refining" | "llm_required" | "llm_error";
+  status: "ok" | "ready" | "refining" | "llm_required" | "llm_error";
+  engine?: string;
   message?: string;
   assistant_reply?: string;
   session: IntakeSession;
@@ -509,9 +547,12 @@ export interface ReplayCompareResponse {
 }
 
 export function blueprintApi<T>(projectId: string, path = "", method = "GET", body?: unknown): Promise<T> {
-  return requestPlc<T>(`${STATION_API}/projects/${projectId}${path}`, body === undefined ? undefined : {
-    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+  const init: RequestInit = { method };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  return requestPlc<T>(`${STATION_API}/projects/${encodeURIComponent(projectId)}${path}`, init);
 }
 export interface SourceLocation { scl_file: string; scl_line: number; yaml_file: string; yaml_line: number; step?: number; field?: string }
 export interface StationPreview {
@@ -914,7 +955,7 @@ function checkedList<T extends DocumentListPayload>(data: T): T {
 }
 
 export async function listDocuments(projectId: string): Promise<DocumentListPayload> {
-  return checkedList(await requestPlc<DocumentListPayload>(`${STATION_API}/projects/${projectId}/documents`));
+  return checkedList(await requestPlc<DocumentListPayload>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/documents`));
 }
 
 // Upload returns one file's metadata and aggregate facts, unlike list and delete.
@@ -932,7 +973,7 @@ export async function uploadDocument(
   const form = new FormData();
   form.append("file", file);
   form.append("doc_kind", docKind);
-  const receipt = await requestPlc<UploadReceipt>(`${STATION_API}/projects/${projectId}/documents/upload`, {
+  const receipt = await requestPlc<UploadReceipt>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/documents/upload`, {
     method: "POST",
     body: form,
   });
@@ -947,12 +988,12 @@ export async function deleteDocument(
   docId: string,
 ): Promise<{ deleted: string; documents: ProjectDocument[]; facts: DocumentListPayload["facts"] }> {
   return checkedList(await requestPlc<DocumentListPayload & {deleted: string}>(
-    `${STATION_API}/projects/${projectId}/documents/${encodeURIComponent(docId)}`, { method: "DELETE" },
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(docId)}`, { method: "DELETE" },
   ));
 }
 
 export function getIoBindings(projectId: string, useLlm = false): Promise<IoBindingView> {
-  return requestPlc<IoBindingView>(`${STATION_API}/projects/${projectId}/io-bindings?use_llm=${useLlm ? "true" : "false"}`);
+  return requestPlc<IoBindingView>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/io-bindings?use_llm=${useLlm ? "true" : "false"}`);
 }
 
 export function applyIoBindings(
@@ -961,7 +1002,7 @@ export function applyIoBindings(
   allowManual = false,
   label = "应用实体 IO 绑定",
 ): Promise<{ spec_hash: string; manifest: Record<string, unknown>; scl: Record<string, string>; io_binding: Record<string, unknown>; binding_view: IoBindingView }> {
-  return requestPlc(`${STATION_API}/projects/${projectId}/io-bindings/apply`, {
+  return requestPlc(`${STATION_API}/projects/${encodeURIComponent(projectId)}/io-bindings/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ bindings, allow_manual: allowManual, label }),
@@ -973,7 +1014,7 @@ export function applyHostComm(
   items: HostCommItem[],
   label = "同步上位机通信表",
 ): Promise<{ spec_hash: string; manifest: Record<string, unknown>; scl: Record<string, string>; project: BlueprintProject }> {
-  return requestPlc(`${STATION_API}/projects/${projectId}/host-comm/apply`, {
+  return requestPlc(`${STATION_API}/projects/${encodeURIComponent(projectId)}/host-comm/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ items, label }),
@@ -985,7 +1026,7 @@ export function applyHostComm(
  * 已经绑过的不动。蓝图改过、新加了信号之后用它补绑。
  */
 export function autoBindIo(projectId: string, useLlm = true, label = "自动 IO 绑定"): Promise<IoAutoBindingResult> {
-  return requestPlc<IoAutoBindingResult>(`${STATION_API}/projects/${projectId}/io-bindings/auto`, {
+  return requestPlc<IoAutoBindingResult>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/io-bindings/auto`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ use_llm: useLlm, label }),
@@ -1000,7 +1041,7 @@ export function getIntakeSession(
   projectId: string,
 ): Promise<{ session: IntakeSession; llm_status: LlmStatus }> {
   return requestPlc<{ session: IntakeSession; llm_status: LlmStatus }>(
-    `${STATION_API}/projects/${projectId}/blueprint/intake`,
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/intake`,
   );
 }
 
@@ -1008,11 +1049,18 @@ export function postIntakeTurn(
   projectId: string,
   message: string,
   selectedOptions: Record<string, string> = {},
+  useLlm = true,
+  requireLlm = false,
 ): Promise<IntakeTurnResult> {
-  return requestPlc<IntakeTurnResult>(`${STATION_API}/projects/${projectId}/blueprint/intake/turn`, {
+  return requestPlc<IntakeTurnResult>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/intake/turn`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, selected_options: selectedOptions }),
+    body: JSON.stringify({
+      message,
+      selected_options: selectedOptions,
+      use_llm: useLlm,
+      require_llm: requireLlm,
+    }),
   });
 }
 
@@ -1020,7 +1068,7 @@ export function resetIntakeSession(
   projectId: string,
 ): Promise<{ session: IntakeSession; llm_status: LlmStatus }> {
   return requestPlc<{ session: IntakeSession; llm_status: LlmStatus }>(
-    `${STATION_API}/projects/${projectId}/blueprint/intake`,
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/intake`,
     { method: "DELETE" },
   );
 }
@@ -1030,7 +1078,7 @@ export function patchIntakeDraft(
   patch: Record<string, unknown>,
 ): Promise<{ session: IntakeSession; craft_draft: CraftDraft }> {
   return requestPlc<{ session: IntakeSession; craft_draft: CraftDraft }>(
-    `${STATION_API}/projects/${projectId}/blueprint/intake/draft`,
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/intake/draft`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -1046,7 +1094,7 @@ export function suggestIntakeNodes(
   nextLabel = "",
 ): Promise<SuggestNodesResult> {
   return requestPlc<SuggestNodesResult>(
-    `${STATION_API}/projects/${projectId}/blueprint/intake/suggest-nodes`,
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/intake/suggest-nodes`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1057,30 +1105,169 @@ export function suggestIntakeNodes(
 
 export function commitCraftDraft(
   projectId: string,
+  safety?: {
+    confirm_safety?: boolean;
+    safety_ack_reason?: string;
+    confirmed_by?: string;
+  },
 ): Promise<{ spec_hash: string; manifest: Record<string, unknown>; project: Record<string, unknown> }> {
-  return requestPlc(`${STATION_API}/projects/${projectId}/blueprint/intake/commit-draft`, {
-    method: "POST",
-  });
+  const init: RequestInit = { method: "POST" };
+  if (safety) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(safety);
+  }
+  return requestPlc(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/intake/commit-draft`,
+    init,
+  );
 }
 
 export function exportCodesysL1(projectId: string): Promise<CodesysExportResult> {
-  return requestPlc<CodesysExportResult>(`${STATION_API}/projects/${projectId}/export/codesys`, {
+  return requestPlc<CodesysExportResult>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/export/codesys`, {
     method: "POST",
   });
 }
 
 export function codesysDownloadUrl(projectId: string): string {
-  return `${STATION_API}/projects/${projectId}/export/codesys/download`;
+  return `${GATEWAY_BASE}${STATION_API}/projects/${encodeURIComponent(projectId)}/export/codesys/download`;
+}
+
+export interface HardwareController {
+  model_id: string;
+  vendor: string;
+  display_name: string;
+  target_family: "siemens" | "codesys" | "inovance" | "twincat3" | string;
+  delivery_level: "L1" | "L2" | string;
+  fieldbus: string;
+  address_syntax: string;
+  max_di: number;
+  max_do: number;
+  max_ai?: number;
+  max_ao?: number;
+  max_axes: number;
+  work_memory_kb?: number;
+  min_cycle_ms: number;
+  supports_safety_f_cpu: boolean;
+  order_number: string;
+}
+
+export interface HardwareFitFinding {
+  code: string;
+  severity: "error" | "warn" | "info" | string;
+  message: string;
+}
+
+export interface HardwareFitReport {
+  passed: boolean;
+  target_family: string;
+  delivery_level: string;
+  usage: {
+    di: number;
+    max_di: number;
+    do: number;
+    max_do: number;
+    ai?: number;
+    max_ai?: number;
+    ao?: number;
+    max_ao?: number;
+    axes: number;
+    max_axes: number;
+    unbound: number;
+  };
+  findings: HardwareFitFinding[];
+}
+
+export interface HardwareSafetyChannel {
+  logical_signal: string;
+  channel_type: string;
+  physical_address: string;
+  safety_module?: string;
+}
+
+export interface HardwareBindingSpec {
+  schema?: string;
+  binding_id: string;
+  display_name?: string;
+  target: "siemens" | "codesys" | "inovance" | "twincat3" | string;
+  controller_model_id: string;
+  profile?: Record<string, string>;
+  io_bindings?: Record<string, { address?: string; tag_name?: string }>;
+  safety_channels?: HardwareSafetyChannel[];
+  opcua?: Record<string, unknown>;
+}
+
+export interface HardwareBindingSavePayload {
+  target: string;
+  display_name?: string;
+  controller_model_id?: string;
+  profile?: Record<string, string>;
+  io_bindings?: Record<string, { address?: string; tag_name?: string }>;
+  safety_channels?: HardwareSafetyChannel[];
+  opcua?: Record<string, unknown>;
+}
+
+export function listBindings(projectId: string): Promise<{ bindings: HardwareBindingSpec[] }> {
+  return requestPlc<{ bindings: HardwareBindingSpec[] }>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/bindings`,
+  );
+}
+
+export function saveBinding(
+  projectId: string,
+  bindingId: string,
+  payload: HardwareBindingSavePayload,
+): Promise<{ binding: HardwareBindingSpec; fit: HardwareFitReport | null }> {
+  return requestPlc<{ binding: HardwareBindingSpec; fit: HardwareFitReport | null }>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/bindings/${encodeURIComponent(bindingId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteBinding(
+  projectId: string,
+  bindingId: string,
+): Promise<{ deleted: string }> {
+  return requestPlc<{ deleted: string }>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/bindings/${encodeURIComponent(bindingId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function exportForBinding(
+  projectId: string,
+  bindingId: string,
+): Promise<Record<string, unknown>> {
+  return requestPlc<Record<string, unknown>>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/export?binding_id=${encodeURIComponent(bindingId)}`,
+    { method: "POST" },
+  );
+}
+
+export function bindingExportDownloadUrl(projectId: string, bindingId: string): string {
+  return `${GATEWAY_BASE}${STATION_API}/projects/${encodeURIComponent(projectId)}/export/download?binding_id=${encodeURIComponent(bindingId)}`;
 }
 
 export function ackAssumptions(
   projectId: string,
   ids: string[] = [],
+  options?: {
+    status?: "confirmed" | "rejected";
+    value?: unknown;
+    updates?: Record<string, unknown>;
+  },
 ): Promise<{ assumptions: IntakeAssumption[] }> {
-  return requestPlc<{ assumptions: IntakeAssumption[] }>(`${STATION_API}/projects/${projectId}/assumptions/ack`, {
+  const body: Record<string, unknown> = { ids };
+  if (options?.status) body.status = options.status;
+  if (options && "value" in options && options.value !== undefined) body.value = options.value;
+  if (options?.updates) body.updates = options.updates;
+  return requestPlc<{ assumptions: IntakeAssumption[] }>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/assumptions/ack`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -1091,7 +1278,7 @@ export function analyzeBlueprint(
   useLlm = true,
   requireLlm = false,
 ): Promise<BlueprintAnalysis> {
-  return requestPlc<BlueprintAnalysis>(`${STATION_API}/projects/${projectId}/blueprint/analyze`, {
+  return requestPlc<BlueprintAnalysis>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/analyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt, answers, use_llm: useLlm, require_llm: requireLlm }),
@@ -1110,9 +1297,12 @@ export function generateBlueprint(
     require_llm?: boolean;
     assumptions?: IntakeAssumption[];
     label?: string;
+    confirm_safety?: boolean;
+    safety_ack_reason?: string;
+    confirmed_by?: string;
   },
 ): Promise<BlueprintGenerateResult> {
-  return requestPlc<BlueprintGenerateResult>(`${STATION_API}/projects/${projectId}/blueprint/generate`, {
+  return requestPlc<BlueprintGenerateResult>(`${STATION_API}/projects/${encodeURIComponent(projectId)}/blueprint/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1161,6 +1351,108 @@ export function deleteCustomFlowTemplate(
   return requestPlc<{ deleted: string }>(
     `${STATION_API}/flow-templates/custom/${encodeURIComponent(templateId)}`,
     { method: "DELETE" },
+  );
+}
+
+export const deleteCustomTemplate = deleteCustomFlowTemplate;
+
+export interface TrashedProjectItem {
+  id: string;
+  project_id?: string;
+  name: string;
+  source?: string;
+  spec_hash?: string;
+  deleted_at?: string;
+  updated_at?: number;
+  trash_id?: string;
+}
+
+export function listTrashedProjects(): Promise<{ projects: TrashedProjectItem[] }> {
+  return requestPlc<{ projects: TrashedProjectItem[] }>(`${STATION_API}/projects/trash`);
+}
+
+export function restoreProject(
+  projectId: string,
+): Promise<{ restored: boolean; project: BlueprintRecord | null }> {
+  return requestPlc<{ restored: boolean; project: BlueprintRecord | null }>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/restore`,
+    { method: "POST" },
+  );
+}
+
+export function convertImportedObject(
+  projectId: string,
+  blockName: string,
+  payload?: { station_id?: string; label?: string },
+): Promise<Record<string, unknown> & { project?: BlueprintRecord; spec_hash?: string; station?: string }> {
+  return requestPlc(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/imported-objects/${encodeURIComponent(blockName)}/convert-station`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    },
+  );
+}
+
+export function bindDbBlocks(
+  projectId: string,
+  blocks?: string[] | Record<string, unknown>[],
+  label = "绑定外部 DB 契约",
+): Promise<{ spec_hash?: string; external_dbs?: Record<string, unknown>; project?: BlueprintProject }> {
+  const dbBlocksPayload = Array.isArray(blocks)
+    ? blocks.map((item) => (typeof item === "string" ? { name: item } : item))
+    : undefined;
+  const blockNames = Array.isArray(blocks)
+    ? blocks
+        .map((item) => (typeof item === "string" ? item : String((item as { name?: string }).name || "")))
+        .filter(Boolean)
+    : undefined;
+  return requestPlc(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/db-blocks/bind`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(dbBlocksPayload !== undefined ? { db_blocks: dbBlocksPayload } : {}),
+        ...(blockNames ? { block_names: blockNames } : {}),
+        label,
+      }),
+    },
+  );
+}
+
+export function archiveProjectMethod(
+  projectId: string,
+  methodId: string,
+): Promise<{ archived?: string; method_id?: string; deleted?: string }> {
+  return requestPlc(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/methods/${encodeURIComponent(methodId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export interface TargetProbeTarget {
+  kind: "predicate" | "handshake" | string;
+  label?: string;
+  station?: string;
+  step?: number;
+  expression?: string;
+  pair?: string[];
+  runnable?: boolean;
+}
+
+export interface TargetProbeStatus {
+  available: boolean;
+  ironplc_available?: boolean;
+  version?: string;
+  reason?: string;
+  probe_targets: TargetProbeTarget[];
+}
+
+export function fetchTargetProbeStatus(projectId: string): Promise<TargetProbeStatus> {
+  return requestPlc<TargetProbeStatus>(
+    `${STATION_API}/projects/${encodeURIComponent(projectId)}/targets/probe/status`,
   );
 }
 

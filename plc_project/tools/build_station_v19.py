@@ -107,7 +107,7 @@ def build(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> dic
         raise FileExistsError(f"目标工程已存在，请换一个名称或目录：{project_dir}")
     ws = Workspace(workspace)
     compiled = compile_workspace(ws)
-    profile = ws.cell.profile
+    profile = ws.effective_profile()
 
     output.mkdir(parents=True, exist_ok=True)
     source = output / f"{name}.scl"
@@ -230,7 +230,7 @@ def diagnose(workspace: Path, output: Path, name: str, timeout_s: int = 900) -> 
     output.mkdir(parents=True, exist_ok=True)
     ws = Workspace(workspace)
     compiled = compile_workspace(ws)
-    profile = ws.cell.profile
+    profile = ws.effective_profile()
     source = output / f"{name}.scl"
     source.write_text(native_source(compiled["files"]), encoding="utf-8-sig")
     obs = write_obs(compiled, output)

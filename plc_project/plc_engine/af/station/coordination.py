@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, ValidationError
 
 from ..methods.resources import Resource, Scenario, Strict, catalog, signature
-from . import graph
+from . import expr, graph
 from .spec import SpecError
 
 
@@ -30,6 +30,41 @@ def descendants(policy, index, member):
                 yield zone_id, ordinal
 
 
+def _flatten_and(node: tuple) -> list[tuple]:
+    if node[:2] == ("bin", "AND"):
+        return _flatten_and(node[2]) + _flatten_and(node[3])
+    return [node]
+
+
+def _contains_host_reset(node: tuple) -> bool:
+    if node == ("ref", "Host", None, "Reset"):
+        return True
+    if node[:2] == ("bin", "OR"):
+        return _contains_host_reset(node[2]) or _contains_host_reset(node[3])
+    return False
+
+
+def _is_valid_fault_reset_cond(if_expr: str) -> bool:
+    try:
+        tree = expr.parse(if_expr)
+    except expr.ExprError:
+        return False
+    factors = _flatten_and(tree)
+    has_not_alarm = ("un", "NOT", ("ref", "Alarm", None, "Active")) in factors
+    has_host_reset = any(_contains_host_reset(f) for f in factors)
+    return has_not_alarm and has_host_reset
+
+
+def _is_benign_reset_stmt(stmt: Any) -> bool:
+    if stmt.call is not None or stmt.if_ is not None or stmt.set is None:
+        return False
+    if stmt.set in {"Port.ErrorID", "PendingTimeoutErrID"}:
+        return stmt.value in (0, 0.0, "0")
+    if stmt.set == "OpMutexBusy":
+        return stmt.value in (False, "FALSE", 0)
+    return False
+
+
 def validate(ws, raw):
     if raw is None:
         return None
@@ -46,19 +81,30 @@ def validate(ws, raw):
     if len(ids) != len(set(ids)) or any(not 0 <= n <= 32766 for n in ids):
         raise SpecError("资源协调要求每个执行工站具有唯一且有效的位置编号")
     for station in ws.stations.values():
+        if station.reserved:
+            continue
         if not graph.has_fault_step(station):
             raise SpecError(f"{station.station} 缺少故障处理步，无法执行全单元中止复核")
         fault = next(s for s in station.steps if s.step == station.fault_step)
+        if fault.next is not None or fault.return_ or fault.call or fault.on_timeout or not fault.when:
+            raise SpecError(f"{station.station} 缺少从故障步显式复位到待命的路径")
+        reset_h = fault.when[0]
+        extra_branches = fault.when[1:]
         if (
-            len(fault.when) != 1
-            or fault.next is not None
-            or fault.return_
-            or fault.call
-            or fault.on_timeout
-            or fault.when[0].goto != station.initial_step
-            or fault.when[0].do
-            or fault.when[0].call
-            or " ".join(fault.when[0].if_.split()) != "Host.Reset AND NOT Alarm.Active"
+            reset_h.goto != station.initial_step
+            or reset_h.call
+            or reset_h.return_ is not None
+            or reset_h.alarm is not None
+            or not _is_valid_fault_reset_cond(reset_h.if_)
+            or not all(_is_benign_reset_stmt(stmt) for stmt in reset_h.do)
+            or any(
+                h.goto is not None
+                or h.call is not None
+                or h.return_ is not None
+                or h.alarm is not None
+                or not h.do
+                for h in extra_branches
+            )
         ):
             raise SpecError(f"{station.station} 缺少从故障步显式复位到待命的路径")
     covered = set()

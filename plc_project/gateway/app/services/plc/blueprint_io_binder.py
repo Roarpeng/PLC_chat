@@ -10,6 +10,7 @@ import yaml
 from gateway.app.services.plc import blueprint_docs
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
 from plc_engine.af.station import build as af_build
+from plc_engine.af.station.schema_models import find_io_overlaps, parse_io_address
 from plc_engine.af.station.spec import SCL_TYPES, SpecError, Workspace, check_identifier
 
 _PREFIX_RE = re.compile(r"^(?:di|dq|do|ai|aq|in|out|sig|i|q)_+", re.IGNORECASE)
@@ -130,6 +131,23 @@ def _llm_suggest_unmatched(
         return {}
 
 
+def _addr_span(addr: str) -> tuple[str, int, int] | None:
+    try:
+        parsed = parse_io_address(addr)
+    except SpecError:
+        return None
+    if parsed["is_wildcard"]:
+        return None
+    return (str(parsed["area"]), int(parsed["start_bit"]), int(parsed["end_bit"]))
+
+
+def _overlaps_any(span: tuple[str, int, int] | None, taken: list[tuple[str, int, int]]) -> bool:
+    if span is None:
+        return False
+    area, start_bit, end_bit = span
+    return any(t_area == area and t_start < end_bit and start_bit < t_end for t_area, t_start, t_end in taken)
+
+
 def build_io_binding_view(
     ws: Workspace,
     facts: dict[str, Any],
@@ -139,13 +157,37 @@ def build_io_binding_view(
     """Build per-signal IO binding state and 1-to-1 AI/heuristic suggestions."""
     io_entries: list[dict[str, Any]] = list(facts.get("io_entries") or [])
     addr_counts: dict[str, int] = {}
-    for sig in ws.cell.signals.values():
+    valid_bound_entries: list[tuple[str, str, str]] = []
+    bound_spans: list[tuple[str, int, int]] = []
+    alias_owners: dict[str, list[str]] = {}
+    wildcard_addrs: set[str] = set()
+    for sig_name, sig in ws.cell.signals.items():
         addr = sig.address.strip().upper()
         if addr:
-            addr_counts[addr] = addr_counts.get(addr, 0) + 1
+            try:
+                parsed_sig_addr = parse_io_address(addr)
+            except SpecError:
+                parsed_sig_addr = None
+            if parsed_sig_addr and parsed_sig_addr["is_wildcard"]:
+                wildcard_addrs.add(sig_name)
+            else:
+                addr_counts[addr] = addr_counts.get(addr, 0) + 1
+                span = _addr_span(addr)
+                if span is not None:
+                    valid_bound_entries.append((sig_name, sig.dir, addr))
+                    bound_spans.append(span)
+        eff_tag = sig.tag_name.strip() or (sig_name if addr else "")
+        if eff_tag:
+            alias_owners.setdefault(eff_tag.casefold(), []).append(sig_name)
+
+    overlapping_signals: set[str] = set()
+    for ov in find_io_overlaps(valid_bound_entries):
+        overlapping_signals.add(ov["first_name"])
+        overlapping_signals.add(ov["second_name"])
+    duplicate_aliases = {k for k, owners in alias_owners.items() if len(owners) > 1}
 
     bound_addrs = set(addr_counts)
-    duplicates = {item["address"] for item in facts.get("collisions", [])}
+    duplicates = {str(item["address"]).strip().upper() for item in facts.get("collisions", []) if item.get("address")}
     name_counts: dict[str, int] = {}
     for entry in io_entries:
         key = entry["name"].casefold()
@@ -156,7 +198,10 @@ def build_io_binding_view(
             continue
         station_name = str(ws.cell.stations.get(sig.station, sig.station))
         for entry in io_entries:
-            if entry["logical_address"] in bound_addrs or entry["logical_address"] in duplicates:
+            entry_addr = str(entry["logical_address"]).strip().upper()
+            entry_is_wild = entry_addr in {"%I*", "%Q*"}
+            entry_span = None if entry_is_wild else _addr_span(entry_addr)
+            if not entry_is_wild and (entry_addr in bound_addrs or entry_addr in duplicates or _overlaps_any(entry_span, bound_spans)):
                 continue
             if entry["dir"] != sig.dir or not _type_compatible(sig.type, entry.get("data_type", "")):
                 continue
@@ -179,17 +224,23 @@ def build_io_binding_view(
         repeated.setdefault(stem, set()).add(sig.station)
     suggestions: dict[str, dict[str, Any]] = {}
     taken_addrs: set[str] = set(bound_addrs)
+    taken_spans: list[tuple[str, int, int]] = list(bound_spans)
     for score, sig_name, entry, reason in scored_pairs:
-        addr = entry["logical_address"]
-        if sig_name in suggestions or addr in taken_addrs:
+        addr = str(entry["logical_address"]).strip().upper()
+        is_wild = addr in {"%I*", "%Q*"}
+        span = None if is_wild else _addr_span(addr)
+        if sig_name in suggestions or (not is_wild and (addr in taken_addrs or _overlaps_any(span, taken_spans))):
             continue
         stem = re.sub(r"^ST\d+_", "", sig_name, flags=re.I)
         exact = (ws.cell.signals[sig_name].tag_name or sig_name).casefold() == entry["name"].casefold()
         ambiguous = not exact and len(repeated[stem]) > 1
-        taken_addrs.add(addr)
+        if not is_wild:
+            taken_addrs.add(addr)
+        if span is not None:
+            taken_spans.append(span)
         suggestions[sig_name] = {
             "entry_id": entry["id"],
-            "address": addr,
+            "address": entry["logical_address"],
             "tag_name": entry["name"],
             "score": score,
             "confidence": _confidence_bucket(min(score, 0.84) if ambiguous else score),
@@ -205,8 +256,14 @@ def build_io_binding_view(
             for name, sig in ws.cell.signals.items()
             if not sig.manual_only and not sig.address.strip() and not sig.tag_name.strip() and name not in suggestions
         ]
-        unused_entries = [e for e in io_entries if e["logical_address"] not in taken_addrs
-                          and e["logical_address"] not in duplicates]
+        unused_entries = [
+            e for e in io_entries
+            if (str(e["logical_address"]).strip().upper() in {"%I*", "%Q*"} or (
+                str(e["logical_address"]).strip().upper() not in taken_addrs
+                and str(e["logical_address"]).strip().upper() not in duplicates
+                and not _overlaps_any(_addr_span(str(e["logical_address"])), taken_spans)
+            ))
+        ]
         if still_unmatched and unused_entries:
             by_id = {e["id"]: e for e in unused_entries}
             llm_picks = _llm_suggest_unmatched(still_unmatched, unused_entries)
@@ -214,13 +271,21 @@ def build_io_binding_view(
                 sig = ws.cell.signals.get(sig_name)
                 entry = by_id.get(entry_id)
                 if (sig is None or sig.manual_only or sig.address.strip() or sig.tag_name.strip() or sig_name in suggestions
-                        or entry is None or entry["logical_address"] in taken_addrs):
+                        or entry is None):
+                    continue
+                e_addr = str(entry["logical_address"]).strip().upper()
+                e_wild = e_addr in {"%I*", "%Q*"}
+                e_span = None if e_wild else _addr_span(e_addr)
+                if not e_wild and (e_addr in taken_addrs or _overlaps_any(e_span, taken_spans)):
                     continue
                 if entry["dir"] != sig.dir or not _type_compatible(sig.type, entry.get("data_type", "")):
                     continue
                 stem = re.sub(r"^ST\d+_", "", sig_name, flags=re.I)
                 needs_review = len(repeated[stem]) > 1
-                taken_addrs.add(entry["logical_address"])
+                if not e_wild:
+                    taken_addrs.add(e_addr)
+                if e_span is not None:
+                    taken_spans.append(e_span)
                 suggestions[sig_name] = {
                     "entry_id": entry["id"],
                     "address": entry["logical_address"],
@@ -241,13 +306,23 @@ def build_io_binding_view(
     for sig_name, sig in ws.cell.signals.items():
         addr = sig.address.strip().upper()
         suggestion = suggestions.get(sig_name)
+        eff_tag = sig.tag_name.strip() or (sig_name if addr else "")
         if addr:
-            normed = blueprint_docs._normalize_io_address(addr)
-            is_conflict = (
-                addr_counts.get(addr, 0) > 1
-                or normed is None
-                or normed[1] != sig.dir
-            )
+            if sig_name in wildcard_addrs:
+                parsed_w = parse_io_address(addr)
+                is_conflict = (
+                    (bool(eff_tag) and eff_tag.casefold() in duplicate_aliases)
+                    or parsed_w["area"] != sig.dir
+                )
+            else:
+                normed = blueprint_docs._normalize_io_address(addr)
+                is_conflict = (
+                    addr_counts.get(addr, 0) > 1
+                    or sig_name in overlapping_signals
+                    or (bool(eff_tag) and eff_tag.casefold() in duplicate_aliases)
+                    or normed is None
+                    or normed[1] != sig.dir
+                )
             status = "conflict" if is_conflict else "bound"
             if is_conflict:
                 conflict_count += 1
@@ -276,6 +351,11 @@ def build_io_binding_view(
         })
 
     total = len(rows)
+    host_obj = getattr(ws.cell, "host", None)
+    host_status_obj = getattr(host_obj, "status", None) or {}
+    host_cmds_obj = getattr(host_obj, "cmds", None) or {}
+    params_obj = getattr(ws.cell, "params", None) or {}
+    external_dbs_obj = getattr(ws.cell, "external_dbs", None) or {}
     return {
         "summary": {
             "total": total,
@@ -289,6 +369,10 @@ def build_io_binding_view(
         "host_comm": facts.get("host_comm") or [],
         "db_blocks": facts.get("db_blocks") or [],
         "collisions": facts.get("collisions") or [],
+        "host_status": {k: v.model_dump() if hasattr(v, "model_dump") else v for k, v in host_status_obj.items()},
+        "host_cmds": {k: v.model_dump() if hasattr(v, "model_dump") else v for k, v in host_cmds_obj.items()},
+        "params": {k: v.model_dump() if hasattr(v, "model_dump") else v for k, v in params_obj.items()},
+        "external_dbs": dict(external_dbs_obj),
     }
 
 
@@ -304,9 +388,18 @@ def apply_io_bindings(
         raise SpecError("项目尚无可执行规格 (cell.yaml)", code="missing_file")
     cell = yaml.safe_load(files["cell.yaml"])
     signals = cell.get("signals") or {}
+    collision_addrs = {
+        str(c.get("address") or "").strip().upper()
+        for c in (facts.get("collisions") or [])
+        if isinstance(c, dict) and c.get("address")
+    }
     entries_by_addr: dict[str, dict[str, Any]] = {}
     for entry in facts.get("io_entries") or []:
-        entries_by_addr.setdefault(str(entry["logical_address"]).upper(), entry)
+        key = str(entry["logical_address"]).strip().upper()
+        if key in entries_by_addr:
+            collision_addrs.add(key)
+        else:
+            entries_by_addr[key] = entry
 
     for item in bindings:
         sig_name = str(item.get("signal") or "").strip()
@@ -316,20 +409,26 @@ def apply_io_bindings(
         raw_addr = str(item.get("address") or "").strip()
         if not raw_addr:
             sig["address"] = ""
-            sig.pop("tag_name", None)
+            if "tag_name" in item:
+                new_tag = str(item.get("tag_name") or "").strip()
+                if new_tag:
+                    sig["tag_name"] = new_tag
+                else:
+                    sig.pop("tag_name", None)
             sig.pop("source_file", None)
             sig.pop("source_row", None)
             sig.pop("data_type", None)
             continue
 
-        normed = blueprint_docs._normalize_io_address(raw_addr)
-        if normed is None:
+        try:
+            parsed = parse_io_address(raw_addr)
+        except SpecError as exc:
             raise SpecError(
-                f"信号 {sig_name}: 物理地址 {raw_addr!r} 格式不合法",
+                f"信号 {sig_name}: {exc}",
                 code="invalid_io_address",
                 file="cell.yaml",
-            )
-        addr, addr_dir, _ = normed
+            ) from exc
+        addr, addr_dir = str(parsed["canonical"]), str(parsed["area"])
         if addr_dir != sig.get("dir"):
             raise SpecError(
                 f"信号 {sig_name}: 方向为 {sig.get('dir')}，不能绑定地址 {addr}",
@@ -337,7 +436,14 @@ def apply_io_bindings(
                 file="cell.yaml",
             )
 
-        is_manual = bool(item.get("manual")) and allow_manual
+        item_manual = item.get("manual")
+        is_manual = allow_manual and (True if item_manual is None else bool(item_manual))
+        if not is_manual and addr in collision_addrs:
+            raise SpecError(
+                f"信号 {sig_name}: 物理地址 {addr} 在已上传的工程资料中存在冲突（多份资料定义不一致），请先解决冲突或手工确认",
+                code="ambiguous_io_address",
+                file="cell.yaml",
+            )
         doc_entry = entries_by_addr.get(addr)
         if doc_entry is None and not is_manual:
             raise SpecError(
@@ -354,7 +460,7 @@ def apply_io_bindings(
                 code="io_type_mismatch",
                 file="cell.yaml",
             )
-        if (sig_type == "Bool") != ("." in addr):
+        if not parsed["is_wildcard"] and (sig_type == "Bool") != (parsed["width"] == "X"):
             # Bool 点位是位地址，其余类型是字节、字或双字地址
             raise SpecError(
                 f"信号 {sig_name}: 类型为 {sig_type}，不能绑定地址 {addr}",
@@ -363,9 +469,14 @@ def apply_io_bindings(
             )
 
         sig["address"] = addr
-        tag_name = str(item.get("tag_name") or "").strip()
-        if tag_name:
-            sig["tag_name"] = tag_name
+        if "tag_name" in item:
+            tag_name = str(item.get("tag_name") or "").strip()
+            if tag_name:
+                sig["tag_name"] = tag_name
+            else:
+                sig.pop("tag_name", None)
+        elif str(sig.get("tag_name") or "").strip():
+            pass  # Preserve existing tag_name unless explicitly cleared
         elif doc_entry and doc_entry.get("name"):
             sig["tag_name"] = str(doc_entry["name"])
         else:
@@ -385,6 +496,36 @@ def apply_io_bindings(
             sig.pop("data_type", None)
             sig.pop("source_row", None)
 
+    overlap_entries = [
+        (name, str(s.get("dir") or ""), str(s.get("address") or "").strip())
+        for name, s in signals.items()
+        if isinstance(s, dict) and str(s.get("address") or "").strip()
+    ]
+    overlaps = find_io_overlaps(overlap_entries)
+    if overlaps:
+        raise SpecError(
+            overlaps[0]["message"],
+            diagnostics=[{"code": "io_address_overlap", "message": ov["message"], "file": "cell.yaml"} for ov in overlaps],
+            code="io_address_overlap",
+            file="cell.yaml",
+        )
+
+    seen_aliases: dict[str, str] = {}
+    for name, s in signals.items():
+        if not isinstance(s, dict):
+            continue
+        eff_tag = str(s.get("tag_name") or "").strip() or (name if str(s.get("address") or "").strip() else "")
+        if not eff_tag:
+            continue
+        key = eff_tag.casefold()
+        if key in seen_aliases:
+            raise SpecError(
+                f"信号 {name} 与 {seen_aliases[key]} 的 PLC 标签名 {eff_tag!r} 冲突",
+                code="duplicate_tag_name",
+                file="cell.yaml",
+            )
+        seen_aliases[key] = name
+
     updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
     ws = Workspace.from_files(updated)
     af_build.compile_workspace(ws)
@@ -395,11 +536,44 @@ def _default_for_type(dtype: str) -> str:
     return {"Bool": "FALSE", "Int": "0", "DInt": "0", "Real": "0.0", "Time": "T#0ms"}.get(dtype, "0")
 
 
+_S7_HOST_TYPE_MAP: dict[str, str] = {
+    "Bool": "Bool",
+    "Byte": "Int",
+    "Word": "Int",
+    "UInt": "Int",
+    "USInt": "Int",
+    "SInt": "Int",
+    "Int": "Int",
+    "DWord": "DInt",
+    "UDInt": "DInt",
+    "DInt": "DInt",
+    "Real": "Real",
+    "LReal": "Real",
+    "Time": "Time",
+}
+
+
+def _is_constant_expr(val: str) -> bool:
+    s = val.strip()
+    if not s:
+        return True
+    if s.upper() in {"TRUE", "FALSE"}:
+        return True
+    if re.fullmatch(r"T#[A-Za-z0-9_.+-]+", s, re.IGNORECASE):
+        return True
+    return bool(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", s))
+
+
+def _is_complex_s7_type(dtype: str) -> bool:
+    low = dtype.strip().lower()
+    return low.startswith(("string", "wstring", "array[")) or low == "char"
+
+
 def apply_host_comm_to_cell(
     files: dict[str, str],
     items: list[dict[str, Any]],
 ) -> dict[str, str]:
-    """Sync parsed host-communication fields (params/status) into ``cell.yaml`` and verify compilation."""
+    """Sync parsed host-communication fields (params/status/cmds + String/Array external DBs) into ``cell.yaml``."""
     if "cell.yaml" not in files:
         raise SpecError("项目尚无可执行规格 (cell.yaml)", code="missing_file")
     cell = yaml.safe_load(files["cell.yaml"])
@@ -409,30 +583,178 @@ def apply_host_comm_to_cell(
     params = cell.setdefault("params", {})
     host = cell.setdefault("host", {})
     host_status = host.setdefault("status", {})
+    host_cmds = host.setdefault("cmds", {})
 
     for item in items:
         field_name = str(item.get("field_name") or "").strip()
         check_identifier(field_name, f"上位机通信字段 {field_name}", file="cell.yaml")
-        dtype = blueprint_docs._canon_type(str(item.get("data_type") or "Bool"))
-        if dtype not in SCL_TYPES:
-            raise SpecError(f"上位机字段 {field_name}: AF 蓝图仅支持 {sorted(SCL_TYPES)}，当前为 {dtype}", code="unsupported_type", file="cell.yaml")
+        raw_dtype = blueprint_docs._canon_type(str(item.get("data_type") or "Bool"))
         direction = str(item.get("direction") or "status").strip().lower()
         label = str(item.get("label") or item.get("comment") or field_name)
+
+        if _is_complex_s7_type(raw_dtype):
+            # String / Array S7 types go into external_dbs so DB layout is preserved without breaking AF SCL_TYPES
+            ext_dbs = cell.setdefault("external_dbs", {})
+            raw_db = str(item.get("db_name") or "DB_Host_Ext").strip() or "DB_Host_Ext"
+            ext_db_name = "DB_Host_Ext" if raw_db == "DB_Host" else raw_db
+            check_identifier(ext_db_name, f"外部数据块 {ext_db_name}", file="cell.yaml")
+            db_entry = ext_dbs.setdefault(ext_db_name, {"name": ext_db_name, "members": []})
+            members = db_entry.setdefault("members", [])
+            if isinstance(members, dict):
+                members[field_name] = {
+                    "type": raw_dtype,
+                    "comment": label,
+                    **({"init": item["default"]} if item.get("default") not in (None, "") else {}),
+                }
+            else:
+                existing_m = next((m for m in members if isinstance(m, dict) and m.get("name") == field_name), None)
+                m_payload = {
+                    "name": field_name,
+                    "type": raw_dtype,
+                    "comment": label,
+                    **({"offset": str(item["offset"])} if item.get("offset") not in (None, "") else {}),
+                    **({"init": item["default"]} if item.get("default") not in (None, "") else {}),
+                }
+                if existing_m is not None:
+                    existing_m.update(m_payload)
+                else:
+                    members.append(m_payload)
+            continue
+
+        dtype = _S7_HOST_TYPE_MAP.get(raw_dtype, raw_dtype)
+        if dtype not in SCL_TYPES:
+            raise SpecError(f"上位机字段 {field_name}: AF 蓝图仅支持 {sorted(SCL_TYPES)}，当前为 {raw_dtype}", code="unsupported_type", file="cell.yaml")
+
         if direction == "param":
             default_val = str(item.get("default") or "").strip() or _default_for_type(dtype)
             params[field_name] = {"type": dtype, "default": default_val, "label": label}
+        elif direction == "cmd":
+            cmd_entry: dict[str, Any] = {"type": dtype, "comment": label}
+            if item.get("offset") not in (None, ""):
+                cmd_entry["offset"] = str(item["offset"])
+            init_val = item.get("init") if "init" in item else item.get("default")
+            if init_val not in (None, ""):
+                cmd_entry["init"] = init_val
+            host_cmds[field_name] = cmd_entry
         elif direction == "status":
-            val_expr = str(item.get("value") or "").strip() or _default_for_type(dtype)
+            existing_status = host_status.get(field_name) if isinstance(host_status.get(field_name), dict) else None
+            existing_val = str((existing_status or {}).get("value") or "").strip()
+            explicit_val = str(item.get("value") or "").strip()
+            if explicit_val:
+                val_expr = explicit_val
+            elif existing_val and not _is_constant_expr(existing_val):
+                val_expr = existing_val
+            else:
+                val_expr = existing_val or _default_for_type(dtype)
             entry: dict[str, Any] = {"type": dtype, "value": val_expr, "label": label}
             owner = str(item.get("owner_station") or "").strip()
             if owner:
                 entry["owner_station"] = owner
+            elif existing_status and existing_status.get("owner_station"):
+                entry["owner_station"] = existing_status["owner_station"]
             elif multi_station and not host.get("owner_station"):
                 entry["owner_station"] = first_station
             host_status[field_name] = entry
-        else:
-            # cmd fields already map to DB_Host.Cmd (Start/Cancel/Reset) or remain in DB contract
+
+    updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
+    ws_after = Workspace.from_files(updated)
+    af_build.compile_workspace(ws_after)
+    return updated
+
+
+_RESERVED_SYSTEM_DBS = frozenset({
+    "DB_Host",
+    "IoImage",
+    "Data",
+    "Units",
+    "HmiControlInterface",
+    "Relations",
+    "Allocation",
+    "CentralFunctions_DB",
+    "DB_AF_OPC_Diag",
+    "DataFromSafety",
+    "DataFromStandard",
+})
+
+
+def bind_db_blocks_to_cell(
+    files: dict[str, str],
+    db_blocks: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Bind parsed DB blocks into ``cell.yaml -> external_dbs`` and verify compilation."""
+    if "cell.yaml" not in files:
+        raise SpecError("项目尚无可执行规格 (cell.yaml)", code="missing_file")
+    if not db_blocks:
+        raise SpecError("请提供至少一个要绑定的外部数据块", code="invalid_request")
+
+    cell = yaml.safe_load(files["cell.yaml"])
+    ext_dbs = cell.setdefault("external_dbs", {})
+
+    for block in db_blocks:
+        if not isinstance(block, dict):
             continue
+        db_name = str(block.get("name") or block.get("db_name") or "").strip()
+        check_identifier(db_name, f"外部数据块 {db_name}", file="cell.yaml")
+        if db_name in _RESERVED_SYSTEM_DBS:
+            raise SpecError(f"数据块名称 {db_name} 为框架保留块名，请更换名称或通过上位机通信同步", code="name_conflict", file="cell.yaml")
+
+        raw_members = block.get("members") if block.get("members") is not None else block.get("fields")
+        norm_members: list[dict[str, Any]] = []
+        if isinstance(raw_members, dict):
+            for fname, fspec in raw_members.items():
+                fname_s = str(fname).strip()
+                check_identifier(fname_s, f"数据块 {db_name} 成员 {fname_s}", file="cell.yaml")
+                if isinstance(fspec, str):
+                    norm_members.append({"name": fname_s, "type": blueprint_docs._canon_type(fspec) or "Bool"})
+                elif isinstance(fspec, dict):
+                    raw_t = str(fspec.get("type") or fspec.get("data_type") or "Bool")
+                    m_doc: dict[str, Any] = {
+                        "name": fname_s,
+                        "type": blueprint_docs._canon_type(raw_t) or raw_t,
+                    }
+                    if fspec.get("comment") or fspec.get("label"):
+                        m_doc["comment"] = str(fspec.get("comment") or fspec.get("label"))
+                    init_val = fspec.get("init") if "init" in fspec else (fspec.get("initial_value") if "initial_value" in fspec else fspec.get("default"))
+                    if init_val not in (None, ""):
+                        m_doc["init"] = init_val
+                    if fspec.get("offset") not in (None, ""):
+                        m_doc["offset"] = str(fspec["offset"])
+                    norm_members.append(m_doc)
+        elif isinstance(raw_members, list):
+            for m in raw_members:
+                if not isinstance(m, dict):
+                    continue
+                fname_s = str(m.get("name") or "").strip()
+                if not fname_s:
+                    continue
+                check_identifier(fname_s, f"数据块 {db_name} 成员 {fname_s}", file="cell.yaml")
+                raw_t = str(m.get("type") or m.get("data_type") or "Bool")
+                m_doc = {
+                    "name": fname_s,
+                    "type": blueprint_docs._canon_type(raw_t) or raw_t,
+                }
+                if m.get("comment") or m.get("label"):
+                    m_doc["comment"] = str(m.get("comment") or m.get("label"))
+                init_val = m.get("init") if "init" in m else (m.get("initial_value") if "initial_value" in m else m.get("default"))
+                if init_val not in (None, ""):
+                    m_doc["init"] = init_val
+                if m.get("offset") not in (None, ""):
+                    m_doc["offset"] = str(m["offset"])
+                norm_members.append(m_doc)
+
+        db_record: dict[str, Any] = {
+            "name": db_name,
+            "members": norm_members,
+        }
+        if block.get("db_number") is not None:
+            db_record["db_number"] = int(block["db_number"])
+        if block.get("optimized_access") is not None:
+            db_record["optimized"] = str(block["optimized_access"]).upper() == "TRUE"
+        if block.get("source_file"):
+            db_record["source_file"] = str(block["source_file"])
+        if block.get("comment") or block.get("description"):
+            db_record["comment"] = str(block.get("comment") or block.get("description"))
+        ext_dbs[db_name] = db_record
 
     updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
     ws_after = Workspace.from_files(updated)

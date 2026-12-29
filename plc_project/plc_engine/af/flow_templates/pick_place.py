@@ -15,6 +15,7 @@ from .base import (
     HookSlotSpec,
     NameMatchRule,
     ParamField,
+    preserve_user_step_splices,
     registry,
 )
 
@@ -273,12 +274,23 @@ def _ensure_signal(
 
 
 def _set_outputs_owner(cell: dict[str, Any], station_owners: dict[int, str]) -> None:
-    """When workspace expands to multiple stations, ensure every Q signal declares owner_station."""
+    """When workspace expands to multiple stations, ensure Q signals and host.status declare owner_station."""
     for sig in (cell.get("signals") or {}).values():
         if isinstance(sig, dict) and sig.get("dir") == "Q" and not sig.get("owner_station"):
             st_num = sig.get("station")
             if isinstance(st_num, int) and st_num in station_owners:
                 sig["owner_station"] = station_owners[st_num]
+    if len(station_owners) > 1 and station_owners:
+        default_owner = sorted(station_owners.items())[0][1]
+        host = cell.get("host")
+        if isinstance(host, dict):
+            if not host.get("owner_station"):
+                host["owner_station"] = default_owner
+            statuses = host.get("status")
+            if isinstance(statuses, dict):
+                for st_spec in statuses.values():
+                    if isinstance(st_spec, dict) and not st_spec.get("owner_station"):
+                        st_spec["owner_station"] = default_owner
 
 
 def _base_cell(project_name: str) -> dict[str, Any]:
@@ -300,9 +312,11 @@ def _base_cell(project_name: str) -> dict[str, Any]:
     }
 
 
-def _find_free_seq_base(station_doc: dict[str, Any]) -> int:
+def _find_free_seq_base(station_doc: dict[str, Any], *, min_base: int = 100) -> int:
     used = {int(s["step"]) for s in station_doc.get("steps") or [] if isinstance(s, dict) and isinstance(s.get("step"), int)}
-    base = 100
+    seq_count = len(station_doc.get("sequences") or {})
+    reserved_min = ((seq_count + 2) * 10 + 99) // 100 * 100
+    base = max(100, int(min_base), reserved_min)
     while any((base + off) in used for off in (0, 10, 20, 30, 40, 45, 50, 60, 70)):
         base += _STEP_STRIDE
     return base
@@ -323,7 +337,12 @@ def _merge_params(defaults: dict[str, Any], raw: dict[str, Any] | None) -> dict[
         for k, v in raw.items():
             if k in out and v is not None:
                 if isinstance(out[k], int) and not isinstance(out[k], bool):
-                    out[k] = int(v)
+                    if isinstance(v, bool):
+                        raise SpecError(f"参数 {k} 不能为布尔值: {v!r}", code="invalid_params")
+                    try:
+                        out[k] = int(v)
+                    except (TypeError, ValueError) as exc:
+                        raise SpecError(f"参数 {k} 必须是整数: {v!r}", code="invalid_params") from exc
                 else:
                     out[k] = v
     return out
@@ -843,8 +862,21 @@ def _rebuild_hand_main_flow(hand_doc: dict[str, Any]) -> None:
             init_do.append({"set": f"Port.{pname}", "value": "Zone_Clear" in pname})
 
     seq_names = list(seqs.keys())
+    other_step_nos = {int(s["step"]) for s in other_steps if "step" in s}
     main_steps: list[dict[str, Any]] = []
     if seq_names:
+        caller_nos: list[int] = []
+        prefer_step = 10
+        for idx in range(len(seq_names)):
+            cand = (idx + 1) * 10
+            if cand < 100 and cand not in other_step_nos:
+                caller_nos.append(cand)
+            else:
+                # Allocate non-colliding main caller steps when many subflows exist
+                c = 1
+                while c in other_step_nos or c == 999 or c in caller_nos:
+                    c += 1
+                caller_nos.append(c)
         main_steps.append(
             {
                 "step": 0,
@@ -852,12 +884,12 @@ def _rebuild_hand_main_flow(hand_doc: dict[str, Any]) -> None:
                 "requirement": "初始化所有 H2S 干涉区净空=1 与握手清零，等待启动执行取放子流程",
                 "do": init_do,
                 "wait": "Host.Start",
-                "next": 10,
+                "next": caller_nos[0],
             }
         )
         for idx, seq_name in enumerate(seq_names):
-            step_no = (idx + 1) * 10
-            next_no = (idx + 2) * 10 if idx + 1 < len(seq_names) else 0
+            step_no = caller_nos[idx]
+            next_no = caller_nos[idx + 1] if idx + 1 < len(seq_names) else 0
             main_steps.append(
                 {
                     "step": step_no,
@@ -1258,99 +1290,132 @@ class _PickPlaceTemplateBase:
         dev_ids = used_dev_ids if used_dev_ids is not None else set()
         comp_hand = _ensure_component(cell, f"{hand_id}_末端执行", eff_inst_num, multi_instance=multi_instance)
 
-        def _attach_dev(dev_key: str, drv: str, label: str, io_map: dict[str, str], dev_prefix: str) -> None:
+        def _attach_dev_per_inst(
+            dev_key: str,
+            drv: str,
+            label: str,
+            build_io: Any,
+            dev_prefix: str,
+        ) -> None:
             if multi_instance:
                 devices[dev_key] = {"driver": drv, "label": label, "component": comp_hand}
                 for inst in instances:
-                    inst.setdefault("io", {})[dev_key] = dict(io_map)
+                    iid = str(inst["id"])
+                    inum = int(inst["number"])
+                    inst_owner = iid if (multi_station or len(instances) > 1) else None
+                    inst.setdefault("io", {})[dev_key] = build_io(iid, inum, inst_owner)
                     inst.setdefault("devices", {})[dev_key] = {
-                        "device_id": self._alloc_dev_id(dev_ids, str(inst["id"]), dev_prefix),
-                        "location": str(inst.get("location") or inst.get("name") or inst["id"]),
+                        "device_id": self._alloc_dev_id(dev_ids, iid, dev_prefix),
+                        "location": str(inst.get("location") or inst.get("name") or iid),
                         "component": comp_hand,
                     }
             else:
-                devices[dev_key] = {"driver": drv, "label": label, "component": comp_hand, "io": io_map}
+                devices[dev_key] = {
+                    "driver": drv,
+                    "label": label,
+                    "component": comp_hand,
+                    "io": build_io(eff_inst_id, eff_inst_num, owner),
+                }
 
         if profile.get("controller") == "robot_job":
             if "Robot" not in devices:
-                robot_io = {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"}
-                devices["Robot"] = {
-                    "driver": "robot_job",
-                    "label": "搬运机器人",
-                    "component": comp_hand,
-                    "io": robot_io,
-                }
                 if multi_instance:
+                    devices["Robot"] = {
+                        "driver": "robot_job",
+                        "label": "搬运机器人",
+                        "component": comp_hand,
+                    }
                     for inst in instances:
+                        iid = str(inst["id"])
+                        inst.setdefault("io", {})["Robot"] = {
+                            "i_Sts": f"@DB_{iid}_Robot.Sts",
+                            "o_Cmd": f"@DB_{iid}_Robot.Cmd",
+                        }
                         inst.setdefault("devices", {})["Robot"] = {
-                            "device_id": self._alloc_dev_id(dev_ids, str(inst["id"]), "RB"),
-                            "location": str(inst.get("location") or inst.get("name") or inst["id"]),
+                            "device_id": self._alloc_dev_id(dev_ids, iid, "RB"),
+                            "location": str(inst.get("location") or inst.get("name") or iid),
                             "component": comp_hand,
                         }
+                else:
+                    devices["Robot"] = {
+                        "driver": "robot_job",
+                        "label": "搬运机器人",
+                        "component": comp_hand,
+                        "io": {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"},
+                    }
         else:
             if "ServoZ" not in devices:
-                s_ready = _safe_ident(f"{eff_inst_id}_Servo_Ready", eff_inst_id, used_sigs)
-                s_homed = _safe_ident(f"{eff_inst_id}_Servo_Homed", eff_inst_id, used_sigs)
-                s_inpos = _safe_ident(f"{eff_inst_id}_Servo_InPos", eff_inst_id, used_sigs)
-                s_en = _safe_ident(f"{eff_inst_id}_Servo_Enable", eff_inst_id, used_sigs)
-                s_home = _safe_ident(f"{eff_inst_id}_Servo_Home", eff_inst_id, used_sigs)
-                s_abs = _safe_ident(f"{eff_inst_id}_Servo_MoveAbs", eff_inst_id, used_sigs)
-                _ensure_signal(cell, s_ready, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服就绪", owner_station=None)
-                _ensure_signal(cell, s_homed, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服回原完成", owner_station=None)
-                _ensure_signal(cell, s_inpos, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服定位到位", owner_station=None)
-                _ensure_signal(cell, s_en, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服使能", owner_station=owner)
-                _ensure_signal(cell, s_home, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服回原", owner_station=owner)
-                _ensure_signal(cell, s_abs, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 伺服定位启动", owner_station=owner)
-                _attach_dev(
-                    "ServoZ",
-                    "servo_axis",
-                    "移栽伺服轴",
-                    {
+                def _servo_io(iid: str, inum: int, inst_owner: str | None) -> dict[str, str]:
+                    s_ready = _safe_ident(f"{iid}_Servo_Ready", iid, used_sigs)
+                    s_homed = _safe_ident(f"{iid}_Servo_Homed", iid, used_sigs)
+                    s_inpos = _safe_ident(f"{iid}_Servo_InPos", iid, used_sigs)
+                    s_en = _safe_ident(f"{iid}_Servo_Enable", iid, used_sigs)
+                    s_home = _safe_ident(f"{iid}_Servo_Home", iid, used_sigs)
+                    s_abs = _safe_ident(f"{iid}_Servo_MoveAbs", iid, used_sigs)
+                    _ensure_signal(cell, s_ready, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 伺服就绪", owner_station=None)
+                    _ensure_signal(cell, s_homed, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 伺服回原完成", owner_station=None)
+                    _ensure_signal(cell, s_inpos, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 伺服定位到位", owner_station=None)
+                    _ensure_signal(cell, s_en, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 伺服使能", owner_station=inst_owner)
+                    _ensure_signal(cell, s_home, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 伺服回原", owner_station=inst_owner)
+                    _ensure_signal(cell, s_abs, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 伺服定位启动", owner_station=inst_owner)
+                    return {
                         "i_bHwReady": s_ready,
                         "i_bHwHomed": s_homed,
                         "i_bHwInPos": s_inpos,
                         "o_qEnable": s_en,
                         "o_qHome": s_home,
                         "o_qMoveAbs": s_abs,
-                    },
-                    "AX",
-                )
+                    }
+
+                _attach_dev_per_inst("ServoZ", "servo_axis", "移栽伺服轴", _servo_io, "AX")
 
         gripper_dev, gripper_driver = self._detect_hand_gripper(hand_doc, str(profile.get("end_effector") or "gripper"))
         if profile.get("end_effector") == "vacuum":
             gripper_dev, gripper_driver = "VacValve", "valve_1sol"
             if "VacValve" not in devices:
-                v_w = _safe_ident(f"{eff_inst_id}_Vac_WorkPos", eff_inst_id, used_sigs)
-                v_h = _safe_ident(f"{eff_inst_id}_Vac_HomePos", eff_inst_id, used_sigs)
-                v_q = _safe_ident(f"{eff_inst_id}_Vac_Out", eff_inst_id, used_sigs)
-                _ensure_signal(cell, v_w, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 负压真空到位", owner_station=None)
-                _ensure_signal(cell, v_h, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 真空释放位", owner_station=None)
-                _ensure_signal(cell, v_q, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 真空吸盘电磁阀", owner_station=owner)
-                _attach_dev("VacValve", "valve_1sol", "真空吸盘阀", {"i_bAtWork": v_w, "i_bAtHome": v_h, "o_qWork": v_q}, "VC")
+                def _vac_io(iid: str, inum: int, inst_owner: str | None) -> dict[str, str]:
+                    v_w = _safe_ident(f"{iid}_Vac_WorkPos", iid, used_sigs)
+                    v_h = _safe_ident(f"{iid}_Vac_HomePos", iid, used_sigs)
+                    v_q = _safe_ident(f"{iid}_Vac_Out", iid, used_sigs)
+                    _ensure_signal(cell, v_w, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 负压真空到位", owner_station=None)
+                    _ensure_signal(cell, v_h, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 真空释放位", owner_station=None)
+                    _ensure_signal(cell, v_q, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 真空吸盘电磁阀", owner_station=inst_owner)
+                    return {"i_bAtWork": v_w, "i_bAtHome": v_h, "o_qWork": v_q}
+
+                _attach_dev_per_inst("VacValve", "valve_1sol", "真空吸盘阀", _vac_io, "VC")
             if "BlowValve" not in devices:
-                b_w = _safe_ident(f"{eff_inst_id}_Blow_WorkPos", eff_inst_id, used_sigs)
-                b_h = _safe_ident(f"{eff_inst_id}_Blow_HomePos", eff_inst_id, used_sigs)
-                b_q = _safe_ident(f"{eff_inst_id}_Blow_Out", eff_inst_id, used_sigs)
-                _ensure_signal(cell, b_w, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 破真空吹气反馈", owner_station=None)
-                _ensure_signal(cell, b_h, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 吹气关断反馈", owner_station=None)
-                _ensure_signal(cell, b_q, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 正压破真空吹气阀", owner_station=owner)
-                _attach_dev("BlowValve", "valve_1sol", "破真空吹气阀", {"i_bAtWork": b_w, "i_bAtHome": b_h, "o_qWork": b_q}, "BL")
+                def _blow_io(iid: str, inum: int, inst_owner: str | None) -> dict[str, str]:
+                    b_w = _safe_ident(f"{iid}_Blow_WorkPos", iid, used_sigs)
+                    b_h = _safe_ident(f"{iid}_Blow_HomePos", iid, used_sigs)
+                    b_q = _safe_ident(f"{iid}_Blow_Out", iid, used_sigs)
+                    _ensure_signal(cell, b_w, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 破真空吹气反馈", owner_station=None)
+                    _ensure_signal(cell, b_h, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 吹气关断反馈", owner_station=None)
+                    _ensure_signal(cell, b_q, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 正压破真空吹气阀", owner_station=inst_owner)
+                    return {"i_bAtWork": b_w, "i_bAtHome": b_h, "o_qWork": b_q}
+
+                _attach_dev_per_inst("BlowValve", "valve_1sol", "破真空吹气阀", _blow_io, "BL")
         elif not gripper_dev:
             gripper_dev, gripper_driver = "Gripper", "actuator_2pos"
-            g_a = _safe_ident(f"{eff_inst_id}_Grip_AtA", eff_inst_id, used_sigs)
-            g_b = _safe_ident(f"{eff_inst_id}_Grip_AtB", eff_inst_id, used_sigs)
-            g_qa = _safe_ident(f"{eff_inst_id}_Grip_CmdA", eff_inst_id, used_sigs)
-            g_qb = _safe_ident(f"{eff_inst_id}_Grip_CmdB", eff_inst_id, used_sigs)
-            _ensure_signal(cell, g_a, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪闭合到位", owner_station=None)
-            _ensure_signal(cell, g_b, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪张开到位", owner_station=None)
-            _ensure_signal(cell, g_qa, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪闭合阀", owner_station=owner)
-            _ensure_signal(cell, g_qb, dir_="Q", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 夹爪张开阀", owner_station=owner)
-            _attach_dev("Gripper", "actuator_2pos", "末端气动夹爪", {"i_bAtA": g_a, "i_bAtB": g_b, "o_qA": g_qa, "o_qB": g_qb}, "GR")
+            def _grip_io(iid: str, inum: int, inst_owner: str | None) -> dict[str, str]:
+                g_a = _safe_ident(f"{iid}_Grip_AtA", iid, used_sigs)
+                g_b = _safe_ident(f"{iid}_Grip_AtB", iid, used_sigs)
+                g_qa = _safe_ident(f"{iid}_Grip_CmdA", iid, used_sigs)
+                g_qb = _safe_ident(f"{iid}_Grip_CmdB", iid, used_sigs)
+                _ensure_signal(cell, g_a, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 夹爪闭合到位", owner_station=None)
+                _ensure_signal(cell, g_b, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 夹爪张开到位", owner_station=None)
+                _ensure_signal(cell, g_qa, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 夹爪闭合阀", owner_station=inst_owner)
+                _ensure_signal(cell, g_qb, dir_="Q", st_num=inum, component=comp_hand, label=f"{iid} 夹爪张开阀", owner_station=inst_owner)
+                return {"i_bAtA": g_a, "i_bAtB": g_b, "o_qA": g_qa, "o_qB": g_qb}
+
+            _attach_dev_per_inst("Gripper", "actuator_2pos", "末端气动夹爪", _grip_io, "GR")
 
         if profile.get("force_guard") and "ForceOk" not in devices:
-            f_in = _safe_ident(f"{eff_inst_id}_ForceOk_In", eff_inst_id, used_sigs)
-            _ensure_signal(cell, f_in, dir_="I", st_num=eff_inst_num, component=comp_hand, label=f"{eff_inst_id} 接触力安全窗口", owner_station=None)
-            _attach_dev("ForceOk", "digital_sensor", "接触力防撞检测", {"i_bRaw": f_in}, "FC")
+            def _force_io(iid: str, inum: int, _inst_owner: str | None) -> dict[str, str]:
+                f_in = _safe_ident(f"{iid}_ForceOk_In", iid, used_sigs)
+                _ensure_signal(cell, f_in, dir_="I", st_num=inum, component=comp_hand, label=f"{iid} 接触力安全窗口", owner_station=None)
+                return {"i_bRaw": f_in}
+
+            _attach_dev_per_inst("ForceOk", "digital_sensor", "接触力防撞检测", _force_io, "FC")
 
         hand_doc["devices"] = devices
         return comp_hand, gripper_dev, gripper_driver
@@ -1462,6 +1527,7 @@ class _PickPlaceTemplateBase:
         eff_profile: dict[str, Any],
         eff_params: dict[str, Any],
         eff_hooks: dict[str, dict[str, Any]],
+        min_hand_seq_base: int = 100,
     ) -> dict[str, str]:
         ws = Workspace.from_files(out_files)
         target_sid = station_id.strip()
@@ -1557,6 +1623,21 @@ class _PickPlaceTemplateBase:
             s0 = {"step": 0, "name": "等待请求", "when": []}
             existing_st_steps.insert(0, s0)
         self._merge_step_do(s0, [{"set": f"{p_prefix}S2H_Ready", "value": True}])
+        standalone_cond = ""
+        if not paired:
+            dual_sensor = eff_profile.get("part_sensor") == "dual"
+            if is_pick:
+                standalone_cond = (
+                    f"Host.Start AND {present_dev}.Active AND NOT PartEmpty.Active"
+                    if dual_sensor
+                    else f"Host.Start AND {present_dev}.Active"
+                )
+            else:
+                standalone_cond = (
+                    f"Host.Start AND PartEmpty.Active AND NOT {present_dev}.Active"
+                    if dual_sensor
+                    else f"Host.Start AND NOT {present_dev}.Active"
+                )
         self._merge_step_when(
             s0,
             [
@@ -1574,7 +1655,7 @@ class _PickPlaceTemplateBase:
                         {"set": f"{p_prefix}S2H_Part_Empty", "value": True},
                     ],
                 },
-                {"if": f"Port.{req_base}" if paired else "Host.Start", "goto": st_base},
+                {"if": f"Port.{req_base}" if paired else standalone_cond, "goto": st_base},
             ],
         )
 
@@ -1611,6 +1692,8 @@ class _PickPlaceTemplateBase:
             hand_s0 = next((s for s in hand_steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
             hand_s999 = next((s for s in hand_steps if isinstance(s, dict) and int(s.get("step", -1)) == 999), None)
 
+            planned_hand_seqs = len(hand_doc.get("sequences") or {}) + len(target_instances)
+            eff_hand_min_base = max(min_hand_seq_base, ((planned_hand_seqs + 2) * 10 + 99) // 100 * 100)
             for inst_id in target_instances:
                 inst_num = int(ws.stations[inst_id].number) if inst_id in ws.stations else st_num
                 self._wire_pair_links(
@@ -1621,7 +1704,7 @@ class _PickPlaceTemplateBase:
                     target_instance_id=inst_id,
                 )
                 seq_name = f"{'Pick' if is_pick else 'Place'}_{inst_id}"
-                seq_base = _find_free_seq_base(hand_doc)
+                seq_base = _find_free_seq_base(hand_doc, min_base=eff_hand_min_base)
                 hand_sub_steps, hand_locked = _build_hand_subflow_steps(
                     kind=self.kind,
                     base_step=seq_base,
@@ -1734,6 +1817,7 @@ class _PickPlaceTemplateBase:
         profile: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         hooks: dict[str, dict[str, Any]] | None = None,
+        min_hand_seq_base: int = 100,
     ) -> dict[str, str]:
         out_files = dict(files)
         if not out_files or "af-driver-registry.yaml" not in out_files:
@@ -1758,6 +1842,7 @@ class _PickPlaceTemplateBase:
                 eff_profile=eff_profile,
                 eff_params=eff_params,
                 eff_hooks=eff_hooks,
+                min_hand_seq_base=min_hand_seq_base,
             )
 
         existing_stations = {
@@ -2028,8 +2113,11 @@ class _PickPlaceTemplateBase:
                 )
             else:
                 old_devs = dict(p_doc.get("devices") or {})
+                saved_meta: dict[str, dict[str, Any]] = {}
                 for managed in ("PartPresent", "PartEmpty", "Fixture"):
-                    old_devs.pop(managed, None)
+                    old_d = old_devs.pop(managed, None)
+                    if isinstance(old_d, dict):
+                        saved_meta[managed] = copy.deepcopy(old_d)
                 new_devs, comp_s, comp_f = self._provision_station_devices(
                     cell=cell,
                     st_id=sid,
@@ -2037,18 +2125,26 @@ class _PickPlaceTemplateBase:
                     multi_station=multi,
                     profile=eff_profile,
                 )
+                for mname, mspec in new_devs.items():
+                    old_d = saved_meta.get(mname)
+                    if old_d:
+                        for k in ("device_id", "location", "component", "label", "params"):
+                            if old_d.get(k):
+                                mspec[k] = copy.deepcopy(old_d[k])
                 p_doc["devices"] = {**old_devs, **new_devs}
                 present_dev = "PartPresent"
 
+            inst_ids = [str(inst["id"]) for inst in (p_doc.get("instances") or []) if isinstance(inst, dict) and inst.get("id")]
+            prefixes = {sid, p_key, *inst_ids}
             if eff_profile.get("part_sensor") != "dual":
                 sigs = cell.get("signals") or {}
                 for k in list(sigs.keys()):
-                    if k.startswith(f"{sid}_PartEmpty") or k.startswith(f"{p_key}_PartEmpty"):
+                    if any(k.startswith(f"{px}_PartEmpty") for px in prefixes):
                         sigs.pop(k, None)
             if not eff_profile.get("has_fixture"):
                 sigs = cell.get("signals") or {}
                 for k in list(sigs.keys()):
-                    if k.startswith(f"{sid}_Fix_") or k.startswith(f"{p_key}_Fix_"):
+                    if any(k.startswith(f"{px}_Fix_") for px in prefixes):
                         sigs.pop(k, None)
 
             new_steps, new_guards, new_locked = _build_station_side_steps(
@@ -2065,12 +2161,24 @@ class _PickPlaceTemplateBase:
                 return_step=0 if attached_mode else None,
                 present_dev=present_dev,
             )
+            orig_steps = list(p_doc.get("steps") or [])
             if attached_mode:
-                preserved = [s for s in (p_doc.get("steps") or []) if not (s_lo <= int(s.get("step", -1)) <= s_hi)]
+                preserved = [s for s in orig_steps if not (s_lo <= int(s.get("step", -1)) <= s_hi)]
+                preserve_user_step_splices(orig_steps, new_steps, preserved)
                 p_doc["steps"] = sorted([*preserved, *new_steps], key=lambda x: int(x["step"]))
+                if eff_profile.get("part_sensor") != "dual":
+                    cleaned_guards = [
+                        g for g in (p_doc.get("guards") or [])
+                        if isinstance(g, dict) and "PartEmpty." not in str(g.get("if") or "")
+                    ]
+                    if cleaned_guards:
+                        p_doc["guards"] = cleaned_guards
+                    else:
+                        p_doc.pop("guards", None)
                 self._merge_guards(p_doc, new_guards)
             else:
-                preserved = [s for s in (p_doc.get("steps") or []) if not (s_lo <= int(s.get("step", -1)) <= s_hi) and int(s.get("step", -1)) != 999]
+                preserved = [s for s in orig_steps if not (s_lo <= int(s.get("step", -1)) <= s_hi) and int(s.get("step", -1)) != 999]
+                preserve_user_step_splices(orig_steps, new_steps, preserved)
                 fault = next((s for s in new_steps if s["step"] == 999), None)
                 main_new = [s for s in new_steps if s["step"] != 999]
                 p_doc["steps"] = sorted([*preserved, *main_new, *([fault] if fault else [])], key=lambda x: int(x["step"]))
@@ -2101,6 +2209,10 @@ class _PickPlaceTemplateBase:
                 if "ServoZ" in devs:
                     devs.pop("ServoZ", None)
                     h_doc["devices"] = devs
+                for inst in h_doc.get("instances") or []:
+                    if isinstance(inst, dict):
+                        (inst.get("io") or {}).pop("ServoZ", None)
+                        (inst.get("devices") or {}).pop("ServoZ", None)
             h_doc.setdefault("vars", {}).setdefault("PickRetry", "Int")
             seq_name = str(f_node.get("sequence") or "")
             s_lo, s_hi = f_node.get("step_range") or [100, 170]

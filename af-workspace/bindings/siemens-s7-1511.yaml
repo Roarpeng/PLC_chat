@@ -1,0 +1,24 @@
+schema: binding/1
+binding_id: siemens-s7-1511
+display_name: 西门子 S7-1511-1 PN (TIA Portal V19)
+target: siemens
+controller_model_id: siemens_s7_1511
+profile:
+  tia_version: V19
+  cpu_type_id: "OrderNumber:6ES7 511-1AK01-0AB0/V2.5"
+io_bindings: {}
+safety_channels:
+  - logical_signal: Safety.EStopOk
+    channel_type: HARDWIRED_SAFETY_RELAY
+    physical_address: ""
+    safety_module: ""
+tasks:
+  - name: Main
+    type: cyclic
+    interval: T#10ms
+    priority: 1
+    pou_instance: OB1
+opcua:
+  endpoint: ""
+  address_style: siemens_s7
+  namespace: 3

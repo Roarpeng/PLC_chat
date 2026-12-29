@@ -217,9 +217,15 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
     )
     assert p2.status_code == 200
     prop2 = p2.json()["data"]
-    a2 = client.post(
+    assert prop2["graph_diff"]["risk_level"] == "SAFETY_CRITICAL"
+    a2_blocked = client.post(
         f"/api/v1/plc/af-workspace/projects/{pid}/proposals/{cid}/{prop2['proposal_id']}/apply",
         json={},
+    )
+    assert a2_blocked.status_code == 422
+    a2 = client.post(
+        f"/api/v1/plc/af-workspace/projects/{pid}/proposals/{cid}/{prop2['proposal_id']}/apply",
+        json={"confirm_safety": True, "safety_ack_reason": "测试附加第二工站并建立互锁"},
     )
     assert a2.status_code == 200
     rec2 = bp.read_project(pid)
@@ -270,9 +276,10 @@ def test_1_to_n_pick_and_place_pair_and_safety_skeleton_lock() -> None:
     )
     assert p3.status_code == 200
     prop3 = p3.json()["data"]
+    assert prop3["graph_diff"]["risk_level"] == "SAFETY_CRITICAL"
     a3 = client.post(
         f"/api/v1/plc/af-workspace/projects/{pid}/proposals/{cid}/{prop3['proposal_id']}/apply",
-        json={},
+        json={"confirm_safety": True, "safety_ack_reason": "测试移除夹具设备"},
     )
     assert a3.status_code == 200
     rec3 = bp.read_project(pid)

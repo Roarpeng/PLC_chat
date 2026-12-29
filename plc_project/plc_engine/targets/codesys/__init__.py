@@ -1,6 +1,6 @@
 """Standard CODESYS V3.5 L1 Automation Framework target backend.
 
-Exports a vendor-neutral validated AF workspace as:
+Exports a vendor-neutral validated AF workspace directly from AfProjectIR -> ST AST as:
 - PLCopen TC6 XML 2.01 (generated/codesys/project.xml)
 - Pure IEC 61131-3 ST files arranged by AF folders (00_Global, 01_CentralFunctions, 02_Units, 99_Library)
 - Task configuration (codesys-tasks.json), alarms, signals, source-map.json, lint-report.json, manifest.json
@@ -13,23 +13,25 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
 from typing import Any
 
-from plc_engine.af.station import build as af_build
 from plc_engine.af.station.spec import SpecError, Workspace
 from plc_engine.ir import extract_af_ir
 
 from ..projection import Execution
+from .emitter import emit_codesys_from_ir
 from .lint import RULES, lint_codesys
 from .tc6_xml import emit_tc6_xml
 from .transpile import (
     render_dut_st,
     render_gvl_st,
     render_pou_st,
-    transpile_af_to_codesys,
 )
-from .verify import verify_core_st_with_ironplc, verify_tc6_cross_refs
+from .verify import (
+    verify_core_st_with_ironplc,
+    verify_full_st_bundle,
+    verify_tc6_cross_refs,
+)
 
 CODESYS_ROOT = "generated/codesys"
 
@@ -42,69 +44,18 @@ def _safe_folder(folder: str) -> str:
     return "/".join(part for part in folder.split("/") if part)
 
 
-def _remap_source_map(
-    raw_source_map: dict[str, Any],
-    scl_to_st: dict[str, str],
-    st_contents: dict[str, str],
-) -> dict[str, Any]:
-    """Remap AF SCL source-map entries onto emitted CODESYS .st files."""
-    entries: list[dict[str, Any]] = []
-    for item in raw_source_map.get("entries", []):
-        scl_file = item.get("scl_file", "")
-        st_file = scl_to_st.get(scl_file, "")
-        if not st_file or st_file not in st_contents:
-            continue
-        st_lines = st_contents[st_file].splitlines()
-        raw_line = item.get("scl_line", 1)
-        # Try step label anchor first when present (most reliable after header strip).
-        step_no = item.get("step")
-        matched_line = 0
-        if isinstance(step_no, int):
-            step_pat = re.compile(rf"^\s*{step_no}:\s*$")
-            for idx, line in enumerate(st_lines, 1):
-                if step_pat.match(line):
-                    matched_line = idx
-                    break
-        if matched_line == 0:
-            matched_line = min(max(1, int(raw_line or 1)), max(1, len(st_lines)))
-        entries.append(
-            {
-                **{k: v for k, v in item.items() if k not in ("native_line",)},
-                "st_file": st_file,
-                "st_line": matched_line,
-            }
-        )
-    return {
-        "schema": "opencontrol-source-map/1",
-        "target": "codesys_v3.5",
-        "delivery_level": "L1",
-        "spec_hash": raw_source_map.get("spec_hash", ""),
-        "entries": entries,
-    }
+def compile_workspace(ws: Workspace, *, binding: Any | None = None) -> dict[str, Any]:
+    """Compile a validated AF workspace into a CODESYS V3.5 L1 delivery bundle via native IR -> ST AST."""
+    active_binding = binding if binding is not None else getattr(ws, "active_binding", None)
+    ir = extract_af_ir(ws)
+    emitted = emit_codesys_from_ir(ws, ir, binding=active_binding)
 
-
-def compile_workspace(ws: Workspace) -> dict[str, Any]:
-    """Compile a validated AF workspace into a CODESYS V3.5 L1 delivery bundle."""
-    siemens_bundle = af_build.compile_workspace(ws)
-    scl_files = {
-        path: content
-        for path, content in siemens_bundle["files"].items()
-        if path.endswith(".scl")
-    }
-    siemens_groups = json.loads(siemens_bundle["files"]["generated/block-groups.json"])
-    raw_source_map = json.loads(siemens_bundle["files"]["generated/source-map.json"])
-    manifest_in = siemens_bundle["manifest"]
-
-    duts, gvls, pous = transpile_af_to_codesys(
-        scl_files=scl_files,
-        block_groups=siemens_groups,
-        units=manifest_in.get("units", []),
-        signals=ws.cell.signals,
-    )
+    duts = emitted["duts"]
+    gvls = emitted["gvls"]
+    pous = emitted["pous"]
 
     files: dict[str, str] = {}
     block_groups: dict[str, str] = {}
-    scl_to_st: dict[str, str] = {}
 
     for dut in sorted(duts, key=lambda d: d.name):
         folder = _safe_folder(dut.folder)
@@ -123,34 +74,33 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         path = f"{CODESYS_ROOT}/pou/{folder}/{pou.name}.st"
         files[path] = render_pou_st(pou)
         block_groups[pou.name] = folder
-        if pou.source_scl_file:
-            scl_to_st[pou.source_scl_file] = path
 
+    task_list = emitted.get("tasks") or [
+        {
+            "name": "Task_Main",
+            "type": "cyclic",
+            "interval": "T#10ms",
+            "priority": 10,
+            "pou_instance": "PRG_AF_Main",
+            "startup_pou": "PRG_AF_Startup",
+        }
+    ]
     tasks = {
         "schema": "opencontrol-codesys-tasks/1",
         "target": "codesys_v3.5",
         "delivery_level": "L1",
-        "tasks": [
-            {
-                "name": "Task_Main",
-                "type": "cyclic",
-                "interval": "T#10ms",
-                "priority": 10,
-                "pou_instance": "PRG_AF_Main",
-                "startup_pou": "PRG_AF_Startup",
-            }
-        ],
+        "tasks": task_list,
     }
     files[f"{CODESYS_ROOT}/codesys-tasks.json"] = json.dumps(tasks, ensure_ascii=False, indent=2) + "\n"
     files[f"{CODESYS_ROOT}/block-groups.json"] = json.dumps(block_groups, ensure_ascii=False, indent=2) + "\n"
-    files[f"{CODESYS_ROOT}/alarms.csv"] = siemens_bundle["files"]["generated/alarms.csv"]
-    files[f"{CODESYS_ROOT}/alarms.json"] = siemens_bundle["files"]["generated/alarms.json"]
-    files[f"{CODESYS_ROOT}/signals.csv"] = siemens_bundle["files"]["generated/signals.csv"]
+    files[f"{CODESYS_ROOT}/alarms.csv"] = emitted["alarms_csv"]
+    files[f"{CODESYS_ROOT}/alarms.json"] = emitted["alarms_json"]
+    files[f"{CODESYS_ROOT}/signals.csv"] = emitted["signals_csv"]
 
-    project_xml = emit_tc6_xml(ws.cell.name, duts, gvls, pous)
+    project_xml = emit_tc6_xml(ws.cell.name, duts, gvls, pous, tasks=task_list)
     files[f"{CODESYS_ROOT}/project.xml"] = project_xml
 
-    source_map = _remap_source_map(raw_source_map, scl_to_st, files)
+    source_map = emitted["build_source_map"](files)
     files[f"{CODESYS_ROOT}/source-map.json"] = json.dumps(source_map, ensure_ascii=False, indent=2) + "\n"
 
     violations = lint_codesys(files, block_groups, source_map)
@@ -170,18 +120,43 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
             code="codesys_af_structure",
         )
 
-    ir = extract_af_ir(ws)
     tc6_deep = verify_tc6_cross_refs(project_xml)
-    ironplc = verify_core_st_with_ironplc(files)
     if not tc6_deep["passed"]:
         raise SpecError(
             "CODESYS PLCopen TC6 引用完整性校验失败: " + "; ".join(tc6_deep["errors"][:8]),
             code="codesys_tc6_refs",
         )
+    full_st = verify_full_st_bundle(files)
+    if not full_st["passed"]:
+        raise SpecError(
+            "CODESYS 全量 ST 静态校验失败: " + "; ".join(full_st["errors"][:8]),
+            code="codesys_st_static",
+        )
+    ironplc = verify_core_st_with_ironplc(files)
+
+    sys_time_callers = sorted(
+        pou.name
+        for pou in pous
+        if pou.name not in {"AF_ReadSysTime", "AF_DiffTime"}
+        and re.search(r"\b(?:AF_ReadSysTime|AF_DiffTime)\s*\(", "\n".join(pou.body))
+    )
+    sys_time_dependency = {
+        "uses_sys_time": bool(sys_time_callers),
+        "callers": sys_time_callers,
+        "severity": "warning" if sys_time_callers else "info",
+    }
+
     warnings = [
         "AF_ReadSysTime 当前为 L1 占位函数（返回 DT#1970-01-01-00:00:00），L2 实机前请绑定 SysTimeRtc.SysTimeRtcHighResGet 或 CAA DTUtil。",
         "本包为 L1 离线可导入包，尚未在本机 CODESYS V3.5 IDE 内执行原生编译。",
     ]
+    if sys_time_callers:
+        warnings.insert(
+            0,
+            f"强警告：当前工程以下块依赖系统时间差 ({', '.join(sys_time_callers)})，"
+            "L1 中 AF_ReadSysTime 为固定占位时间 DT#1970-01-01-00:00:00，"
+            "L2 实机前必须绑定 SysTimeRtc.SysTimeRtcHighResGet 或 CAA DTUtil。",
+        )
     if ironplc.get("checked") and not ironplc.get("passed"):
         warnings.append(f"IronPLC 子集编译提示：{ironplc.get('reason', '')}")
 
@@ -191,6 +166,8 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "brand": "openControl",
         "target": "codesys_v3.5",
         "delivery_level": "L1",
+        "emitter": "native_ir_st_ast",
+        **({"binding_id": active_binding.binding_id} if active_binding is not None else {}),
         "ide_compiled": False,
         "import_hint": "在 CODESYS V3.5 中新建 Standard Project，使用 Project -> Import PLCopenXML 导入 generated/codesys/project.xml。",
         "spec_hash": ws.spec_hash(),
@@ -201,11 +178,13 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
         "gvls": [g.name for g in sorted(gvls, key=lambda x: x.name)],
         "pous": [p.name for p in sorted(pous, key=lambda x: x.name)],
         "tasks": tasks["tasks"],
-        "alarms": len(siemens_bundle["alarms"]),
+        "alarms": len(emitted["alarms"]),
         "lint_passed": True,
+        "sys_time_dependency": sys_time_dependency,
         "warnings": warnings,
         "verification": {
             "tc6_deep": tc6_deep,
+            "full_st_static": full_st,
             "ironplc": ironplc,
         },
         "files": file_hashes,
@@ -215,7 +194,7 @@ def compile_workspace(ws: Workspace) -> dict[str, Any]:
     return {
         "files": dict(sorted(files.items())),
         "manifest": manifest,
-        "alarms": siemens_bundle["alarms"],
+        "alarms": emitted["alarms"],
         "source_map": source_map,
         "lint_report": lint_report,
     }
@@ -226,9 +205,9 @@ def generate(model: Execution) -> dict[str, Any]:
     return compile_workspace(Workspace.from_files(dict(model.files)))
 
 
-def build_to_workspace(ws: Workspace) -> dict[str, Any]:
+def build_to_workspace(ws: Workspace, *, binding: Any | None = None) -> dict[str, Any]:
     """Write CODESYS V3.5 L1 artifacts into <workspace>/generated/codesys."""
-    result = compile_workspace(ws)
+    result = compile_workspace(ws, binding=binding)
     target_dir = ws.root / CODESYS_ROOT
     target_dir.mkdir(parents=True, exist_ok=True)
     for rel_path, content in result["files"].items():

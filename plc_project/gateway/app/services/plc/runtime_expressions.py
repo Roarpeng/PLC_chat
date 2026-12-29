@@ -59,11 +59,29 @@ def _truth(value: Any) -> bool:
     return bool(value)
 
 
+MAX_AST_DEPTH = 64
+
+_INVERT_CMP = {
+    "=": "<>",
+    "<>": "=",
+    "<": ">=",
+    "<=": ">",
+    ">": "<=",
+    ">=": "<",
+}
+
+
 def _compare(op: str, left: Any, right: Any) -> bool | None:
     left, right = _number(left), _number(right)
     if isinstance(left, bool) or isinstance(right, bool):
-        left, right = bool(left), bool(right)
-    elif isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        if not (isinstance(left, bool) and isinstance(right, bool)):
+            return None
+        if op == "=":
+            return left == right
+        if op == "<>":
+            return left != right
+        return None
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
         pass
     elif type(left) is not type(right) and not (isinstance(left, str) and isinstance(right, str)):
         # 类型对不上（例如字符串对数字）：无从比较，按未知处理。
@@ -96,19 +114,24 @@ def _arith(op: str, left: Any, right: Any) -> Any:
     if op == "/":
         if not right:
             return None
-        return left // right if isinstance(left, int) and isinstance(right, int) else left / right
+        if isinstance(left, int) and isinstance(right, int):
+            q = abs(left) // abs(right)
+            return -q if (left < 0) ^ (right < 0) else q
+        return left / right
     raise ValueError(f"unknown operator {op}")
 
 
-def evaluate(node: Any, values: dict[str, Any]) -> Any:
+def evaluate(node: Any, values: dict[str, Any], _depth: int = 0) -> Any:
     """求值；操作数缺失时返回 None（未知）。"""
+    if _depth > MAX_AST_DEPTH:
+        raise ValueError(f"expression AST exceeds maximum depth ({MAX_AST_DEPTH})")
     kind = node[0]
     if kind == "lit":
         return literal(node[1])
     if kind == "var":
         return values.get(node[1])
     if kind == "un":
-        inner = evaluate(node[2], values)
+        inner = evaluate(node[2], values, _depth + 1)
         if inner is None:
             return None
         if node[1] == "NOT":
@@ -117,21 +140,21 @@ def evaluate(node: Any, values: dict[str, Any]) -> Any:
             return None
         return -inner
     if kind == "pick":
-        index = evaluate(node[1], values)
+        index = evaluate(node[1], values, _depth + 1)
         if index is None or isinstance(index, bool):
             return None
         try:
             key = str(int(index))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         chosen = node[2].get(key)
-        return evaluate(chosen, values) if chosen is not None else None
+        return evaluate(chosen, values, _depth + 1) if chosen is not None else None
     if kind == "bin":
         op = node[1]
         # AND / OR 对“未知”宽容：FALSE AND 未知 仍是 FALSE，TRUE OR 未知 仍是 TRUE。
         if op in ("AND", "OR"):
-            left = evaluate(node[2], values)
-            right = evaluate(node[3], values)
+            left = evaluate(node[2], values, _depth + 1)
+            right = evaluate(node[3], values, _depth + 1)
             if op == "AND":
                 if left is not None and not _truth(left):
                     return False
@@ -143,8 +166,8 @@ def evaluate(node: Any, values: dict[str, Any]) -> Any:
             if right is not None and _truth(right):
                 return True
             return False if left is not None and right is not None else None
-        left = evaluate(node[2], values)
-        right = evaluate(node[3], values)
+        left = evaluate(node[2], values, _depth + 1)
+        right = evaluate(node[3], values, _depth + 1)
         if left is None or right is None:
             return None
         if op in ("=", "<>", "<", "<=", ">", ">="):
@@ -153,20 +176,22 @@ def evaluate(node: Any, values: dict[str, Any]) -> Any:
     raise ValueError(f"unknown node {node[0]}")
 
 
-def _leaves(node: Any, out: list[str]) -> None:
+def _leaves(node: Any, out: list[str], _depth: int = 0) -> None:
+    if _depth > MAX_AST_DEPTH:
+        raise ValueError(f"expression AST exceeds maximum depth ({MAX_AST_DEPTH})")
     kind = node[0]
     if kind == "var":
         if node[1] not in out:
             out.append(node[1])
     elif kind == "un":
-        _leaves(node[2], out)
+        _leaves(node[2], out, _depth + 1)
     elif kind == "pick":
-        _leaves(node[1], out)
+        _leaves(node[1], out, _depth + 1)
         for leaf in node[2].values():
-            _leaves(leaf, out)
+            _leaves(leaf, out, _depth + 1)
     elif kind == "bin":
-        _leaves(node[2], out)
-        _leaves(node[3], out)
+        _leaves(node[2], out, _depth + 1)
+        _leaves(node[3], out, _depth + 1)
 
 
 def leaves(node: Any) -> list[str]:
@@ -176,66 +201,78 @@ def leaves(node: Any) -> list[str]:
     return out
 
 
-def blocking(node: Any, values: dict[str, Any]) -> list[str]:
-    """条件为假时，让它不成立的叶子变量。
-
-    AND 里取不成立的分支，OR 整体不成立时取全部，pick 只取当前活动下标分支（附带下标变量）。
-    """
+def blocking(node: Any, values: dict[str, Any], *, wanted: bool = True, _depth: int = 0) -> list[str]:
+    """条件未达成时，让它不成立的叶子变量（按德摩根律穿透 NOT）。"""
+    if _depth > MAX_AST_DEPTH:
+        raise ValueError(f"expression AST exceeds maximum depth ({MAX_AST_DEPTH})")
     kind = node[0]
-    if kind == "bin" and node[1] == "AND":
+    if kind == "un" and node[1] == "NOT":
+        return blocking(node[2], values, wanted=not wanted, _depth=_depth + 1)
+    if kind == "bin" and node[1] in ("AND", "OR"):
+        op = node[1]
+        conjunctive = (op == "AND" and wanted) or (op == "OR" and not wanted)
         out: list[str] = []
+        if conjunctive:
+            for side in (node[2], node[3]):
+                value = evaluate(side, values)
+                if value is None or _truth(value) != wanted:
+                    out += blocking(side, values, wanted=wanted, _depth=_depth + 1)
+            return list(dict.fromkeys(out)) or leaves(node)
         for side in (node[2], node[3]):
-            value = evaluate(side, values)
-            if value is None or not _truth(value):
-                out += blocking(side, values)
-        return list(dict.fromkeys(out)) or leaves(node)
+            out += blocking(side, values, wanted=wanted, _depth=_depth + 1)
+        return list(dict.fromkeys(out))
     if kind == "pick":
         out = leaves(node[1])
         index = evaluate(node[1], values)
         if index is not None and not isinstance(index, bool):
             try:
                 chosen = node[2].get(str(int(index)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 chosen = None
             if chosen is not None:
-                return list(dict.fromkeys(out + blocking(chosen, values)))
+                return list(dict.fromkeys(out + blocking(chosen, values, wanted=wanted, _depth=_depth + 1)))
         return leaves(node)
     return leaves(node)
 
 
-def expected_hints(node: Any, values: dict[str, Any], *, wanted: bool = True) -> dict[str, str]:
+def expected_hints(node: Any, values: dict[str, Any], *, wanted: bool = True, _depth: int = 0) -> dict[str, str]:
     """估算每个阻塞变量被期待的简单状态提示（如 TRUE / FALSE / 目标比较值）。"""
+    if _depth > MAX_AST_DEPTH:
+        raise ValueError(f"expression AST exceeds maximum depth ({MAX_AST_DEPTH})")
     out: dict[str, str] = {}
     kind = node[0]
     if kind == "var":
         out[node[1]] = "TRUE" if wanted else "FALSE"
         return out
     if kind == "un" and node[1] == "NOT":
-        return expected_hints(node[2], values, wanted=not wanted)
+        return expected_hints(node[2], values, wanted=not wanted, _depth=_depth + 1)
     if kind == "pick":
         index = evaluate(node[1], values)
         if index is not None and not isinstance(index, bool):
             try:
                 chosen = node[2].get(str(int(index)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 chosen = None
             if chosen is not None:
-                return expected_hints(chosen, values, wanted=wanted)
+                return expected_hints(chosen, values, wanted=wanted, _depth=_depth + 1)
         return out
     if kind == "bin":
         op = node[1]
         if op in ("AND", "OR"):
+            conjunctive = (op == "AND" and wanted) or (op == "OR" and not wanted)
             for side in (node[2], node[3]):
                 val = evaluate(side, values)
-                if op == "AND" and (val is None or not _truth(val)) or op == "OR":
-                    out.update(expected_hints(side, values, wanted=wanted))
+                if not conjunctive or val is None or _truth(val) != wanted:
+                    out.update(expected_hints(side, values, wanted=wanted, _depth=_depth + 1))
             return out
-        if op in ("=", "<>", "<", "<=", ">", ">="):
+        if op in _INVERT_CMP:
             left, right = node[2], node[3]
+            eff_op = op if wanted else _INVERT_CMP[op]
             if left[0] == "var" and right[0] == "lit":
-                out[left[1]] = f"{op} {right[1]}" if wanted else f"NOT ({op} {right[1]})"
+                out[left[1]] = f"{eff_op} {right[1]}"
             elif right[0] == "var" and left[0] == "lit":
-                out[right[1]] = f"{left[1]} {op} ?"
+                flip_dir = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=", "<>": "<>"}[eff_op]
+                out[right[1]] = f"{flip_dir} {left[1]}"
     return out
 
 

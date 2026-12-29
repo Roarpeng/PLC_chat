@@ -94,7 +94,11 @@ def test_zero_motion_devices_capability_pruning_and_scl_compile() -> None:
     )
     ws_full = Workspace.from_files(files_full)
     st_full = ws_full.stations["ST01"]
-    assert set(st_full.devices.keys()) == {"PartPresent", "PartEmpty", "Dock", "ToolId"}
+    assert set(st_full.devices.keys()) == {"PartPresent", "PartEmpty", "Dock", "DockCloseSen", "ToolId"}
+    assert st_full.devices["Dock"].params.get("i_bProtHasFeedback") is True
+    assert st_full.devices["Dock"].io["i_bProtExtPos"] == "ST01_Dock_AtOpen"
+    assert st_full.devices["Dock"].io["i_bToolPosA"] == st_full.devices["Dock"].io["i_bToolPosB"]
+    assert st_full.devices["DockCloseSen"].io["i_bRaw"] == "ST01_Dock_AtClose"
     assert set(st_full.ports.keys()) >= {
         "Req_Pick",
         "Req_Place",
@@ -142,6 +146,7 @@ def test_tool_rest_replay_pick_place_mutex_dock_and_error_ids() -> None:
     status: dict[str, Any] = {
         "Alarm.Active": False,
         "Dock.Closed": True,
+        "DockCloseSen.Active": True,
         "Dock.Opened": False,
         "PartPresent.Active": True,
         "PartEmpty.Active": False,
@@ -168,7 +173,7 @@ def test_tool_rest_replay_pick_place_mutex_dock_and_error_ids() -> None:
     assert any(a.get("call") == "Dock.Open" for a in r.trace[-1].actions)
 
     # Once Dock finishes opening, enter Step 20 -> Allow_Pick=True, Allow_Place=False
-    status = {**status, "Dock.Closed": False, "Dock.Opened": True}
+    status = {**status, "Dock.Closed": False, "DockCloseSen.Active": False, "Dock.Opened": True}
     _scan_until(r, 20, status=status, ports=pick_ports, dt_ms=50)
     assert r.ports["Allow_Pick"] is True
     assert r.ports["Allow_Place"] is False
@@ -180,7 +185,7 @@ def test_tool_rest_replay_pick_place_mutex_dock_and_error_ids() -> None:
     assert r.ports["Allow_Pick"] is False
     assert any(a.get("call") == "Dock.Close" for a in r.trace[-1].actions)
 
-    status = {**status, "Dock.Closed": True, "Dock.Opened": False}
+    status = {**status, "Dock.Closed": True, "DockCloseSen.Active": True, "Dock.Opened": False}
     _scan_until(r, 40, status=status, ports=pick_done_ports, dt_ms=50)
     assert r.ports["Present"] is False
     assert r.ports["Current_ToolID"] == 0
@@ -219,14 +224,14 @@ def test_tool_rest_replay_pick_place_mutex_dock_and_error_ids() -> None:
     # 5. Valid Place ToolID=2 -> Dock opens -> Allow_Place=True -> Tool placed & ToolId mismatches (Tool 9 instead of 2) -> ErrorID=10303
     good_place = {**idle_ports, "Req_Place": True, "Req_ToolID": 2}
     _scan_until(r, 50, status=status, ports=good_place, dt_ms=50)
-    status = {**status, "Dock.Closed": False, "Dock.Opened": True}
+    status = {**status, "Dock.Closed": False, "DockCloseSen.Active": False, "Dock.Opened": True}
     _scan_until(r, 60, status=status, ports=good_place, dt_ms=50)
     assert r.ports["Allow_Place"] is True
     assert r.ports["Allow_Pick"] is False
 
     status = {**status, "PartPresent.Active": True, "PartEmpty.Active": False, "ToolId.Valid": True, "ToolId.ToolNo": 9}
     _scan_until(r, 70, status=status, ports={**good_place, "Op_Done": True}, dt_ms=60)
-    status = {**status, "Dock.Closed": True, "Dock.Opened": False}
+    status = {**status, "Dock.Closed": True, "DockCloseSen.Active": True, "Dock.Opened": False}
     r.scan(status=status, ports={**good_place, "Op_Done": True}, dt_ms=50)
     assert r.step == 999
     assert r.ports["ErrorID"] == format_tool_rest_error_id(1, TOOL_REST_COMPONENTS["tool_id"], 3)  # 10303
@@ -237,11 +242,11 @@ def test_tool_rest_replay_pick_place_mutex_dock_and_error_ids() -> None:
     assert r.step == 0
     _scan_until(r, 5, status=status, ports=idle_ports, dt_ms=60)
     _scan_until(r, 50, status=status, ports=good_place, dt_ms=50)
-    status = {**status, "Dock.Closed": False, "Dock.Opened": True}
+    status = {**status, "Dock.Closed": False, "DockCloseSen.Active": False, "Dock.Opened": True}
     _scan_until(r, 60, status=status, ports=good_place, dt_ms=50)
     status = {**status, "PartPresent.Active": True, "PartEmpty.Active": False, "ToolId.Valid": True, "ToolId.ToolNo": 2}
     _scan_until(r, 70, status=status, ports={**good_place, "Op_Done": True}, dt_ms=60)
-    status = {**status, "Dock.Closed": True, "Dock.Opened": False}
+    status = {**status, "Dock.Closed": True, "DockCloseSen.Active": True, "Dock.Opened": False}
     _scan_until(r, 80, status=status, ports={**good_place, "Op_Done": True}, dt_ms=50, enter=False)
     assert r.ports["Present"] is True
     assert r.ports["Current_ToolID"] == 2

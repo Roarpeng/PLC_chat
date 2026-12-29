@@ -85,6 +85,7 @@ export interface BlueprintChatDockProps {
   onResetIntake: () => void;
   onGenerateFromIntake?: () => void;
   canGenerateFromIntake?: boolean;
+  coordinationNeedsConfirm?: boolean;
 
   // 建站后：多议题工程对话
   conversations: ExtendedBlueprintConversation[];
@@ -115,9 +116,10 @@ export interface BlueprintChatDockProps {
   } | null;
   rebaseReviewed: boolean;
   onRebaseReviewedChange: (checked: boolean) => void;
-  onApplyProposal: () => void;
+  onApplyProposal: (safetyConfirmation?: { confirmSafety: boolean; reason: string; confirmedBy?: string }) => void;
   onRebaseProposal: () => void;
   onDiscardProposal: () => void;
+  onAckAssumption?: (id: string, status: "confirmed" | "rejected") => void;
   activeConfirmPlan: ConfirmPlanPayload | null;
   onConfirmPlan: (planId: string) => void;
   onCancelPlan: () => void;
@@ -150,6 +152,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
     onResetIntake,
     onGenerateFromIntake,
     canGenerateFromIntake,
+    coordinationNeedsConfirm = false,
     conversations,
     activeConversation,
     pendingUserMessage,
@@ -174,6 +177,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
     onApplyProposal,
     onRebaseProposal,
     onDiscardProposal,
+    onAckAssumption,
     activeConfirmPlan,
     onConfirmPlan,
     onCancelPlan,
@@ -193,7 +197,23 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
   const [newChatTitle, setNewChatTitle] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renamingTitle, setRenamingTitle] = useState("");
+  const [safetyConfirmed, setSafetyConfirmed] = useState(false);
+  const [safetyAckReason, setSafetyAckReason] = useState("");
+  const [safetyConfirmedBy, setSafetyConfirmedBy] = useState("");
+  const [showConfirmedAssumptions, setShowConfirmedAssumptions] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setSafetyConfirmed(false);
+    setSafetyAckReason("");
+    setSafetyConfirmedBy("");
+  }, [proposal?.proposal_id]);
+
+  const riskLevel = proposal?.graph_diff?.risk_level || "PROCESS_LOGIC";
+  const requiresSafetyConfirmation = Boolean(
+    proposal?.graph_diff?.requires_second_confirmation || riskLevel === "SAFETY_CRITICAL",
+  );
+  const riskReasons = proposal?.graph_diff?.risk_reasons || [];
 
   const llmUnconfigured = Boolean(llmStatus && !llmStatus.configured);
   const names = intakeNames(intakeAnalysis, intakeSession);
@@ -298,9 +318,12 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
 
         <div className="bp-chat-thread" ref={threadRef}>
           {llmUnconfigured && (
-            <div className="bp-llm-guide" role="alert">
+            <div className="bp-llm-guide" role="status">
               <div className="bp-llm-guide__head">
-                <strong>连接模型后即可分析工艺</strong>
+                <strong>
+                  <span className="bp-pill bp-pill--accent" style={{ marginRight: 8 }}>离线规则模式</span>
+                  已启用本地确定性工艺引擎（可选连接模型）
+                </strong>
                 <button
                   type="button"
                   className="bp-chip-btn"
@@ -312,7 +335,7 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
               </div>
               <p className="bp-muted">
                 {llmStatus?.reason ||
-                  "请设置环境变量 DEEPSEEK_API_KEY 或 PLC_LLM_BASE_URL / PLC_LLM_API_KEY / PLC_LLM_MODEL。"}
+                  "未配置外部 LLM 时，仍可进行确定性工艺分析、白板编辑并生成 AF 蓝图。"}
               </p>
             </div>
           )}
@@ -369,20 +392,51 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
             />
           )}
 
-          {assumptions.length > 0 && (
-            <div className="bp-mini-card">
-              <div className="bp-mini-card__head">
-                <strong>暂定条件 · 可在蓝图中调整</strong>
+          {assumptions.length > 0 && (() => {
+            const settled = assumptions.filter((a) => a.confirmed || a.status === "confirmed" || a.status === "rejected");
+            const pendingList = assumptions.filter((a) => !a.confirmed && a.status !== "confirmed" && a.status !== "rejected");
+            return (
+              <div className="bp-mini-card">
+                <div className="bp-mini-card__head">
+                  <strong>暂定条件 ({pendingList.length} 待核对)</strong>
+                  <button
+                    type="button"
+                    className="bp-chip-btn"
+                    onClick={() => setShowConfirmedAssumptions((v) => !v)}
+                  >
+                    {showConfirmedAssumptions ? "收起已确认假设" : `查看已确认假设 (${settled.length})`}
+                  </button>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                  {pendingList.map((asm) => (
+                    <div key={asm.id} className="bp-chip-row" style={{ justifyContent: "space-between" }}>
+                      <span className="bp-badge">{explainIntake(asm.label)}</span>
+                      {onAckAssumption && (
+                        <div className="bp-chip-row">
+                          <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => onAckAssumption(asm.id, "confirmed")}>
+                            确认
+                          </button>
+                          <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => onAckAssumption(asm.id, "rejected")}>
+                            驳回
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {showConfirmedAssumptions && (settled.length > 0 ? settled.map((asm) => (
+                    <div key={asm.id} className="bp-chip-row" style={{ justifyContent: "space-between", opacity: 0.85 }}>
+                      <span>{explainIntake(asm.label)}</span>
+                      <span className={`bp-pill ${asm.status === "rejected" ? "bp-pill--err" : "bp-pill--ok"}`}>
+                        {asm.status === "rejected" ? "已驳回" : "已确认"}
+                      </span>
+                    </div>
+                  )) : (
+                    <span className="bp-muted">暂无已确认或驳回的假设</span>
+                  ))}
+                </div>
               </div>
-              <div className="bp-chip-row">
-                {assumptions.map((asm) => (
-                  <span key={asm.id} className="bp-badge">
-                    {explainIntake(asm.label)}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {pendingIntakeMessage && (
             <div className="bp-chat-msg is-user is-pending">
@@ -414,11 +468,13 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
           <div className="bp-chat-input__status">
             {intakePrompt.trim()
               ? "Ctrl + Enter 发送描述，分析后再生成蓝图"
-              : canGenerateFromIntake
-                ? "关键条件已明确，可在左侧点击「生成蓝图」"
-                : blockingGaps.length
-                  ? `还有 ${blockingGaps.length} 项需确认`
-                  : "先说明设备、动作顺序与完成条件"}
+              : canGenerateFromIntake && coordinationNeedsConfirm
+                ? "请先在左侧核对互斥区、优先级、释放条件与复核复位策略"
+                : canGenerateFromIntake
+                  ? "关键条件已明确，可在左侧或下方点击「生成蓝图」"
+                  : blockingGaps.length
+                    ? `还有 ${blockingGaps.length} 项需确认`
+                    : "先说明设备、动作顺序与完成条件"}
           </div>
           <textarea
             rows={3}
@@ -437,7 +493,6 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
                 e.key === "Enter" &&
                 !e.nativeEvent.isComposing &&
                 intakePrompt.trim() &&
-                !llmUnconfigured &&
                 !busy
               ) {
                 e.preventDefault();
@@ -449,13 +504,22 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
             <button
               type="button"
               className="bp-primary"
-              disabled={busy || llmUnconfigured || !intakePrompt.trim()}
+              disabled={busy || !intakePrompt.trim()}
               onClick={() => onIntakeTurn(intakePrompt)}
             >
               {busy ? "处理中…" : turnCount > 0 ? "发送补充" : "分析工艺"}
             </button>
-            {onGenerateFromIntake && canGenerateFromIntake && (
-              <button type="button" disabled={busy} onClick={onGenerateFromIntake}>
+            {onGenerateFromIntake && (canGenerateFromIntake || coordinationNeedsConfirm) && (
+              <button
+                type="button"
+                disabled={busy || !canGenerateFromIntake || coordinationNeedsConfirm}
+                title={
+                  coordinationNeedsConfirm
+                    ? "请先核对互斥区、优先级、释放条件与复核复位策略"
+                    : undefined
+                }
+                onClick={onGenerateFromIntake}
+              >
                 生成蓝图
               </button>
             )}
@@ -505,6 +569,11 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
               ? formatConversationScope(activeConversation.scope, stationText)
               : currentScopeLabel}
           </span>
+          {llmUnconfigured && (
+            <span className="bp-pill bp-pill--accent" title={llmStatus?.reason}>
+              离线规则模式
+            </span>
+          )}
           {activeSummary.hasDraft && (
             <span
               className={
@@ -899,6 +968,21 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
           <section className="bp-chat-proposal" aria-label="内联草案变更审查">
             <div className="bp-chat-proposal__head">
               <strong>待审查草案</strong>
+              <span
+                className={`bp-pill ${
+                  riskLevel === "SAFETY_CRITICAL"
+                    ? "bp-pill--danger"
+                    : riskLevel === "TIMING_ONLY"
+                      ? "bp-pill--ok"
+                      : "bp-pill--accent"
+                }`}
+              >
+                {riskLevel === "SAFETY_CRITICAL"
+                  ? "安全关键 SAFETY_CRITICAL"
+                  : riskLevel === "TIMING_ONLY"
+                    ? "仅时序参数 TIMING_ONLY"
+                    : "工艺逻辑 PROCESS_LOGIC"}
+              </span>
               <span className="bp-mono">
                 {short(proposal.base_hash)} → {short(proposal.candidate_hash)}
               </span>
@@ -909,6 +993,15 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
                 ? touchedStationsList.map(stationText).join("、")
                 : "项目与站间关系"}
             </div>
+            {riskReasons.length > 0 && (
+              <ul style={{ margin: "6px 0", paddingLeft: 18, fontSize: 12 }}>
+                {riskReasons.map((r, idx) => (
+                  <li key={idx}>
+                    <code>{r.rule}</code>：{r.message}
+                  </li>
+                ))}
+              </ul>
+            )}
 
             {reviewDiagnostics.length > 0 && (
               <div className="bp-alert-banner">
@@ -959,12 +1052,55 @@ export function BlueprintChatDock(props: BlueprintChatDockProps) {
               </div>
             )}
 
+            {requiresSafetyConfirmation && (
+              <div
+                className="bp-craft-warn"
+                role="group"
+                aria-label="安全关键变更二次确认"
+                style={{ marginTop: 8, marginBottom: 8 }}
+              >
+                <label className="bp-toggle-inline">
+                  <input
+                    type="checkbox"
+                    checked={safetyConfirmed}
+                    onChange={(e) => setSafetyConfirmed(e.target.checked)}
+                  />
+                  <span>我已复核上述安全关键变更并确认签核（SAFETY_CRITICAL）</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="可选：签核人姓名 (confirmed_by)"
+                  value={safetyConfirmedBy}
+                  onChange={(e) => setSafetyConfirmedBy(e.target.value)}
+                  style={{ width: "100%", marginTop: 6 }}
+                />
+                <input
+                  type="text"
+                  placeholder="可选：填写安全变更签核说明/依据"
+                  value={safetyAckReason}
+                  onChange={(e) => setSafetyAckReason(e.target.value)}
+                  style={{ width: "100%", marginTop: 6 }}
+                />
+              </div>
+            )}
+
             <div className="bp-chat-proposal__actions">
               <button
                 type="button"
                 className="bp-primary"
-                disabled={busy || Boolean(conflict) || (Boolean(rebasedFrom) && !rebaseReviewed)}
-                onClick={onApplyProposal}
+                disabled={
+                  busy ||
+                  Boolean(conflict) ||
+                  (Boolean(rebasedFrom) && !rebaseReviewed) ||
+                  (requiresSafetyConfirmation && !safetyConfirmed)
+                }
+                onClick={() =>
+                  onApplyProposal(
+                    requiresSafetyConfirmation
+                      ? { confirmSafety: safetyConfirmed, reason: safetyAckReason, confirmedBy: safetyConfirmedBy.trim() }
+                      : undefined,
+                  )
+                }
               >
                 确认应用到工程版本
               </button>

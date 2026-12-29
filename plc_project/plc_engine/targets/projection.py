@@ -1,10 +1,11 @@
-"""Neutral, immutable view of a saved blueprint. No driver sources, no generated SCL."""
+"""Unified read-only execution projection backed by AfProjectIR."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import yaml
 
@@ -29,15 +30,71 @@ class Execution:
     links: tuple[tuple[str, str], ...]
     protocols: tuple[tuple[str, str, str], ...]
     signals: tuple[tuple[str, str, str], ...]
+    ir: Any = None
 
 
 def project(files: Mapping[str, str]) -> Execution:
-    """Expand instances without changing the input or creating a second saved model."""
+    """Build a read-only Execution view, unified with AfProjectIR when registry is available."""
     if not files.get("cell.yaml"):
         raise ValueError("缺少 cell.yaml")
     cell = yaml.safe_load(files["cell.yaml"])
     if not isinstance(cell, dict):
         raise TypeError("cell.yaml 必须为工程对象")
+
+    if files.get("af-driver-registry.yaml"):
+        from plc_engine.af.station.spec import Workspace
+        from plc_engine.ir import extract_af_ir
+
+        ws = Workspace.from_files(dict(files))
+        ir = extract_af_ir(ws)
+        units: dict[str, Unit] = {}
+        for sid, st in sorted(ws.stations.items()):
+            data = st.model_dump(mode="json", by_alias=True)
+            data.pop("instances", None)
+            data.pop("unit", None)
+            data.pop("em_index", None)
+            st_plans = ws.plans.get(sid, {})
+            devices = dict(data.get("devices") or {})
+            for dname, dev_doc in list(devices.items()):
+                planned = st_plans.get(dname)
+                if planned is not None and isinstance(dev_doc, dict):
+                    merged_dev = dict(dev_doc)
+                    merged_dev["io"] = list(planned.io) if planned.is_array else (dict(planned.io[0]) if planned.io else {})
+                    if any(planned.device_ids):
+                        merged_dev["device_id"] = list(planned.device_ids) if planned.is_array else planned.device_ids[0]
+                    if any(planned.locations):
+                        merged_dev["location"] = list(planned.locations) if planned.is_array else planned.locations[0]
+                    if planned.component:
+                        merged_dev["component"] = planned.component
+                    devices[dname] = merged_dev
+            data["devices"] = devices
+            units[sid] = Unit(
+                sid,
+                st.name or sid,
+                ws.station_files[sid],
+                st.em_index,
+                st.unit or sid,
+                json.dumps(data, sort_keys=True, ensure_ascii=False),
+            )
+        links = {key: (lk.source, lk.target) for key, lk in ws.cell.links.items()}
+        protocols = [
+            (key, links[hs.request][0], links[hs.ack][0])
+            for key, hs in ws.cell.handshakes.items()
+        ]
+        signals = tuple(
+            (k, sig.dir, sig.type) for k, sig in ws.cell.signals.items()
+        )
+        return Execution(
+            tuple(sorted(files.items())),
+            tuple(units[k] for k in sorted(units)),
+            tuple(links.values()),
+            tuple(protocols),
+            signals,
+            ir=ir,
+        )
+
+    ir = None
+
     units = {}
     for path, txt in sorted(files.items()):
         if not (path.startswith("stations/") and path.endswith(".yaml")):
@@ -110,6 +167,7 @@ def project(files: Mapping[str, str]) -> Execution:
         tuple(links.values()),
         tuple(protocols),
         signals,
+        ir=ir,
     )
 
 

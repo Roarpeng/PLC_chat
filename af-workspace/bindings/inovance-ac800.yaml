@@ -1,0 +1,32 @@
+schema: binding/1
+binding_id: inovance-ac800
+display_name: 汇川 AC800 EtherCAT (InoProShop)
+target: inovance
+controller_model_id: inovance_ac800
+profile:
+  vendor: Inovance
+  ide: InoProShop V1.7+
+  delivery_level: L1
+safety_channels:
+  - logical_signal: Safety.EStopOk
+    channel_type: HARDWIRED_SAFETY_RELAY
+    physical_address: ""
+    safety_module: ""
+tasks:
+  - name: Task_Fast
+    type: cyclic
+    interval: T#2ms
+    priority: 2
+    pou_instance: PRG_AF_Fast
+  - name: Task_Main
+    type: cyclic
+    interval: T#10ms
+    priority: 10
+    pou_instance: PRG_AF_Main
+    startup_pou: PRG_AF_Startup
+io_bindings: {}
+opcua:
+  endpoint: ""
+  address_style: codesys_symbol
+  namespace: 4
+  application_name: Application

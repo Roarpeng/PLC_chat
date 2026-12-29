@@ -1,0 +1,29 @@
+schema: binding/1
+binding_id: codesys-ethercat
+display_name: 标准 CODESYS V3.5 EtherCAT 多任务配置
+target: codesys
+controller_model_id: codesys_v35_generic
+profile: {}
+io_bindings: {}
+safety_channels:
+  - logical_signal: Safety.EStopOk
+    channel_type: HARDWIRED_SAFETY_RELAY
+    physical_address: ""
+    safety_module: ""
+tasks:
+  - name: Task_Fast
+    type: cyclic
+    interval: T#2ms
+    priority: 5
+    pou_instance: PRG_AF_Fast
+  - name: Task_Main
+    type: cyclic
+    interval: T#10ms
+    priority: 10
+    pou_instance: PRG_AF_Main
+    startup_pou: PRG_AF_Startup
+opcua:
+  endpoint: ""
+  address_style: codesys_symbol
+  namespace: 4
+  application_name: Application

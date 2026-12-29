@@ -259,3 +259,31 @@ class FlowTemplateRegistry:
 
 
 registry = FlowTemplateRegistry()
+
+
+def preserve_user_step_splices(
+    orig_steps: list[dict[str, Any]],
+    regenerated_steps: list[dict[str, Any]],
+    preserved_steps: list[dict[str, Any]],
+) -> None:
+    """Keep user-inserted out-of-range steps spliced into regenerated transitions."""
+    preserved_nos = {int(s["step"]) for s in preserved_steps if isinstance(s, dict) and "step" in s}
+    if not preserved_nos:
+        return
+    orig_by_no = {int(s["step"]): s for s in orig_steps if isinstance(s, dict) and "step" in s}
+    for step_doc in regenerated_steps:
+        if not isinstance(step_doc, dict) or "step" not in step_doc:
+            continue
+        orig = orig_by_no.get(int(step_doc["step"]))
+        if not isinstance(orig, dict):
+            continue
+        orig_next = orig.get("next")
+        if orig_next is not None and int(orig_next) in preserved_nos and step_doc.get("next") is not None:
+            step_doc["next"] = int(orig_next)
+        orig_when = orig.get("when") or []
+        new_when = step_doc.get("when") or []
+        for idx_w, branch in enumerate(new_when):
+            if isinstance(branch, dict) and idx_w < len(orig_when) and isinstance(orig_when[idx_w], dict):
+                og = orig_when[idx_w].get("goto")
+                if og is not None and int(og) in preserved_nos and branch.get("goto") is not None:
+                    branch["goto"] = int(og)

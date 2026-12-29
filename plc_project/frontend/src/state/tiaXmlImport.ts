@@ -26,6 +26,11 @@ import type {
   CanvasVariableData,
 } from "../canvas/types";
 
+export const TIA_MAX_FILES = 200;
+export const TIA_MAX_FILE_CHARS = 10 * 1024 * 1024;
+export const TIA_MAX_TOTAL_CHARS = 50 * 1024 * 1024;
+export const TIA_MAX_XML_NODES = 100_000;
+
 export interface TiaImportFile {
   /** 文件名（仅用于错误定位 / 展示） */
   name: string;
@@ -197,6 +202,9 @@ function graphicNetworkScl(unit: Element): string {
  * @throws Document 不是可识别的块导出或缺少 Name 时抛错
  */
 export function parseBlockDocument(doc: Document, fallbackNumber = 1): CanvasBlockData {
+  if (doc.getElementsByTagName("*").length > TIA_MAX_XML_NODES) {
+    throw new Error(`XML 节点数超过上限（>${TIA_MAX_XML_NODES}）`);
+  }
   const eng = findEngineeringElement(doc);
   if (!eng) throw new Error("不是可识别的 SimaticML 块导出");
 
@@ -280,6 +288,9 @@ export function parseBlockDocument(doc: Document, fallbackNumber = 1): CanvasBlo
  * @throws Document 不含 SW.Tags.PlcTagTable 时抛错
  */
 export function parseTagTableDocument(doc: Document): CanvasTagData[] {
+  if (doc.getElementsByTagName("*").length > TIA_MAX_XML_NODES) {
+    throw new Error(`XML 节点数超过上限（>${TIA_MAX_XML_NODES}）`);
+  }
   const tables = doc.getElementsByTagName("SW.Tags.PlcTagTable");
   if (!tables.length) throw new Error("不是可识别的 SimaticML 标签表导出");
   const tags: CanvasTagData[] = [];
@@ -349,8 +360,33 @@ export async function parseTiaXmlFiles(
   const errors: { file: string; message: string }[] = [];
   let blocksParsed = 0;
   let tagsParsed = 0;
+  let totalChars = 0;
 
-  for (const file of files) {
+  const targetFiles = files.length > TIA_MAX_FILES ? files.slice(0, TIA_MAX_FILES) : files;
+  if (files.length > TIA_MAX_FILES) {
+    errors.push({
+      file: files[TIA_MAX_FILES]?.name || "import",
+      message: `文件数量超过上限（最多 ${TIA_MAX_FILES} 个），超出部分已忽略`,
+    });
+  }
+
+  for (const file of targetFiles) {
+    if (file.text.length > TIA_MAX_FILE_CHARS) {
+      errors.push({
+        file: file.name,
+        message: `单文件体积超过上限（>${TIA_MAX_FILE_CHARS} 字符）`,
+      });
+      continue;
+    }
+    if (totalChars + file.text.length > TIA_MAX_TOTAL_CHARS) {
+      errors.push({
+        file: file.name,
+        message: `导入总体积超过上限（>${TIA_MAX_TOTAL_CHARS} 字符）`,
+      });
+      continue;
+    }
+    totalChars += file.text.length;
+
     /* 1. XML 解析 */
     let doc: Document | null = null;
     try {
@@ -361,6 +397,13 @@ export async function parseTiaXmlFiles(
     }
     if (!doc || doc.getElementsByTagName("parsererror").length > 0) {
       errors.push({ file: file.name, message: "XML 解析失败（parsererror）" });
+      continue;
+    }
+    if (doc.getElementsByTagName("*").length > TIA_MAX_XML_NODES) {
+      errors.push({
+        file: file.name,
+        message: `XML 节点数超过上限（>${TIA_MAX_XML_NODES}）`,
+      });
       continue;
     }
 

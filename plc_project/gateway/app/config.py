@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DEFAULT_JWT_SECRET = "dev-insecure-change-me-32chars!!"
+_DEFAULT_DEV_API_KEY = "ros_ak_dev_change_me"
 
 
 class Settings(BaseSettings):
@@ -21,7 +24,7 @@ class Settings(BaseSettings):
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
     redis_url: str | None = Field(default=None, alias="REDIS_URL")
 
-    jwt_secret: str = Field(default="dev-insecure-change-me-32chars!!", alias="JWT_SECRET")
+    jwt_secret: str = Field(default=_DEFAULT_JWT_SECRET, alias="JWT_SECRET")
     jwt_ttl_seconds: int = Field(default=1800, alias="JWT_TTL_SECONDS")
     refresh_ttl_seconds: int = Field(default=604800, alias="REFRESH_TTL_SECONDS")
     # 开发默认放行 Vite(5173)；生产请用 CORS_ORIGINS 环境变量收紧
@@ -34,7 +37,8 @@ class Settings(BaseSettings):
     )
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
     auth_api_keys_enabled: bool = Field(default=True, alias="AUTH_API_KEYS_ENABLED")
-    dev_api_key: str = Field(default="ros_ak_dev_change_me", alias="DEV_API_KEY")
+    require_auth: bool = Field(default=False, alias="REQUIRE_AUTH")
+    dev_api_key: str = Field(default=_DEFAULT_DEV_API_KEY, alias="DEV_API_KEY")
 
     runtime_base_url: str | None = Field(default=None, alias="RUNTIME_BASE_URL")
     litellm_base_url: str | None = Field(default=None, alias="LITELLM_BASE_URL")
@@ -69,6 +73,15 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.env.lower() in {"dev", "development", "local", "test"}
+
+    @model_validator(mode="after")
+    def _reject_default_secrets_in_non_dev(self) -> "Settings":
+        if not self.is_dev:
+            if self.jwt_secret == _DEFAULT_JWT_SECRET or not self.jwt_secret.strip():
+                raise ValueError("Non-dev environment must override default JWT_SECRET")
+            if self.dev_api_key == _DEFAULT_DEV_API_KEY or not self.dev_api_key.strip():
+                raise ValueError("Non-dev environment must override default DEV_API_KEY")
+        return self
 
 
 @lru_cache

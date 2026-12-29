@@ -58,44 +58,214 @@ _PHYSICAL_FIELD_BLOCKS = frozenset({
     "FB_AF_ProcessDevice",
     "FB_AF_ToolId",
     "FB_AF_BatteryMon",
+    "FB_AF_PidLoop",
+    "FB_AF_MotionMultiAxis",
 })
 
 _RAW_IO_ADDR = re.compile(r"%[IQ][BWD]?\d+(?:\.\d+)?")
 _TYPE_DECL = re.compile(r'^\s*TYPE\s+"([^"]+)"', re.MULTILINE)
 
-_WRITE = re.compile(r'^\s*"(?P<db>[^"]+)"(?P<path>(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])?)+)\s*:=\s*(?P<value>.*)$')
+_WRITE = re.compile(r'(?<![A-Za-z0-9_])"(?P<db>[^"]+)"(?P<path>(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])?)*)\s*:=\s*(?P<value>[^;]*)')
 _OUT_PARAM = re.compile(r'=>\s*"(?P<db>[^"]+)"(?P<path>(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])?)*)')
 _QUOTED = re.compile(r'"([^"]+)"')
 _SECTION = re.compile(r"^// ===== (\d+)\. ")
+_END_BLOCK_RE = re.compile(r"^\s*END_(?:FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK)\b")
+_BLOCK_HDR_RE = re.compile(r'^\s*(?:FUNCTION_BLOCK|FUNCTION)\s+"?([A-Za-z_]\w*)"?')
+_VAR_DECL_RE = re.compile(r'^\s*([A-Za-z_]\w*)\s*:\s*"?([A-Za-z_]\w*)"?')
+_CALL_PIN_DB_RE = re.compile(r'(?P<pin>[A-Za-z_]\w*)\s*:=\s*"(?P<db>[^"]+)"(?P<path>(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])?)*)')
+_CALL_HEADER_RE = re.compile(r'(?:#(?P<inst>[A-Za-z_]\w*)|"(?P<blk>[^"]+)")\s*\(')
+
+
+def _strip_block_comments(text: str) -> str:
+    """Strip (* ... *) comments while preserving newlines and string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_sq = False
+    in_dq = False
+    depth = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "(" and nxt == "*":
+                depth += 1
+                i += 2
+                continue
+            if ch == "*" and nxt == ")":
+                depth -= 1
+                out.append(" ")
+                i += 2
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if in_sq:
+            out.append(ch)
+            if ch == "$" and nxt:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if in_dq:
+            out.append(ch)
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if ch == "(" and nxt == "*":
+            depth = 1
+            i += 2
+            continue
+        if ch == "'":
+            in_sq = True
+        elif ch == '"':
+            in_dq = True
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_line_comment(line: str) -> str:
+    """Strip // ... comments outside SCL string/quoted identifiers."""
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+        if in_sq:
+            if ch == "$" and nxt:
+                i += 2
+                continue
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if in_dq:
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if ch == "'":
+            in_sq = True
+        elif ch == '"':
+            in_dq = True
+        elif ch == "/" and nxt == "/":
+            return line[:i]
+        i += 1
+    return line
 
 
 def _body(text: str) -> list[str]:
-    """Statements of the first logic block in a source file, comments at the end of a line removed."""
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.strip() == "BEGIN"), None)
-    if start is None:
-        return []
+    """Statements of every logic block in a source file, preserving section headers."""
+    cleaned = _strip_block_comments(text)
     out: list[str] = []
-    for line in lines[start + 1:]:
+    in_block = False
+    for line in cleaned.splitlines():
         stripped = line.strip()
-        if stripped.startswith("END_FUNCTION"):
-            break
+        if not in_block:
+            if stripped == "BEGIN":
+                in_block = True
+            continue
+        if _END_BLOCK_RE.match(stripped):
+            in_block = False
+            continue
         out.append(stripped)
     return out
 
 
 def _code(line: str) -> str:
-    return "" if line.startswith("//") else line
+    return _strip_line_comment(line).strip()
+
+
+def _collect_inout_metadata(scl: dict[str, str]) -> tuple[dict[str, set[str]], dict[str, dict[str, str]]]:
+    """Collect declared VAR_IN_OUT parameter names per block and instance variable types per file."""
+    inout_by_block: dict[str, set[str]] = {}
+    inst_types_by_file: dict[str, dict[str, str]] = {}
+    for fname, text in scl.items():
+        cleaned = _strip_block_comments(text)
+        cur_block = ""
+        section = ""
+        file_insts: dict[str, str] = {}
+        for raw_line in cleaned.splitlines():
+            line = _strip_line_comment(raw_line).strip()
+            if not line:
+                continue
+            m_blk = _BLOCK_HDR_RE.match(line)
+            if m_blk:
+                cur_block = m_blk.group(1)
+                section = ""
+                continue
+            if _END_BLOCK_RE.match(line):
+                cur_block = ""
+                section = ""
+                continue
+            if line == "BEGIN":
+                section = ""
+                continue
+            if line.startswith("VAR_IN_OUT"):
+                section = "VAR_IN_OUT"
+                continue
+            if line.startswith("VAR"):
+                section = "VAR"
+                continue
+            if line == "END_VAR":
+                section = ""
+                continue
+            if section in ("VAR_IN_OUT", "VAR"):
+                m_var = _VAR_DECL_RE.match(line)
+                if m_var:
+                    vname, vtype = m_var.group(1), m_var.group(2)
+                    if section == "VAR_IN_OUT" and cur_block:
+                        inout_by_block.setdefault(cur_block, set()).add(vname)
+                    elif section == "VAR":
+                        file_insts[vname] = vtype
+        inst_types_by_file[fname] = file_insts
+    return inout_by_block, inst_types_by_file
 
 
 def _writes(body: list[str]) -> list[tuple[str, str, str]]:
     """``(data block, member path, assigned value)`` of every write to a global data block."""
     found: list[tuple[str, str, str]] = []
     for line in map(_code, body):
-        match = _WRITE.match(line)
-        if match:
-            found.append((match["db"], match["path"], match["value"].rstrip(";").strip()))
+        if not line:
+            continue
+        for match in _WRITE.finditer(line):
+            found.append((match["db"], match["path"], match["value"].strip()))
         found += [(item["db"], item["path"], "") for item in _OUT_PARAM.finditer(line)]
+    return found
+
+
+def _safety_inout_writes(
+    body: list[str],
+    inout_by_block: dict[str, set[str]],
+    file_insts: dict[str, str],
+) -> list[tuple[str, str]]:
+    """Detect VAR_IN_OUT call bindings passing DataFromSafety by reference."""
+    found: list[tuple[str, str]] = []
+    for line in map(_code, body):
+        if SAFETY_IN_DB not in line or ":=" not in line:
+            continue
+        m_hdr = _CALL_HEADER_RE.search(line)
+        callee_blk = ""
+        if m_hdr:
+            if m_hdr.group("inst"):
+                callee_blk = file_insts.get(m_hdr.group("inst"), "")
+            elif m_hdr.group("blk"):
+                callee_blk = m_hdr.group("blk")
+        declared_inouts = inout_by_block.get(callee_blk, set()) if callee_blk else set()
+        for m in _CALL_PIN_DB_RE.finditer(line):
+            if m.group("db") != SAFETY_IN_DB:
+                continue
+            pin = m.group("pin")
+            if pin in declared_inouts or pin.lower().startswith(("io_", "iq_")):
+                found.append((pin, m.group("path")))
     return found
 
 
@@ -139,6 +309,7 @@ def lint(
 
     scl = {name: text for name, text in files.items() if "/scl/" in name}
     bodies = {name: _body(text) for name, text in scl.items()}
+    inout_by_block, inst_types_by_file = _collect_inout_metadata(scl)
     owner_em: dict[str, dict[str, Any]] = {}
     owner_unit: dict[str, dict[str, Any]] = {}
     for unit in units:
@@ -177,10 +348,12 @@ def lint(
             for line in map(_code, body):
                 if _RAW_IO_ADDR.search(line):
                     fail("AF-11", name, f"非 IoMapping 块出现了物理 IO 地址: {line}")
-        # AF-16: 禁止写 DataFromSafety
+        # AF-16: 禁止写 DataFromSafety（含内联赋值与 VAR_IN_OUT 引用传递）
         for db, path, _ in _writes(body):
             if db == SAFETY_IN_DB:
                 fail("AF-16", name, f'标准程序写了安全输入块 "{db}"{path}')
+        for pin, path in _safety_inout_writes(body, inout_by_block, inst_types_by_file.get(name, {})):
+            fail("AF-16", name, f'标准程序通过 VAR_IN_OUT 参数 {pin} 传入安全输入块 "{SAFETY_IN_DB}"{path}')
 
     all_blocks = set(blocks)
     for required in (DATA_DB, UNITS_DB, HMI_DB, IO_DB, IO_FC, MANAGER_BLOCK, CENTRAL_FB, CENTRAL_DB, CENTRAL_INIT_FC):
@@ -285,6 +458,7 @@ def lint(
     # AF-04、AF-12: AF V3.0 [uu][ee][t] 编号 + Startup OB 非空调用
     by_name = {ob["name"]: ob for ob in obs}
     expected: dict[str, int] = {"Main": 1, "Startup": 100}
+    optional_prodiag: dict[str, int] = {"CentralFunctions_ProDiag": 250, "ProDiag": 250, "Safety_ProDiag": 251}
     for unit in units:
         unames = unit_names(unit)
         uu = unames.index + 10
@@ -293,23 +467,39 @@ def lint(
         expected[f"{unames.unit}_Main"] = uu * 1000 + 3
         expected[f"{unames.em}_Startup"] = uu * 1000 + ee * 10 + 6
         expected[f"{unames.em}_Main"] = uu * 1000 + ee * 10 + 7
+        optional_prodiag[f"{unames.unit}_ProDiag"] = uu * 1000 + 4
+        optional_prodiag[f"{unames.em}_ProDiag"] = uu * 1000 + ee * 10 + 8
+
+    def _validate_ob_xml(ob: dict[str, Any], expected_num: int | None = None) -> None:
+        text = files.get(ob.get("file", ""), "")
+        try:
+            ElementTree.fromstring(text.encode("utf-8"))
+        except ElementTree.ParseError as exc:
+            fail("AF-04", ob["name"], f"OB 的 XML 不合法，TIA 导不进去: {exc}")
+            return
+        num = ob["number"]
+        if num <= 0 or num > 32767 or (expected_num is not None and num != expected_num) or f"<Number>{num}</Number>" not in text or f"<Name>{ob['name']}</Name>" not in text:
+            exp_desc = f"应当是 {expected_num}" if expected_num is not None else "应在 1..32767 范围内"
+            fail("AF-04", ob["name"], f"OB 编号{exp_desc}（当前 {num}）")
+
     for name, number in expected.items():
         ob = by_name.get(name)
         if ob is None:
             fail("AF-04", name, f"缺少 OB{number}")
             continue
+        _validate_ob_xml(ob, number)
         text = files.get(ob.get("file", ""), "")
-        try:
-            ElementTree.fromstring(text.encode("utf-8"))
-        except ElementTree.ParseError as exc:
-            fail("AF-04", name, f"OB 的 XML 不合法，TIA 导不进去: {exc}")
-            continue
-        if ob["number"] != number or number > 32767 or f"<Number>{number}</Number>" not in text or f"<Name>{name}</Name>" not in text:
-            fail("AF-04", name, f"OB 编号应当是 {number}（且 <= 32767）")
         if ob.get("type") == "Startup" and "<Call " not in text:
             fail("AF-12", name, "Startup OB 未调用初始化块")
     for name in sorted(set(by_name) - set(expected)):
-        fail("AF-04", name, "多出来的 OB")
+        ob = by_name[name]
+        ob_type = str(ob.get("type") or "")
+        if name in optional_prodiag:
+            _validate_ob_xml(ob, optional_prodiag[name])
+        elif ob_type in {"CyclicInterrupt", "Cyclic", "TimeOfDayInterrupt", "ProDiag"}:
+            _validate_ob_xml(ob, None)
+        else:
+            fail("AF-04", name, "多出来的 OB")
     numbers = [ob["number"] for ob in obs]
     if len(numbers) != len(set(numbers)):
         fail("AF-04", "obs", f"OB 编号重复: {sorted(numbers)}")

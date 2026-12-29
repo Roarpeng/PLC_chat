@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BlueprintMethods } from "./BlueprintMethods";
+import { DeviceAnalysis } from "./DeviceAnalysis";
 import { DeviceCapabilities } from "./DeviceCapabilities";
 import { ResourceReview, type AnalysisAnchor } from "./ResourceReview";
 import { BlueprintTargetProbe } from "./BlueprintTargetProbe";
 import { BlueprintEvidence } from "./BlueprintEvidence";
 import { BlueprintDeliveryPanel, type ExtendedNativeJob } from "./BlueprintDeliveryPanel";
 import { CodesysExportPanel } from "./CodesysExportPanel";
-import { HardwareProfilePanel } from "./HardwareProfilePanel";
+import { HardwareProfilePanel, type HardwareFitReport } from "./HardwareProfilePanel";
 import {
   BlueprintReplayPanel,
   type ReplayComparePayload,
@@ -56,6 +57,7 @@ export interface BlueprintStepDeliveryProps {
   anchor?: AnalysisAnchor;
   onAnchor?: (a: AnalysisAnchor) => void;
   onDrill?: (sid: string, step: number) => void;
+  onOpenWaveform?: () => void;
   onError: (message: string) => void;
 }
 
@@ -84,6 +86,7 @@ export function BlueprintStepDelivery({
   anchor,
   onAnchor,
   onDrill,
+  onOpenWaveform,
 }: BlueprintStepDeliveryProps) {
   const [internalSubTab, setInternalSubTab] = useState<DeliverySubTab>(
     anchor ? "resources" : "native",
@@ -95,6 +98,15 @@ export function BlueprintStepDelivery({
   };
   const [showScl, setShowScl] = useState(false);
   const [initialStation, selectStation] = useState("");
+  const [fitReport, setFitReport] = useState<HardwareFitReport | null>(null);
+  const [waveformOpen, setWaveformOpen] = useState(false);
+  const [waveformStationId, setWaveformStationId] = useState("");
+  const [waveformStep, setWaveformStep] = useState<number | undefined>(undefined);
+
+  useEffect(() => {
+    setFitReport(null);
+    setWaveformOpen(false);
+  }, [project.project_id, project.spec_hash]);
 
   if (!project.spec_hash) {
     return (
@@ -176,6 +188,20 @@ export function BlueprintStepDelivery({
             <span>导出产线产物</span>
             <strong>
               {sclEntries.length} 个 SCL{afMeta.tag_table ? " + PLC_IO.xml" : ""}
+            </strong>
+          </div>
+          <div className="bp-kpi">
+            <span>硬件 Fit Gate</span>
+            <strong
+              className={
+                !fitReport ? "bp-text-warn" : fitReport.passed ? "bp-text-ok" : "bp-text-err"
+              }
+            >
+              {!fitReport
+                ? "待执行 Fit Check"
+                : fitReport.passed
+                  ? `通过 (${fitReport.target_family.toUpperCase()})`
+                  : `${fitReport.findings.filter((f) => f.severity === "error").length || 1} 项阻塞`}
             </strong>
           </div>
         </div>
@@ -272,15 +298,19 @@ export function BlueprintStepDelivery({
             key={project.project_id + project.spec_hash}
             project={project}
             onLocate={onLocateStep}
+            onPin={busy || proposal ? undefined : onPin}
           />
         ) : subTab === "hardware" ? (
           <HardwareProfilePanel
+            key={`${project.project_id}:${project.spec_hash}`}
             projectId={project.project_id}
             specHash={project.spec_hash}
             onError={onError}
+            onFitChange={setFitReport}
           />
         ) : subTab === "codesys" ? (
           <CodesysExportPanel
+            key={`${project.project_id}:${project.spec_hash}`}
             projectId={project.project_id}
             specHash={project.spec_hash}
             onError={onError}
@@ -296,6 +326,64 @@ export function BlueprintStepDelivery({
             onBuild={onBuild}
             onDownload={onDownload}
           />
+        ) : waveformOpen && project.project?.stations?.length ? (
+          (() => {
+            const stations = project.project.stations;
+            const targetStation =
+              stations.find((s) => s.station === waveformStationId) || stations[0];
+            return (
+              <div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", marginBottom: "10px" }}>
+                  <button type="button" onClick={() => setWaveformOpen(false)}>
+                    ← 返回循环扫描仿真回放
+                  </button>
+                  <label>
+                    单站波形工站{" "}
+                    <select
+                      aria-label="单站波形工站"
+                      value={targetStation.station}
+                      onChange={(e) => {
+                        setWaveformStationId(e.target.value);
+                        setWaveformStep(undefined);
+                      }}
+                    >
+                      {stations.map((st) => (
+                        <option key={st.station} value={st.station}>
+                          {st.name} · {st.station}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <DeviceAnalysis
+                  project={project.project}
+                  pid={project.project_id}
+                  hash={proposal ? proposal.candidate_hash : project.spec_hash}
+                  station={targetStation}
+                  view={{ analysisMode: "timing", selected_step: waveformStep }}
+                  candidate={!!proposal}
+                  replay={replays}
+                  index={scanIndex}
+                  liveFrames={[]}
+                  live={false}
+                  selectReplay={(value, i) => {
+                    onReplaysChange(value);
+                    onScanIndexChange(i);
+                  }}
+                  onIndex={onScanIndexChange}
+                  onView={(patch) => {
+                    if ("selected_step" in patch) setWaveformStep(patch.selected_step);
+                  }}
+                  onJump={(sid, step) => {
+                    setWaveformStationId(sid);
+                    setWaveformStep(step);
+                    onLocateStep(sid, step);
+                  }}
+                  onBack={() => setWaveformOpen(false)}
+                />
+              </div>
+            );
+          })()
         ) : (
           <BlueprintReplayPanel
             project={project}
@@ -311,6 +399,18 @@ export function BlueprintStepDelivery({
             onLocateProvider={onLocateProvider}
             onReturnOrigin={() => {}}
             onError={onError}
+            onOpenWaveform={() => {
+              if (onOpenWaveform) {
+                onOpenWaveform();
+                return;
+              }
+              if (project.project?.stations?.length) {
+                setWaveformStationId((prev) => prev || project.project.stations[0].station);
+                setWaveformOpen(true);
+              } else if (onDrill) {
+                onDrill("", 0);
+              }
+            }}
           />
         )}
       </div>

@@ -10,7 +10,12 @@ export type Trial = {
   duration_seconds: number;
   help_count: number;
   clarification_count: number;
+  phase?: string;
+  category?: string;
+  critical_omission?: boolean;
+  created_at?: string;
 };
+
 export function BlueprintTrial({
   project,
   items,
@@ -22,6 +27,8 @@ export function BlueprintTrial({
 }) {
   const [busy, change] = useState(false);
   const [message, show] = useState("");
+  const criticalItems = items.filter((row) => row.critical_omission || row.status === "需重测");
+
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
@@ -47,16 +54,34 @@ export function BlueprintTrial({
     }
   }
   return (
-    <details>
-      <summary>独立交接演练 · {items.length} 份观察记录</summary>
+    <details open={criticalItems.length > 0}>
+      <summary>
+        独立交接演练 · {items.length} 份观察记录
+        {criticalItems.length > 0 ? ` · ⚠ ${criticalItems.length} 项关键遗漏需重测` : ""}
+      </summary>
       <p>由未参与设计的工程师独立操作。每个案例单独填写，关键判断遗漏时需重测。记录不代表现场签收。</p>
-      {items.map((row) => (
-        <p key={row.id}>
-          {row.observer} · {row.exercise} · {row.status} · {row.duration_seconds} 秒 · 求助 {row.help_count}{" "}
-          次 · 工艺确认 {row.clarification_count} 次<br />
-          {row.finding}
-        </p>
-      ))}
+      {criticalItems.length > 0 && (
+        <div className="bp-alert-banner" role="alert" style={{ marginBottom: 10 }}>
+          <strong>存在 {criticalItems.length} 条关键遗漏（critical_omission）交接演练记录，需重测通过：</strong>
+          {criticalItems.map((row) => (
+            <div key={row.id}>
+              {row.observer} · {row.exercise}（{row.status}）
+            </div>
+          ))}
+        </div>
+      )}
+      {items.map((row) => {
+        const isCritical = Boolean(row.critical_omission || row.status === "需重测");
+        return (
+          <p key={row.id} className={isCritical ? "da-warn" : undefined}>
+            {isCritical && <span className="bp-pill bp-pill--danger" style={{ marginRight: 6 }}>关键遗漏 · 需重测</span>}
+            {row.observer} · {row.exercise} · {row.status} · {row.duration_seconds} 秒 · 求助 {row.help_count}{" "}
+            次 · 工艺确认 {row.clarification_count} 次
+            <br />
+            {row.finding}
+          </p>
+        );
+      })}
       <form onSubmit={save}>
         <div className="bp-method-filters">
           <label>

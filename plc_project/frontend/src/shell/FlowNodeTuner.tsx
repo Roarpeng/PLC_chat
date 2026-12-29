@@ -82,29 +82,56 @@ export function FlowNodeTuner({
     setConfirmDetach(false);
   }, [activeNode]);
 
-  if (!activeNode) {
+  const hasUnsavedTunerChanges = useMemo(() => {
+    if (!activeNode || activeNode.detached) return false;
     return (
-      <div className="ft-tuner">
-        <p className="bp-muted">当前工站暂无标准流程模板节点。</p>
-      </div>
+      JSON.stringify(profile) !== JSON.stringify(activeNode.profile || {}) ||
+      JSON.stringify(params) !== JSON.stringify(activeNode.params || {}) ||
+      JSON.stringify(hooks) !== JSON.stringify(activeNode.hooks || {})
     );
-  }
+  }, [activeNode, profile, params, hooks]);
 
-  const isPick = activeNode.template.includes("pick");
-  const isWork = activeNode.template.includes("general_work");
-  const shortBadge =
-    activeSchema?.short_badge ||
-    (isWork ? `STD-WORK v${activeNode.version}` : isPick ? `STD-PICK v${activeNode.version}` : `STD-PLACE v${activeNode.version}`);
+  const isPick = activeNode?.template.includes("pick") ?? false;
+  const isWork = activeNode?.template.includes("general_work") ?? false;
+  const shortBadge = activeNode
+    ? activeSchema?.short_badge ||
+      (isWork ? `STD-WORK v${activeNode.version}` : isPick ? `STD-PICK v${activeNode.version}` : `STD-PLACE v${activeNode.version}`)
+    : "CUSTOM v1";
 
   async function handleSaveAsTemplate() {
     if (!projectId) return;
     setSaveBusy(true);
     setSaveError("");
     try {
+      if (activeNode && !activeNode.detached && hasUnsavedTunerChanges) {
+        await Promise.resolve(
+          onTune({
+            kind: "tune_flow_node",
+            station: station.station,
+            node_id: activeNode.id,
+            profile,
+            params,
+            hooks,
+            prompt: `微调 ${station.station} 流程节点「${activeNode.label || shortBadge}」参数与工艺槽`,
+          }),
+        );
+      }
+      const tunerOverrides =
+        activeNode && !activeNode.detached
+          ? {
+              profile,
+              params,
+              hooks,
+              default_profile: profile,
+              default_params: params,
+              default_hooks: hooks,
+            }
+          : {};
       const res = await saveStationAsTemplate(projectId, station.station, {
         name: saveName.trim() || `${station.name || station.station}模板`,
         short_badge: saveBadge.trim() || "CUSTOM v1",
         keywords: saveKeywords,
+        ...tunerOverrides,
       });
       setSaveOpen(false);
       setSaveName("");
@@ -115,6 +142,79 @@ export function FlowNodeTuner({
     } finally {
       setSaveBusy(false);
     }
+  }
+
+  const saveTemplateSection = projectId ? (
+    <>
+      <div className="ft-tuner__actions" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+        <button
+          type="button"
+          className="bp-chip-btn"
+          disabled={busy || saveBusy}
+          onClick={() => {
+            if (!saveName) setSaveName(`${station.name || station.station}标准模板`);
+            setSaveOpen((v) => !v);
+          }}
+        >
+          {saveOpen ? "收起存模板" : "存为自定义模板"}
+        </button>
+      </div>
+      {saveOpen && (
+        <div className="bp-mini-card" style={{ padding: 10, display: "grid", gap: 6, marginTop: 8 }}>
+          <strong style={{ fontSize: 12 }}>将当前工站参数保存为可复用模板</strong>
+          {hasUnsavedTunerChanges && (
+            <small className="bp-muted">检测到未提交的参数微调，保存模板时将自动同步当前参数与工艺槽设置。</small>
+          )}
+          {saveError && <div className="bp-error">{saveError}</div>}
+          <input
+            type="text"
+            aria-label="新模板名称"
+            placeholder="模板名称"
+            value={saveName}
+            onChange={(e) => setSaveName(e.target.value)}
+          />
+          <div className="bp-inline-row" style={{ gap: 6 }}>
+            <input
+              type="text"
+              aria-label="模板徽标"
+              placeholder="徽标（如 CUSTOM v1）"
+              value={saveBadge}
+              onChange={(e) => setSaveBadge(e.target.value)}
+              style={{ maxWidth: 110 }}
+            />
+            <input
+              type="text"
+              aria-label="触发关键词"
+              placeholder="自动匹配关键词（逗号分隔）"
+              value={saveKeywords}
+              onChange={(e) => setSaveKeywords(e.target.value)}
+            />
+          </div>
+          <div className="bp-inline-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+            <button type="button" onClick={() => setSaveOpen(false)} disabled={saveBusy}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="bp-primary"
+              disabled={saveBusy}
+              onClick={() => void handleSaveAsTemplate()}
+            >
+              {saveBusy ? "保存中…" : "确认保存"}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  ) : null;
+
+  if (!activeNode) {
+    return (
+      <div className="ft-tuner" aria-label="标准流程节点微调面板">
+        <p className="bp-muted">当前工站暂无标准流程模板节点，仍可直接将当前工站保存为自定义模板。</p>
+        {saveTemplateSection}
+      </div>
+    );
   }
   const paramDefs = activeSchema?.params || Object.keys(params).map((k) => ({
     key: k,
@@ -192,13 +292,14 @@ export function FlowNodeTuner({
       {activeNode.detached ? (
         <div className="ft-detached-box">
           <p>
-            该节点已执行「拆解为普通步骤」，模板安全锁已解除，不能再通过模板整体覆盖；请在单步编辑中自由修改。
+            该节点已执行「拆解为普通步骤」，模板安全锁已解除，不能再通过模板整体覆盖；请在单步编辑中自由修改，或直接沉淀为新的自定义模板。
           </p>
           {onSwitchRawEditor && (
             <button type="button" className="bp-primary" onClick={onSwitchRawEditor}>
               前往单步编辑
             </button>
           )}
+          {saveTemplateSection}
         </div>
       ) : (
         <>
@@ -335,64 +436,9 @@ export function FlowNodeTuner({
             <button type="button" className="bp-primary" disabled={busy} onClick={handleTuneSubmit}>
               {busy ? "正在生成…" : "生成微调提案"}
             </button>
-            {projectId && (
-              <button
-                type="button"
-                className="bp-chip-btn"
-                disabled={busy || saveBusy}
-                onClick={() => {
-                  if (!saveName) setSaveName(`${station.name || station.station}标准模板`);
-                  setSaveOpen((v) => !v);
-                }}
-              >
-                {saveOpen ? "收起存模板" : "存为自定义模板"}
-              </button>
-            )}
           </div>
 
-          {saveOpen && projectId && (
-            <div className="bp-mini-card" style={{ padding: 10, display: "grid", gap: 6, marginTop: 8 }}>
-              <strong style={{ fontSize: 12 }}>将当前工站参数保存为可复用模板</strong>
-              {saveError && <div className="bp-error">{saveError}</div>}
-              <input
-                type="text"
-                aria-label="新模板名称"
-                placeholder="模板名称"
-                value={saveName}
-                onChange={(e) => setSaveName(e.target.value)}
-              />
-              <div className="bp-inline-row" style={{ gap: 6 }}>
-                <input
-                  type="text"
-                  aria-label="模板徽标"
-                  placeholder="徽标（如 CUSTOM v1）"
-                  value={saveBadge}
-                  onChange={(e) => setSaveBadge(e.target.value)}
-                  style={{ maxWidth: 110 }}
-                />
-                <input
-                  type="text"
-                  aria-label="触发关键词"
-                  placeholder="自动匹配关键词（逗号分隔）"
-                  value={saveKeywords}
-                  onChange={(e) => setSaveKeywords(e.target.value)}
-                />
-              </div>
-              <div className="bp-inline-row" style={{ justifyContent: "flex-end", gap: 6 }}>
-                <button type="button" onClick={() => setSaveOpen(false)} disabled={saveBusy}>
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="bp-primary"
-                  disabled={saveBusy}
-                  onClick={() => void handleSaveAsTemplate()}
-                >
-                  {saveBusy ? "保存中…" : "确认保存"}
-                </button>
-              </div>
-            </div>
-          )}
+          {saveTemplateSection}
 
           <div className="ft-tuner__escape">
             {!confirmDetach ? (

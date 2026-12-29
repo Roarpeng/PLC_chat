@@ -26,9 +26,12 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 try:
@@ -55,6 +58,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 # pythonw（无控制台）重定向用的空设备路径（Windows: nul，POSIX: /dev/null）
 DEVNULL_PATH = Path(os.devnull)
+_state_lock = threading.RLock()
 
 
 # ---------------------------------------------------------------- 基础设施
@@ -69,15 +73,34 @@ def load_services() -> dict:
 
 
 def load_state() -> dict:
-    try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    with _state_lock:
+        try:
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
 
 
 def save_state(state: dict) -> None:
-    STATE_DIR.mkdir(exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _state_lock:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(state, ensure_ascii=False, indent=2)
+        fd, tmp = tempfile.mkstemp(dir=str(STATE_DIR), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, STATE_FILE)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 # 旧的状态记录没有存进程映像名。重启后 PID 会被系统进程复用，只凭 PID 判断“在运行”，
@@ -175,10 +198,13 @@ def probe_health(health: str, timeout: float = 2.0) -> tuple[bool, str]:
             return False, str(exc)[:60]
     if health.startswith("tcp:"):
         host, _, port = health[4:].rpartition(":")
+        target_host = (host or "127.0.0.1").strip("[]").lower()
+        if target_host not in LOOPBACK_HOSTS:
+            return False, f"健康检查 TCP 主机必须指向 loopback: {target_host!r}"[:60]
         try:
-            with socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout):
+            with socket.create_connection((target_host, int(port)), timeout=timeout):
                 return True, "TCP 通"
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return False, str(exc)[:60]
     return False, "无法识别的健康检查配置"
 
@@ -223,17 +249,22 @@ def cmd_up(name: str) -> int:
 
         env = {**os.environ, **spec["env"]}
     with log.open("ab") as lf:
-        proc = subprocess.Popen(
-            _start_argv(spec["start"]),
-            cwd=str(cwd),
-            stdout=lf,
-            stderr=subprocess.STDOUT,
-            creationflags=CREATE_FLAGS,
-            env=env,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(cwd),
+            "stdout": lf,
+            "stderr": subprocess.STDOUT,
+            "env": env,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = CREATE_FLAGS
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(_start_argv(spec["start"]), **popen_kwargs)
     # 记下映像名：以后只认“PID 相同、映像也相同”的进程，PID 被别的程序复用时不会误杀
-    state[name] = {"pid": proc.pid, "started_at": time.time(), "image": image_name(proc.pid)}
-    save_state(state)
+    with _state_lock:
+        state = load_state()
+        state[name] = {"pid": proc.pid, "started_at": time.time(), "image": image_name(proc.pid)}
+        save_state(state)
 
     health = spec.get("health", "")
     if health:
@@ -253,19 +284,20 @@ def cmd_up(name: str) -> int:
 
 
 def cmd_down(name: str) -> int:
-    state = load_state()
-    entry = state.get(name) or state.get(str(name))
-    if not entry or not alive(entry.get("pid"), entry.get("image", "")):
-        print(f"[{name}] 未在运行")
-        if name in state:
-            del state[name]
-            save_state(state)
+    with _state_lock:
+        state = load_state()
+        entry = state.get(name) or state.get(str(name))
+        if not entry or not alive(entry.get("pid"), entry.get("image", "")):
+            print(f"[{name}] 未在运行")
+            if name in state:
+                del state[name]
+                save_state(state)
+            return 0
+        kill_tree(entry["pid"])
+        state.pop(name, None)
+        save_state(state)
+        print(f"[{name}] 已停止")
         return 0
-    kill_tree(entry["pid"])
-    state.pop(name, None)
-    save_state(state)
-    print(f"[{name}] 已停止")
-    return 0
 
 
 def cmd_status() -> int:
@@ -319,7 +351,8 @@ def main(argv: list[str]) -> int:
         return cmd_up(arg)
     if cmd == "down":
         if arg == "--all":
-            return sum(cmd_down(n) for n in list(load_state())) and 0
+            results = [cmd_down(n) for n in list(load_state())]
+            return int(any(code != 0 for code in results))
         if arg:
             return cmd_down(arg)
         sys.exit("down 需要 <name> 或 --all")

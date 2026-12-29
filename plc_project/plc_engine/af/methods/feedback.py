@@ -55,9 +55,24 @@ def _negative(node):
     return None
 
 
+def _flatten_and(node):
+    if node[:2] == ("bin", "AND"):
+        return _flatten_and(node[2]) + _flatten_and(node[3])
+    return [node]
+
+
+def _extract_signed_ref(node):
+    if node[0] == "ref":
+        return node, False
+    if node[:2] == ("un", "NOT") and node[2][0] == "ref":
+        return node[2], True
+    return None
+
+
 def targets(ws: Workspace) -> list[dict]:
-    """Resolve physical inputs by driver and AST, including indexed dock instances."""
+    """Resolve physical inputs by driver and AST, including indexed dock, dual sensor, and actuator pairs."""
     out = []
+    seen: set[tuple[str, int, tuple[str, ...]]] = set()
     for sid, station in ws.stations.items():
         devices = ws.plans[sid]
         for step in station.steps:
@@ -89,25 +104,85 @@ def targets(ws: Workspace) -> list[dict]:
                         continue
                     pair = [pins.get(pin) for pin in ("i_bToolPosA", "i_bToolPosB")]
                     if all(pair):
-                        out.append(
-                            {
-                                **base,
-                                "instance": idx,
-                                "inputs": pair,
-                                "rule": "either",
-                                "mismatch_ms": mismatch,
-                            }
-                        )
+                        key = (sid, step.step, tuple(pair))
+                        if key not in seen:
+                            seen.add(key)
+                            out.append(
+                                {
+                                    **base,
+                                    "instance": idx,
+                                    "inputs": pair,
+                                    "rule": "either",
+                                    "mismatch_ms": mismatch,
+                                }
+                            )
             elif tree[:2] == ("bin", "AND"):
-                pair = []
-                for branch in tree[2:]:
-                    source = _negative(branch)
-                    if not source or source[1] not in devices or source[3] != "Active" or source[2]:
-                        break
-                    device = devices[source[1]]
-                    if device.spec.driver != "digital_sensor":
-                        break
-                    pair.append(device.io[0]["i_bRaw"])
-                if len(set(pair)) == 2:
-                    out.append({**base, "inputs": pair, "rule": "both", "mismatch_ms": None})
+                branches = _flatten_and(tree)
+                sensor_sigs: list[tuple[str, str, bool]] = []
+                seen_sensors: set[str] = set()
+                actuator_refs: dict[tuple[str, int | None], dict[str, str]] = {}
+                for branch in branches:
+                    signed = _extract_signed_ref(branch)
+                    if not signed:
+                        continue
+                    source, negated = signed
+                    dev_name, idx_node, member = source[1], source[2], source[3]
+                    if dev_name not in devices:
+                        continue
+                    device = devices[dev_name]
+                    if (
+                        device.spec.driver == "digital_sensor"
+                        and member == "Active"
+                        and idx_node is None
+                        and dev_name not in seen_sensors
+                    ):
+                        raw_sig = device.io[0].get("i_bRaw")
+                        if raw_sig:
+                            seen_sensors.add(dev_name)
+                            sensor_sigs.append((dev_name, raw_sig, negated))
+                    elif (
+                        device.spec.driver == "actuator_2pos"
+                        and member in {"AtA", "AtB"}
+                        and (idx_node is None or idx_node[0] == "lit")
+                    ):
+                        idx_num = int(idx_node[1]) if (idx_node is not None and idx_node[1].isdigit()) else None
+                        io_idx = (idx_num - 1) if idx_num is not None else 0
+                        if 0 <= io_idx < len(device.io):
+                            pins = device.io[io_idx]
+                            sig_a = pins.get("i_bAtA")
+                            sig_b = pins.get("i_bAtB")
+                            if sig_a and sig_b and sig_a != sig_b:
+                                actuator_refs.setdefault((dev_name, idx_num), {})[member] = (
+                                    sig_a if member == "AtA" else sig_b
+                                )
+
+                if len(sensor_sigs) >= 2:
+                    # Prefer complementary pairs (e.g. PartPresent + PartEmpty) if >2 sensors exist
+                    chosen = sensor_sigs[:2]
+                    if len(sensor_sigs) > 2:
+                        pos = [item for item in sensor_sigs if not item[2]]
+                        neg = [item for item in sensor_sigs if item[2]]
+                        if pos and neg:
+                            chosen = [pos[0], neg[0]]
+                    pair = [item[1] for item in chosen]
+                    key = (sid, step.step, tuple(pair))
+                    if len(set(pair)) == 2 and key not in seen:
+                        seen.add(key)
+                        out.append({**base, "inputs": pair, "rule": "both", "mismatch_ms": None})
+
+                for (dev_name, idx_num), members in actuator_refs.items():
+                    if {"AtA", "AtB"} <= members.keys():
+                        pair = [members["AtA"], members["AtB"]]
+                        key = (sid, step.step, tuple(pair))
+                        if len(set(pair)) == 2 and key not in seen:
+                            seen.add(key)
+                            out.append(
+                                {
+                                    **base,
+                                    **({"instance": idx_num} if idx_num is not None else {}),
+                                    "inputs": pair,
+                                    "rule": "both",
+                                    "mismatch_ms": None,
+                                }
+                            )
     return out

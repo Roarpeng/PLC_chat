@@ -9,6 +9,7 @@ Emits valid tc6_0201 XML including:
 """
 from __future__ import annotations
 
+from typing import Any
 from xml.etree import ElementTree as ET
 
 from .transpile import StructuredDut, StructuredGvl, StructuredPou, VarDecl
@@ -107,6 +108,7 @@ def emit_tc6_xml(
     *,
     task_interval: str = "T#10ms",
     task_priority: int = 10,
+    tasks: list[dict[str, Any]] | None = None,
 ) -> str:
     """Serialize DUTs, GVLs, POUs, Task_Main, and AF folder tree to PLCopen TC6 XML 2.01."""
     ET.register_namespace("", TC6_NS)
@@ -166,14 +168,27 @@ def emit_tc6_xml(
     configs_el = ET.SubElement(instances_el, "configurations")
     config_el = ET.SubElement(configs_el, "configuration", name="PLC_Config")
     res_el = ET.SubElement(config_el, "resource", name="Application")
-    task_el = ET.SubElement(
-        res_el,
-        "task",
-        name="Task_Main",
-        interval=task_interval,
-        priority=str(task_priority),
-    )
-    ET.SubElement(task_el, "pouInstance", name="PRG_AF_Main", typeName="PRG_AF_Main")
+    task_specs = tasks or [
+        {
+            "name": "Task_Main",
+            "interval": task_interval,
+            "priority": task_priority,
+            "pou_instance": "PRG_AF_Main",
+        }
+    ]
+    for tspec in task_specs:
+        tname = str(tspec.get("name") or "Task_Main")
+        tinterval = str(tspec.get("interval") or task_interval)
+        tprio = str(tspec.get("priority") if tspec.get("priority") is not None else task_priority)
+        tpou = str(tspec.get("pou_instance") or "PRG_AF_Main")
+        task_el = ET.SubElement(
+            res_el,
+            "task",
+            name=tname,
+            interval=tinterval,
+            priority=tprio,
+        )
+        ET.SubElement(task_el, "pouInstance", name=tpou, typeName=tpou)
 
     for gvl in sorted(gvls, key=lambda g: g.name):
         gvl_el = ET.SubElement(res_el, "globalVars", name=gvl.name)

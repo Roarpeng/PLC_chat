@@ -25,20 +25,35 @@ export interface BlueprintImportModalProps {
 
 /**
  * 将上传的 YAML 文件映射为工作区路径键值：
- * `cell.yaml` 与 `af-driver-registry.yaml` 放在根路径，其余放进 `stations/`。
+ * `cell.yaml` 与 `af-driver-registry.yaml` 放在根路径；
+ * `bindings/` 与 `stations/` 前缀按相对路径保留，其余默认放进 `stations/`。
  */
 export function mapYamlFileEntries(
   entries: ReadonlyArray<{ name: string; text: string; webkitRelativePath?: string }>,
 ): Record<string, string> {
   const files: Record<string, string> = {};
   for (const entry of entries) {
-    const baseName = entry.name.split("/").pop()?.split("\\").pop() || entry.name;
-    const key =
-      baseName === "cell.yaml" || baseName === "af-driver-registry.yaml"
-        ? baseName
-        : baseName.startsWith("stations/")
-          ? baseName
-          : `stations/${baseName}`;
+    const rawPath = (entry.webkitRelativePath || entry.name || "").replace(/\\/g, "/");
+    const segments = rawPath.split("/").filter(Boolean);
+    const baseName = segments[segments.length - 1] || entry.name;
+    let key: string;
+    if (baseName === "cell.yaml" || baseName === "af-driver-registry.yaml") {
+      key = baseName;
+    } else {
+      const bindingsIdx = segments.lastIndexOf("bindings");
+      const stationsIdx = segments.lastIndexOf("stations");
+      if (bindingsIdx >= 0 && bindingsIdx < segments.length - 1) {
+        key = `bindings/${segments.slice(bindingsIdx + 1).join("/")}`;
+      } else if (stationsIdx >= 0 && stationsIdx < segments.length - 1) {
+        key = `stations/${segments.slice(stationsIdx + 1).join("/")}`;
+      } else if (rawPath.startsWith("bindings/")) {
+        key = rawPath;
+      } else if (rawPath.startsWith("stations/")) {
+        key = rawPath;
+      } else {
+        key = `stations/${baseName}`;
+      }
+    }
     files[key] = entry.text;
   }
   return files;
@@ -49,16 +64,19 @@ export function validateYamlBundle(files: Record<string, string>): {
   hasCell: boolean;
   hasRegistry: boolean;
   stationFiles: string[];
+  bindingFiles: string[];
   ready: boolean;
 } {
   const keys = Object.keys(files);
   const hasCell = keys.includes("cell.yaml");
   const hasRegistry = keys.includes("af-driver-registry.yaml");
   const stationFiles = keys.filter((k) => k.startsWith("stations/") && /\.(yaml|yml)$/i.test(k));
+  const bindingFiles = keys.filter((k) => k.startsWith("bindings/") && /\.(yaml|yml)$/i.test(k));
   return {
     hasCell,
     hasRegistry,
     stationFiles,
+    bindingFiles,
     ready: hasCell && hasRegistry && stationFiles.length > 0,
   };
 }
@@ -353,6 +371,7 @@ export function BlueprintImportModal({
               <span style={{ fontSize: "11px", color: "var(--bp-muted, #677469)" }}>
                 cell.yaml：{yamlStatus.hasCell ? "已选" : "缺少"} · af-driver-registry.yaml：
                 {yamlStatus.hasRegistry ? "已选" : "缺少"} · 工站：{yamlStatus.stationFiles.length} 个
+                {yamlStatus.bindingFiles.length > 0 ? ` · 硬件绑定：${yamlStatus.bindingFiles.length} 个` : ""}
               </span>
             </div>
             {Object.keys(yamlFiles).length > 0 && (

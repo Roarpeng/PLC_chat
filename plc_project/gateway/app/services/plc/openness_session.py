@@ -21,8 +21,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-_lock = threading.Lock()
+_lock = threading.RLock()
+_operation_lock = threading.RLock()
 _session_proc: subprocess.Popen[str] | None = None
+
+
+def openness_operation_lock() -> threading.RLock:
+    """Global reentrant lock serializing TIA Openness / PLCSIM session operations."""
+    return _operation_lock
 
 _DEFAULT_SESSION_URL = "http://127.0.0.1:8791"
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -175,34 +181,55 @@ def ensure_session_running(*, required: bool = False) -> bool:
         return False
     global _session_proc
     with _lock:
-        if _session_proc is not None and _session_proc.poll() is None:
-            time.sleep(0.5)
-            h2 = health()
-            return bool(h2.get("ok") or h2.get("status") == "ok")
-        port = "8791"
-        try:
-            from urllib.parse import urlparse
-
-            port = str(urlparse(session_base_url()).port or 8791)
-        except Exception:  # noqa: BLE001
-            pass
-        args = [str(exe), "serve", "--host", "127.0.0.1", "--port", port]
-        tok = session_token()
-        if tok:
-            args.extend(["--token", tok])
-        _session_proc = subprocess.Popen(
-            args,
-            cwd=str(exe.parent),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-    for _ in range(40):
-        time.sleep(0.25)
-        h3 = health()
-        if h3.get("ok") or h3.get("status") == "ok":
+        h_inner = health()
+        if h_inner.get("ok") or h_inner.get("status") == "ok":
             return True
-    return False
+        if _session_proc is None or _session_proc.poll() is not None:
+            port = "8791"
+            try:
+                from urllib.parse import urlparse
+
+                port = str(urlparse(session_base_url()).port or 8791)
+            except Exception:  # noqa: BLE001
+                pass
+            args = [str(exe), "serve", "--host", "127.0.0.1", "--port", port]
+            tok = session_token()
+            if tok:
+                args.extend(["--token", tok])
+            _session_proc = subprocess.Popen(
+                args,
+                cwd=str(exe.parent),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        for _ in range(40):
+            time.sleep(0.25)
+            h3 = health()
+            if h3.get("ok") or h3.get("status") == "ok":
+                return True
+            if _session_proc is not None and _session_proc.poll() is not None:
+                return False
+        return False
+
+
+def stop_session() -> None:
+    """Terminate the resident TiaOpenness.Server process if started by this gateway."""
+    global _session_proc
+    with _lock:
+        proc = _session_proc
+        _session_proc = None
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5.0)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def ensure_project_open(project_path: str, *, plc_name: str = "", required: bool = False) -> dict[str, Any]:

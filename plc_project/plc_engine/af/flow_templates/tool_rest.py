@@ -13,7 +13,13 @@ import yaml
 
 from plc_engine.af.station.spec import SpecError, Workspace
 
-from .base import CapabilityOption, HookSlotSpec, NameMatchRule, ParamField
+from .base import (
+    CapabilityOption,
+    HookSlotSpec,
+    NameMatchRule,
+    ParamField,
+    preserve_user_step_splices,
+)
 from .pick_place import (
     COMMON_PROBLEMS,
     _alloc_station_id,
@@ -275,86 +281,127 @@ class StandardToolRestStationTemplate:
                     return cand
                 idx += 1
 
-        for managed in ("PartPresent", "PartEmpty", "Dock", "ToolId"):
-            devices.pop(managed, None)
+        managed_names = ("PartPresent", "PartEmpty", "Dock", "DockCloseSen", "ToolId")
+        saved_devs: dict[str, dict[str, Any]] = {}
+        saved_inst_devs: dict[str, dict[str, dict[str, Any]]] = {}
+        for managed in managed_names:
+            old_dev = devices.pop(managed, None)
+            if isinstance(old_dev, dict):
+                saved_devs[managed] = copy.deepcopy(old_dev)
             for inst in instances:
                 if isinstance(inst, dict):
+                    iid = str(inst.get("id") or "")
                     (inst.get("io") or {}).pop(managed, None)
-                    (inst.get("devices") or {}).pop(managed, None)
+                    old_idv = (inst.get("devices") or {}).pop(managed, None)
+                    if iid and isinstance(old_idv, dict):
+                        saved_inst_devs.setdefault(iid, {})[managed] = copy.deepcopy(old_idv)
+
+        def _restore_dev_meta(dev_name: str, spec: dict[str, Any]) -> dict[str, Any]:
+            old = saved_devs.get(dev_name)
+            if not old:
+                return spec
+            for k in ("device_id", "location", "component", "label"):
+                if old.get(k) and not spec.get(k):
+                    spec[k] = copy.deepcopy(old[k])
+                elif old.get(k) and k in ("device_id", "location"):
+                    spec[k] = copy.deepcopy(old[k])
+            if isinstance(old.get("params"), dict):
+                merged_p = dict(old["params"])
+                merged_p.update(dict(spec.get("params") or {}))
+                spec["params"] = merged_p
+            return spec
+
+        def _restore_inst_meta(iid: str, dev_name: str, prefix: str, inst_loc: str, comp_name: str) -> dict[str, Any]:
+            old_idv = saved_inst_devs.get(iid, {}).get(dev_name) or {}
+            dev_id = str(old_idv.get("device_id") or "")
+            if not dev_id:
+                dev_id = _next_dev_id(iid, prefix)
+            else:
+                dev_ids.add(dev_id)
+            return {
+                "device_id": dev_id,
+                "location": str(old_idv.get("location") or inst_loc),
+                "component": str(old_idv.get("component") or comp_name),
+            }
 
         debounce_ms = int(params.get("debounce_ms", 100))
         t_dock_ms = int(params.get("t_dock_ms", 3000))
         sensor_params = {"i_tOnDelay": f"T#{debounce_ms}ms", "i_tOffDelay": f"T#{debounce_ms}ms"}
 
         # 1. PartPresent sensor (always present)
+        present_sig_by_inst: dict[str, str] = {}
         if multi_instance:
-            devices["PartPresent"] = {
+            devices["PartPresent"] = _restore_dev_meta("PartPresent", {
                 "driver": "digital_sensor",
                 "label": "工位在位检测",
                 "component": comp_sensor[0],
                 "params": sensor_params,
-            }
+            })
             for inst in instances:
                 iid, inum = str(inst["id"]), int(inst["number"])
                 sig = _safe_ident(f"{iid}_PartPresent_In", iid, used_sigs)
                 _ensure_signal(cell, sig, dir_="I", st_num=inum, component=comp_sensor[0], label=f"{iid} 工具在位传感", owner_station=None)
+                present_sig_by_inst[iid] = sig
                 inst.setdefault("io", {})["PartPresent"] = {"i_bRaw": sig}
-                inst.setdefault("devices", {})["PartPresent"] = {
-                    "device_id": _next_dev_id(iid, "BG"),
-                    "location": str(inst.get("location") or inst.get("name") or iid),
-                    "component": comp_sensor[0],
-                }
+                inst.setdefault("devices", {})["PartPresent"] = _restore_inst_meta(
+                    iid, "PartPresent", "BG", str(inst.get("location") or inst.get("name") or iid), comp_sensor[0]
+                )
         else:
             sig = _safe_ident(f"{st_id}_PartPresent_In", st_id, used_sigs)
             _ensure_signal(cell, sig, dir_="I", st_num=st_num, component=comp_sensor[0], label=f"{st_id} 工具在位传感", owner_station=None)
-            devices["PartPresent"] = {
+            present_sig_by_inst[st_id] = sig
+            devices["PartPresent"] = _restore_dev_meta("PartPresent", {
                 "driver": "digital_sensor",
                 "label": "工位在位检测",
                 "component": comp_sensor[0],
                 "params": sensor_params,
                 "io": {"i_bRaw": sig},
-            }
+            })
 
         # 2. Optional PartEmpty sensor (dual mode)
         if profile.get("part_sensor", "single") == "dual":
             if multi_instance:
-                devices["PartEmpty"] = {
+                devices["PartEmpty"] = _restore_dev_meta("PartEmpty", {
                     "driver": "digital_sensor",
                     "label": "工位空位检测",
                     "component": comp_sensor[0],
                     "params": sensor_params,
-                }
+                })
                 for inst in instances:
                     iid, inum = str(inst["id"]), int(inst["number"])
                     sig = _safe_ident(f"{iid}_PartEmpty_In", iid, used_sigs)
                     _ensure_signal(cell, sig, dir_="I", st_num=inum, component=comp_sensor[0], label=f"{iid} 工具空位传感", owner_station=None)
                     inst.setdefault("io", {})["PartEmpty"] = {"i_bRaw": sig}
-                    inst.setdefault("devices", {})["PartEmpty"] = {
-                        "device_id": _next_dev_id(iid, "BG"),
-                        "location": str(inst.get("location") or inst.get("name") or iid),
-                        "component": comp_sensor[0],
-                    }
+                    inst.setdefault("devices", {})["PartEmpty"] = _restore_inst_meta(
+                        iid, "PartEmpty", "BG", str(inst.get("location") or inst.get("name") or iid), comp_sensor[0]
+                    )
             else:
                 sig = _safe_ident(f"{st_id}_PartEmpty_In", st_id, used_sigs)
                 _ensure_signal(cell, sig, dir_="I", st_num=st_num, component=comp_sensor[0], label=f"{st_id} 工具空位传感", owner_station=None)
-                devices["PartEmpty"] = {
+                devices["PartEmpty"] = _restore_dev_meta("PartEmpty", {
                     "driver": "digital_sensor",
                     "label": "工位空位检测",
                     "component": comp_sensor[0],
                     "params": sensor_params,
                     "io": {"i_bRaw": sig},
-                }
+                })
 
-        # 3. Optional Dock / protective cover / locking actuator (FB_AF_Dock)
+        # 3. Optional Dock / protective cover / locking actuator (FB_AF_Dock) + close limit sensor
         if profile.get("has_dock", True):
-            dock_params = {"i_tTimeout": f"T#{t_dock_ms}ms"}
+            dock_params = {"i_bProtHasFeedback": True, "i_tTimeout": f"T#{t_dock_ms}ms"}
             if multi_instance:
-                devices["Dock"] = {
+                devices["Dock"] = _restore_dev_meta("Dock", {
                     "driver": "dock",
                     "label": "保护盖与锁紧机构",
                     "component": comp_dock[0],
                     "params": dock_params,
-                }
+                })
+                devices["DockCloseSen"] = _restore_dev_meta("DockCloseSen", {
+                    "driver": "digital_sensor",
+                    "label": "保护盖关盖锁紧到位",
+                    "component": comp_dock[0],
+                    "params": sensor_params,
+                })
                 for inst in instances:
                     iid, inum = str(inst["id"]), int(inst["number"])
                     owner_inst = iid if (multi_station or len(instances) > 1) else None
@@ -366,17 +413,21 @@ class StandardToolRestStationTemplate:
                     _ensure_signal(cell, s_close, dir_="I", st_num=inum, component=comp_dock[0], label=f"{iid} 关盖/锁紧到位", owner_station=None)
                     _ensure_signal(cell, q_open, dir_="Q", st_num=inum, component=comp_dock[0], label=f"{iid} 开盖/解锁阀", owner_station=owner_inst)
                     _ensure_signal(cell, q_close, dir_="Q", st_num=inum, component=comp_dock[0], label=f"{iid} 关盖/锁紧阀", owner_station=owner_inst)
+                    pres_sig = present_sig_by_inst[iid]
                     inst.setdefault("io", {})["Dock"] = {
-                        "i_bToolPosA": s_open,
-                        "i_bToolPosB": s_close,
+                        "i_bProtExtPos": s_open,
+                        "i_bToolPosA": pres_sig,
+                        "i_bToolPosB": pres_sig,
                         "o_qProtExt": q_open,
                         "o_qProtRet": q_close,
                     }
-                    inst.setdefault("devices", {})["Dock"] = {
-                        "device_id": _next_dev_id(iid, "DK"),
-                        "location": str(inst.get("location") or inst.get("name") or iid),
-                        "component": comp_dock[0],
-                    }
+                    inst.setdefault("io", {})["DockCloseSen"] = {"i_bRaw": s_close}
+                    inst.setdefault("devices", {})["Dock"] = _restore_inst_meta(
+                        iid, "Dock", "DK", str(inst.get("location") or inst.get("name") or iid), comp_dock[0]
+                    )
+                    inst.setdefault("devices", {})["DockCloseSen"] = _restore_inst_meta(
+                        iid, "DockCloseSen", "DC", str(inst.get("location") or inst.get("name") or iid), comp_dock[0]
+                    )
             else:
                 owner = st_id if multi_station else None
                 s_open = _safe_ident(f"{st_id}_Dock_AtOpen", st_id, used_sigs)
@@ -387,23 +438,32 @@ class StandardToolRestStationTemplate:
                 _ensure_signal(cell, s_close, dir_="I", st_num=st_num, component=comp_dock[0], label=f"{st_id} 关盖/锁紧到位", owner_station=None)
                 _ensure_signal(cell, q_open, dir_="Q", st_num=st_num, component=comp_dock[0], label=f"{st_id} 开盖/解锁阀", owner_station=owner)
                 _ensure_signal(cell, q_close, dir_="Q", st_num=st_num, component=comp_dock[0], label=f"{st_id} 关盖/锁紧阀", owner_station=owner)
-                devices["Dock"] = {
+                pres_sig = present_sig_by_inst[st_id]
+                devices["Dock"] = _restore_dev_meta("Dock", {
                     "driver": "dock",
                     "label": "保护盖与锁紧机构",
                     "component": comp_dock[0],
                     "params": dock_params,
                     "io": {
-                        "i_bToolPosA": s_open,
-                        "i_bToolPosB": s_close,
+                        "i_bProtExtPos": s_open,
+                        "i_bToolPosA": pres_sig,
+                        "i_bToolPosB": pres_sig,
                         "o_qProtExt": q_open,
                         "o_qProtRet": q_close,
                     },
-                }
+                })
+                devices["DockCloseSen"] = _restore_dev_meta("DockCloseSen", {
+                    "driver": "digital_sensor",
+                    "label": "保护盖关盖锁紧到位",
+                    "component": comp_dock[0],
+                    "params": sensor_params,
+                    "io": {"i_bRaw": s_close},
+                })
 
         # 4. Optional hardware ToolID pins (FB_AF_ToolId)
         if profile.get("has_tool_id", True):
             if multi_instance:
-                devices["ToolId"] = {"driver": "tool_id_pins", "label": "工具ID编码识别", "component": comp_toolid[0]}
+                devices["ToolId"] = _restore_dev_meta("ToolId", {"driver": "tool_id_pins", "label": "工具ID编码识别", "component": comp_toolid[0]})
                 for inst in instances:
                     iid, inum = str(inst["id"]), int(inst["number"])
                     p1 = _safe_ident(f"{iid}_ToolId_Pin1", iid, used_sigs)
@@ -413,11 +473,9 @@ class StandardToolRestStationTemplate:
                     _ensure_signal(cell, p2, dir_="I", st_num=inum, component=comp_toolid[0], label=f"{iid} 工具ID位2", owner_station=None)
                     _ensure_signal(cell, pc, dir_="I", st_num=inum, component=comp_toolid[0], label=f"{iid} 工具ID选通", owner_station=None)
                     inst.setdefault("io", {})["ToolId"] = {"i_bPin1": p1, "i_bPin2": p2, "i_bClamped": pc}
-                    inst.setdefault("devices", {})["ToolId"] = {
-                        "device_id": _next_dev_id(iid, "ID"),
-                        "location": str(inst.get("location") or inst.get("name") or iid),
-                        "component": comp_toolid[0],
-                    }
+                    inst.setdefault("devices", {})["ToolId"] = _restore_inst_meta(
+                        iid, "ToolId", "ID", str(inst.get("location") or inst.get("name") or iid), comp_toolid[0]
+                    )
             else:
                 p1 = _safe_ident(f"{st_id}_ToolId_Pin1", st_id, used_sigs)
                 p2 = _safe_ident(f"{st_id}_ToolId_Pin2", st_id, used_sigs)
@@ -425,12 +483,12 @@ class StandardToolRestStationTemplate:
                 _ensure_signal(cell, p1, dir_="I", st_num=st_num, component=comp_toolid[0], label=f"{st_id} 工具ID位1", owner_station=None)
                 _ensure_signal(cell, p2, dir_="I", st_num=st_num, component=comp_toolid[0], label=f"{st_id} 工具ID位2", owner_station=None)
                 _ensure_signal(cell, pc, dir_="I", st_num=st_num, component=comp_toolid[0], label=f"{st_id} 工具ID选通", owner_station=None)
-                devices["ToolId"] = {
+                devices["ToolId"] = _restore_dev_meta("ToolId", {
                     "driver": "tool_id_pins",
                     "label": "工具ID编码识别",
                     "component": comp_toolid[0],
                     "io": {"i_bPin1": p1, "i_bPin2": p2, "i_bClamped": pc},
-                }
+                })
 
         station_doc["devices"] = devices
 
@@ -555,7 +613,7 @@ class StandardToolRestStationTemplate:
         ]
         if has_dock:
             s00_do.append({"call": "Dock.Close"})
-        s00_wait_parts = ["Dock.Closed"] if has_dock else []
+        s00_wait_parts = ["Dock.Closed", "DockCloseSen.Active"] if has_dock else []
         if dual_sensor:
             s00_wait_parts.append(dual_consistent_expr)
         s00_wait = " AND ".join(s00_wait_parts) if s00_wait_parts else "TRUE"
@@ -591,6 +649,7 @@ class StandardToolRestStationTemplate:
         ]
         if has_tool_id:
             s05_do.append({"if": "PartPresent.Active AND ToolId.Valid", "do": [{"set": "Port.Current_ToolID", "value": "ToolId.ToolNo"}]})
+            s05_do.append({"if": "PartPresent.Active AND NOT ToolId.Valid", "do": [{"set": "Port.Current_ToolID", "value": 0}]})
         elif init_tool_id > 0 or bound_tool_id > 0:
             fallback_tid = init_tool_id if init_tool_id > 0 else bound_tool_id
             s05_do.append(
@@ -604,7 +663,7 @@ class StandardToolRestStationTemplate:
         if dual_sensor:
             s05_when.append(_fault_handler(dual_conflict_expr, comp_sensor, no_sensor, "传感器互斥异常", 10))
         if has_dock:
-            s05_when.append(_fault_handler("NOT Dock.Closed", comp_dock, no_dock, "状态不一致", 2))
+            s05_when.append(_fault_handler("NOT Dock.Closed OR NOT DockCloseSen.Active", comp_dock, no_dock, "状态不一致", 2))
 
         # Re-sync Present / Current_ToolID if idle state changes cleanly before a request
         s05_when.append(
@@ -617,6 +676,13 @@ class StandardToolRestStationTemplate:
             s05_when.append(
                 {
                     "if": "PartPresent.Active AND ToolId.Valid AND (Port.Current_ToolID <> ToolId.ToolNo)",
+                    "goto": base_step + 0,
+                }
+            )
+            s05_when.append(
+                {
+                    "if": "PartPresent.Active AND NOT ToolId.Valid AND (Port.Current_ToolID <> 0)",
+                    "do": [{"set": "Port.Current_ToolID", "value": 0}],
                     "goto": base_step + 0,
                 }
             )
@@ -650,16 +716,27 @@ class StandardToolRestStationTemplate:
 
         # Place arbitration
         s05_when.append(_fault_handler("Port.Req_Place AND Port.Present", comp_logic, no_logic, "满位禁放", 23))
-        if exclusive_slot and bound_tool_id > 0:
-            s05_when.append(
-                _fault_handler(
-                    f"Port.Req_Place AND NOT Port.Present AND (Port.Req_ToolID <> {bound_tool_id})",
-                    comp_logic,
-                    no_logic,
-                    "专属工位禁放",
-                    24,
+        if exclusive_slot:
+            if bound_tool_id > 0:
+                s05_when.append(
+                    _fault_handler(
+                        f"Port.Req_Place AND NOT Port.Present AND (Port.Req_ToolID <> {bound_tool_id})",
+                        comp_logic,
+                        no_logic,
+                        "专属工位禁放",
+                        24,
+                    )
                 )
-            )
+            else:
+                s05_when.append(
+                    _fault_handler(
+                        "Port.Req_Place AND NOT Port.Present",
+                        comp_logic,
+                        no_logic,
+                        "专属工位禁放",
+                        24,
+                    )
+                )
         s05_when.append(
             {
                 "if": _clean_cond("Port.Req_Place AND NOT Port.Present", pre_extra),
@@ -741,13 +818,14 @@ class StandardToolRestStationTemplate:
         ]
         if has_dock:
             s30_do.append({"call": "Dock.Close"})
-        s30_wait = f"Dock.Closed AND ({empty_true})" if has_dock else empty_true
+        s30_wait = f"Dock.Closed AND DockCloseSen.Active AND ({empty_true})" if has_dock else empty_true
         s30: dict[str, Any] = {
             "step": base_step + 30,
             "name": "取后关盖锁紧与空位复核" if has_dock else "取后空位复核",
             "requirement": "外部撤离后关盖锁紧并复核工位为空，清零 Current_ToolID" if has_dock else "复核工位已清空并清零 Current_ToolID",
             "do": s30_do,
             "when": [
+                _fault_handler("Port.Req_Place", comp_logic, no_logic, "请求互斥冲突", 21),
                 _fault_handler("PartPresent.Active", comp_sensor, no_sensor, "状态不一致", 2),
             ],
             "then": [
@@ -774,7 +852,6 @@ class StandardToolRestStationTemplate:
             "do": [
                 {"set": "Port.Allow_Pick", "value": False},
                 {"set": "Port.Allow_Place", "value": False},
-                {"set": "Port.Done", "value": True},
             ],
             "when": [
                 _fault_handler("Port.Req_Place", comp_logic, no_logic, "请求互斥冲突", 21),
@@ -849,11 +926,12 @@ class StandardToolRestStationTemplate:
         if has_dock:
             s70_do.append({"call": "Dock.Close"})
         s70_when: list[dict[str, Any]] = [
+            _fault_handler("Port.Req_Pick", comp_logic, no_logic, "请求互斥冲突", 21),
             _fault_handler("NOT PartPresent.Active", comp_sensor, no_sensor, "掉料报警", 9),
         ]
         s70_wait_parts = [f"({present_true})"]
         if has_dock:
-            s70_wait_parts.append("Dock.Closed")
+            s70_wait_parts.extend(["Dock.Closed", "DockCloseSen.Active"])
         if has_tool_id:
             s70_when.append(
                 _fault_handler(
@@ -896,7 +974,6 @@ class StandardToolRestStationTemplate:
             "do": [
                 {"set": "Port.Allow_Pick", "value": False},
                 {"set": "Port.Allow_Place", "value": False},
-                {"set": "Port.Done", "value": True},
             ],
             "when": [
                 _fault_handler("Port.Req_Pick", comp_logic, no_logic, "请求互斥冲突", 21),
@@ -1008,10 +1085,13 @@ class StandardToolRestStationTemplate:
         cell: dict[str, Any],
         station_doc: dict[str, Any],
         target_instances: list[str],
-    ) -> None:
+        *,
+        create_if_missing: bool = True,
+        wire_steps: bool = False,
+    ) -> bool:
         """Wire station external Req/ToolID/Op_Done/Allow/ErrorID ports to a process caller node."""
         if not target_instances:
-            return
+            return False
         sched_path = ""
         sched_doc: dict[str, Any] | None = None
         used_ids: set[str] = set()
@@ -1027,7 +1107,11 @@ class StandardToolRestStationTemplate:
                 sched_path = path
                 sched_doc = doc
 
+        if sched_doc is None and not create_if_missing:
+            return False
+
         used_nums = {int(n) for n in (cell.get("stations") or {}).keys()}
+        created_sched = False
         if sched_doc is None:
             sched_id = "ST00" if "ST00" not in used_ids else _alloc_station_id("ST", 10, used_ids)
             sched_num = 0 if 0 not in used_nums else _alloc_station_number(10, used_nums)
@@ -1041,9 +1125,11 @@ class StandardToolRestStationTemplate:
                 "region": "R1",
                 "role": "process",
                 "ports": {},
-                "steps": [{"step": 0, "name": "外部接口待命", "wait": "FALSE"}],
+                "steps": [{"step": 0, "name": "调度待命", "when": []}],
                 "initial_step": 0,
+                "fault_step": 999,
             }
+            created_sched = True
         else:
             sched_id = str(sched_doc["station"])
 
@@ -1056,7 +1142,7 @@ class StandardToolRestStationTemplate:
             "Req_Pick": "request",
             "Req_Place": "request",
             "Req_ToolID": "data",
-            "Op_Done": "ack",
+            "Op_Done": "request",
             "Reset": "request",
             "Allow_Pick": "ack",
             "Allow_Place": "ack",
@@ -1066,6 +1152,7 @@ class StandardToolRestStationTemplate:
             "Current_ToolID": "data",
             "ErrorID": "data",
         }
+        handshakes = cell.setdefault("handshakes", {})
         for inst_id in target_instances:
             rel = f"工具取放接口_{inst_id}"
             for pname, pspec in st_ports.items():
@@ -1078,6 +1165,7 @@ class StandardToolRestStationTemplate:
                 peer_port = f"{inst_id}_{pname}"
                 role = port_roles.get(pname, "data")
                 if direction == "in":
+                    pspec.pop("optional", None)
                     target_ep = f"{inst_id}.{pname}"
                     if target_ep in linked_targets:
                         continue
@@ -1116,8 +1204,125 @@ class StandardToolRestStationTemplate:
                         relation=rel,
                         role=role,
                     )
+            if wire_steps:
+                handshakes[f"HS_Rest_{inst_id}_Op"] = {
+                    "relation": rel,
+                    "request": f"L_Rest_{inst_id}_Op_Done",
+                    "ack": f"L_Rest_{inst_id}_Done",
+                }
+
+        if wire_steps:
+            cur_steps = list(sched_doc.get("steps") or [])
+            used_nos = {int(s["step"]) for s in cur_steps if isinstance(s, dict) and "step" in s}
+            if created_sched or (len(cur_steps) == 1 and cur_steps[0].get("wait") == "FALSE"):
+                cur_steps = [{"step": 0, "name": "调度待命", "when": []}]
+                used_nos = {0}
+            s0 = next((s for s in cur_steps if isinstance(s, dict) and int(s.get("step", -1)) == 0), None)
+            if s0 is None:
+                s0 = {"step": 0, "name": "调度待命", "when": []}
+                cur_steps.insert(0, s0)
+                used_nos.add(0)
+            s0_when = list(s0.get("when") or [])
+            s0_do = list(s0.get("do") or [])
+
+            def _alloc_step(start: int) -> int:
+                cand = start
+                while cand in used_nos or cand == 999:
+                    cand += 1
+                used_nos.add(cand)
+                return cand
+
+            for idx_i, inst_id in enumerate(target_instances):
+                base_n = 10 + idx_i * 20
+                p_req = _alloc_step(base_n)
+                p_done = _alloc_step(p_req + 1)
+                p_clr = _alloc_step(p_done + 1)
+                pl_req = _alloc_step(base_n + 10)
+                pl_done = _alloc_step(pl_req + 1)
+                pl_clr = _alloc_step(pl_done + 1)
+                s0_do.extend([
+                    {"set": f"Port.{inst_id}_Req_Pick", "value": False},
+                    {"set": f"Port.{inst_id}_Req_Place", "value": False},
+                    {"set": f"Port.{inst_id}_Op_Done", "value": False},
+                ])
+                s0_when.append({
+                    "if": f"Host.Start AND Port.{inst_id}_Ready AND Port.{inst_id}_Present",
+                    "goto": p_req,
+                })
+                s0_when.append({
+                    "if": f"Host.Start AND Port.{inst_id}_Ready AND NOT Port.{inst_id}_Present",
+                    "goto": pl_req,
+                })
+                cur_steps.extend([
+                    {
+                        "step": p_req,
+                        "name": f"调度 {inst_id} 请求取工具",
+                        "do": [
+                            {"set": f"Port.{inst_id}_Req_ToolID", "value": 1},
+                            {"set": f"Port.{inst_id}_Req_Place", "value": False},
+                            {"set": f"Port.{inst_id}_Req_Pick", "value": True},
+                        ],
+                        "wait": f"Port.{inst_id}_Allow_Pick",
+                        "next": p_done,
+                    },
+                    {
+                        "step": p_done,
+                        "name": f"调度 {inst_id} 通知取完成",
+                        "do": [{"set": f"Port.{inst_id}_Op_Done", "value": True}],
+                        "wait": f"Port.{inst_id}_Done",
+                        "then": [
+                            {"set": f"Port.{inst_id}_Req_Pick", "value": False},
+                            {"set": f"Port.{inst_id}_Op_Done", "value": False},
+                        ],
+                        "next": p_clr,
+                    },
+                    {
+                        "step": p_clr,
+                        "name": f"调度 {inst_id} 等待取收尾清零",
+                        "wait": f"NOT Port.{inst_id}_Done",
+                        "next": 0,
+                    },
+                    {
+                        "step": pl_req,
+                        "name": f"调度 {inst_id} 请求放工具",
+                        "do": [
+                            {"set": f"Port.{inst_id}_Req_ToolID", "value": 1},
+                            {"set": f"Port.{inst_id}_Req_Pick", "value": False},
+                            {"set": f"Port.{inst_id}_Req_Place", "value": True},
+                        ],
+                        "wait": f"Port.{inst_id}_Allow_Place",
+                        "next": pl_done,
+                    },
+                    {
+                        "step": pl_done,
+                        "name": f"调度 {inst_id} 通知放完成",
+                        "do": [{"set": f"Port.{inst_id}_Op_Done", "value": True}],
+                        "wait": f"Port.{inst_id}_Done",
+                        "then": [
+                            {"set": f"Port.{inst_id}_Req_Place", "value": False},
+                            {"set": f"Port.{inst_id}_Op_Done", "value": False},
+                        ],
+                        "next": pl_clr,
+                    },
+                    {
+                        "step": pl_clr,
+                        "name": f"调度 {inst_id} 等待放收尾清零",
+                        "wait": f"NOT Port.{inst_id}_Done",
+                        "next": 0,
+                    },
+                ])
+            s0["do"] = s0_do
+            s0["when"] = s0_when
+            if not any(isinstance(s, dict) and int(s.get("step", -1)) == 999 for s in cur_steps):
+                cur_steps.append({
+                    "step": 999,
+                    "name": "安全故障与复位",
+                    "when": [{"if": "Host.Reset AND NOT Alarm.Active", "goto": 0}],
+                })
+            sched_doc["steps"] = sorted(cur_steps, key=lambda item: int(item["step"]))
 
         out_files[sched_path] = yaml.safe_dump(sched_doc, allow_unicode=True, sort_keys=False)
+        return True
 
     def instantiate(
         self,
@@ -1134,7 +1339,7 @@ class StandardToolRestStationTemplate:
         instance_count: int = 1,
         wire_to_scheduler: bool = False,
     ) -> dict[str, str]:
-        del hand_station, wire_to_scheduler  # Pure station template never drives hand/motion
+        del hand_station  # Pure station template never drives hand/motion
         out_files = dict(files)
         if not out_files or "af-driver-registry.yaml" not in out_files:
             out_files["af-driver-registry.yaml"] = _default_registry_text()
@@ -1170,7 +1375,7 @@ class StandardToolRestStationTemplate:
                 station_doc=st_doc,
                 st_id=st_key,
                 st_num=st_num,
-                multi_station=len(ws.stations) > 1,
+                multi_station=True,
                 profile=eff_profile,
                 params=eff_params,
             )
@@ -1191,6 +1396,72 @@ class StandardToolRestStationTemplate:
                 s0 = {"step": 0, "name": "待命分流", "when": []}
                 cur_steps.insert(0, s0)
             s0.setdefault("when", []).append({"if": "Port.Req_Pick OR Port.Req_Place", "goto": base_step})
+            # Ensure fault step (999) clears Rest outputs, computes ErrorID, and accepts Port.Reset
+            fault_no = int(st_doc.get("fault_step", 999))
+            s_fault = next((s for s in cur_steps if isinstance(s, dict) and int(s.get("step", -1)) == fault_no), None)
+            safe_clear_do = [
+                {"set": "Port.Allow_Pick", "value": False},
+                {"set": "Port.Allow_Place", "value": False},
+                {"set": "Port.Ready", "value": False},
+                {"set": "Port.Done", "value": False},
+                {"set": "Active_Mode", "value": 0},
+                {
+                    "if": "(Port.ErrorID = 0) AND (PendingTimeoutErrID > 0)",
+                    "do": [{"set": "Port.ErrorID", "value": "PendingTimeoutErrID"}],
+                },
+            ]
+            reset_when = {
+                "if": "(Host.Reset OR Port.Reset) AND NOT Alarm.Active",
+                "do": [
+                    {"set": "Port.ErrorID", "value": 0},
+                    {"set": "PendingTimeoutErrID", "value": 0},
+                ],
+                "goto": 0,
+            }
+            alarm_err_when = {
+                "if": "Alarm.Active",
+                "do": [
+                    {"set": "ErrStationDInt", "value": "Alarm.Station"},
+                    {"set": "ErrCompDInt", "value": "Alarm.Component"},
+                    {"set": "ErrProbDInt", "value": "Alarm.Problem"},
+                    {"set": "Port.ErrorID", "value": "(ErrStationDInt * 10000) + (ErrCompDInt * 100) + ErrProbDInt"},
+                ],
+            }
+            if s_fault is not None:
+                cur_do = list(s_fault.get("do") or [])
+                for stmt in safe_clear_do:
+                    if stmt not in cur_do:
+                        cur_do.append(stmt)
+                s_fault["do"] = cur_do
+                existing_when = list(s_fault.get("when") or [])
+                replaced_reset = False
+                for idx_w, hw in enumerate(existing_when):
+                    if isinstance(hw, dict) and hw.get("goto") == 0 and "Reset" in str(hw.get("if") or ""):
+                        existing_when[idx_w] = reset_when
+                        replaced_reset = True
+                        break
+                if not replaced_reset:
+                    existing_when.insert(0, reset_when)
+                if alarm_err_when not in existing_when:
+                    existing_when.append(alarm_err_when)
+                s_fault["when"] = existing_when
+            if eff_profile.get("part_sensor", "single") == "dual":
+                cur_guards = list(st_doc.get("guards") or [])
+                dual_guard = {
+                    "if": "PartPresent.Active AND PartEmpty.Active",
+                    "do": [
+                        {"set": "Port.Allow_Pick", "value": False},
+                        {"set": "Port.Allow_Place", "value": False},
+                        {"set": "Port.Ready", "value": False},
+                        {"set": "Port.Done", "value": False},
+                        {"set": "Active_Mode", "value": 0},
+                        *([] if multi_instance else [{"set": "Port.ErrorID", "value": format_tool_rest_error_id(st_num, comps["sensor"][1], 10)}]),
+                    ],
+                    "alarm": {"component": comps["sensor"][0], "problem": "传感器互斥异常"},
+                }
+                if all(isinstance(g, dict) and g.get("if") != dual_guard["if"] for g in cur_guards):
+                    cur_guards.append(dual_guard)
+                st_doc["guards"] = cur_guards
             st_doc["steps"] = sorted([*cur_steps, *rest_steps], key=lambda item: int(item["step"]))
             existing_nodes.append(
                 {
@@ -1212,11 +1483,34 @@ class StandardToolRestStationTemplate:
             )
             st_doc["flow_nodes"] = existing_nodes
             inst_targets = [str(inst["id"]) for inst in (st_doc.get("instances") or []) if isinstance(inst, dict) and inst.get("id")] or [st_key]
+            wired = self._wire_tool_rest_interface(
+                out_files,
+                cell,
+                st_doc,
+                inst_targets,
+                create_if_missing=bool(wire_to_scheduler),
+                wire_steps=bool(wire_to_scheduler),
+            )
+            if not wired:
+                for pspec in (st_doc.get("ports") or {}).values():
+                    if isinstance(pspec, dict) and pspec.get("direction") == "in":
+                        pspec["optional"] = True
             out_files[st_path] = yaml.safe_dump(st_doc, allow_unicode=True, sort_keys=False)
-            self._wire_tool_rest_interface(out_files, cell, st_doc, inst_targets)
-            ws_attach = Workspace.from_files({**out_files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)})
-            if len(ws_attach.stations) > 1:
-                _set_outputs_owner(cell, {int(s.number): sid for sid, s in ws_attach.stations.items()})
+            station_owners: dict[int, str] = {}
+            for p, raw_st in out_files.items():
+                if not (p.startswith("stations/") and p.endswith(".yaml")):
+                    continue
+                sdoc = yaml.safe_load(raw_st) or {}
+                if not isinstance(sdoc, dict):
+                    continue
+                if sdoc.get("instances"):
+                    for inst in sdoc["instances"]:
+                        if isinstance(inst, dict) and inst.get("id") and inst.get("number") is not None:
+                            station_owners[int(inst["number"])] = str(inst["id"])
+                elif sdoc.get("station") and sdoc.get("number") is not None:
+                    station_owners[int(sdoc["number"])] = str(sdoc["station"])
+            if len(station_owners) > 1:
+                _set_outputs_owner(cell, station_owners)
             out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
             Workspace.from_files(out_files)
             return out_files
@@ -1303,6 +1597,21 @@ class StandardToolRestStationTemplate:
             include_fault=True,
         )
         station_doc["steps"] = steps
+        if eff_profile.get("part_sensor", "single") == "dual":
+            station_doc["guards"] = [
+                {
+                    "if": "PartPresent.Active AND PartEmpty.Active",
+                    "do": [
+                        {"set": "Port.Allow_Pick", "value": False},
+                        {"set": "Port.Allow_Place", "value": False},
+                        {"set": "Port.Ready", "value": False},
+                        {"set": "Port.Done", "value": False},
+                        {"set": "Active_Mode", "value": 0},
+                        *([] if multi_instance else [{"set": "Port.ErrorID", "value": format_tool_rest_error_id(st_num, comps["sensor"][1], 10)}]),
+                    ],
+                    "alarm": {"component": comps["sensor"][0], "problem": "传感器互斥异常"},
+                }
+            ]
         station_doc["flow_nodes"] = [
             {
                 "id": f"fn_rest_{st_key}",
@@ -1321,12 +1630,32 @@ class StandardToolRestStationTemplate:
                 "detached": False,
             }
         ]
-        out_files[st_path] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
-        self._wire_tool_rest_interface(out_files, cell, station_doc, target_instances)
-        ws_after = Workspace.from_files({**out_files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)})
-        if len(ws_after.stations) > 1:
-            _set_outputs_owner(cell, {int(s.number): sid for sid, s in ws_after.stations.items()})
+        if wire_to_scheduler:
+            self._wire_tool_rest_interface(
+                out_files,
+                cell,
+                station_doc,
+                target_instances,
+                create_if_missing=True,
+                wire_steps=True,
+            )
+        else:
+            for pspec in (station_doc.get("ports") or {}).values():
+                if isinstance(pspec, dict) and pspec.get("direction") == "in":
+                    pspec["optional"] = True
+        station_owners: dict[int, str] = (
+            {int(s.number): sid for sid, s in existing_ws.stations.items()} if existing_ws else {}
+        )
+        if multi_instance:
+            for inst in station_doc.get("instances") or []:
+                if isinstance(inst, dict) and inst.get("id") and inst.get("number") is not None:
+                    station_owners[int(inst["number"])] = str(inst["id"])
+        else:
+            station_owners[int(st_num)] = st_key
+        if len(station_owners) > 1:
+            _set_outputs_owner(cell, station_owners)
 
+        out_files[st_path] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
         out_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
         Workspace.from_files(out_files)
         return out_files
@@ -1411,11 +1740,36 @@ class StandardToolRestStationTemplate:
         )
 
         lo, hi = base_step, int(step_range[1]) if len(step_range) > 1 else base_step + 80
+        orig_steps = list(st_doc.get("steps") or [])
         kept_steps = [
-            s for s in (st_doc.get("steps") or [])
+            s for s in orig_steps
             if isinstance(s, dict) and not (lo <= int(s.get("step", -1)) <= hi) and not (include_fault and int(s.get("step", -1)) == 999)
         ]
+        preserve_user_step_splices(orig_steps, new_steps, kept_steps)
         st_doc["steps"] = sorted([*kept_steps, *new_steps], key=lambda item: int(item["step"]))
+        cur_guards = [
+            g for g in (st_doc.get("guards") or [])
+            if isinstance(g, dict) and g.get("if") != "PartPresent.Active AND PartEmpty.Active"
+        ]
+        if eff_profile.get("part_sensor", "single") == "dual":
+            cur_guards.append(
+                {
+                    "if": "PartPresent.Active AND PartEmpty.Active",
+                    "do": [
+                        {"set": "Port.Allow_Pick", "value": False},
+                        {"set": "Port.Allow_Place", "value": False},
+                        {"set": "Port.Ready", "value": False},
+                        {"set": "Port.Done", "value": False},
+                        {"set": "Active_Mode", "value": 0},
+                        *([] if multi_instance else [{"set": "Port.ErrorID", "value": format_tool_rest_error_id(st_num, comps["sensor"][1], 10)}]),
+                    ],
+                    "alarm": {"component": comps["sensor"][0], "problem": "传感器互斥异常"},
+                }
+            )
+        if cur_guards:
+            st_doc["guards"] = cur_guards
+        else:
+            st_doc.pop("guards", None)
         node["profile"] = eff_profile
         node["params"] = eff_params
         node["hooks"] = eff_hooks

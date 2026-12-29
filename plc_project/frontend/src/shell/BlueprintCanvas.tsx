@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BaseEdge,
@@ -54,7 +54,7 @@ export interface BlueprintCanvasProps {
   replayMeta?: { scenarioName?: string; scanIndex?: number; live?: boolean } | null;
   objectStates?: ImportedObjectState[];
   diagnostics?: BlueprintDiagnostic[];
-  onView: (view: BlueprintView) => void;
+  onView: (view: BlueprintView | ((prev: BlueprintView) => BlueprintView)) => void;
   onEnter: (station: string) => void;
   onStep: (step: number) => void;
   /** 从总图直接进到某个工站的某一步（物理工位节点跳到控制它的步骤） */
@@ -65,6 +65,7 @@ export interface BlueprintCanvasProps {
   onInsertStepAfter?: (afterStep: number) => void;
   branchFilter?: number | null;
   onConnect: (connection: Connection) => void;
+  onPropose?: (operation: Record<string, unknown>) => void;
   onLocate: (reference: string) => void;
   relayoutSignal?: number;
   /** 工具栏「适配视图」：每加一次就把当前这张图整体适配一遍。 */
@@ -98,6 +99,7 @@ type StationNodeData = {
   onGoBinding?: (stationId?: string) => void;
   onSelect: (station: string, port?: string) => void;
   onEnter: (station: string) => void;
+  onCollapseRegion?: (region: string) => void;
   onLocate: (reference: string) => void;
 };
 
@@ -445,6 +447,7 @@ export function StationNode({ data }: NodeProps) {
     onGoBinding,
     onSelect,
     onEnter,
+    onCollapseRegion,
     onLocate,
   } = data as unknown as StationNodeData;
   const [portsExpanded, setPortsExpanded] = useState(false);
@@ -538,19 +541,35 @@ export function StationNode({ data }: NodeProps) {
           </small>
           <strong>{station.name}</strong>
         </div>
-        {diff !== "removed" && (
-          <button
-            type="button"
-            className="bp-node__enter-btn"
-            title={enterHint}
-            onClick={e => {
-              e.stopPropagation();
-              onEnter(station.station);
-            }}
-          >
-            进入步序 →
-          </button>
-        )}
+        <div className="bp-chip-row">
+          {station.region && onCollapseRegion && (
+            <button
+              type="button"
+              className="bp-chip-btn"
+              style={{ fontSize: 11, padding: "2px 6px" }}
+              title={`收起区域 ${station.region}`}
+              onClick={e => {
+                e.stopPropagation();
+                onCollapseRegion(station.region!);
+              }}
+            >
+              收起 {station.region}
+            </button>
+          )}
+          {diff !== "removed" && (
+            <button
+              type="button"
+              className="bp-node__enter-btn"
+              title={enterHint}
+              onClick={e => {
+                e.stopPropagation();
+                onEnter(station.station);
+              }}
+            >
+              进入步序 →
+            </button>
+          )}
+        </div>
       </div>
 
       {diff && (
@@ -1587,7 +1606,7 @@ function computeProjectGraph(
         diffCount,
         blockedAlerts,
         diagnostics: regionDiags,
-        onExpand: () => props.onView({ ...view, collapsed: (view.collapsed || []).filter(item => item !== region) }),
+        onExpand: () => props.onView((prev) => ({ ...prev, collapsed: (prev.collapsed || []).filter(item => item !== region) })),
         onLocate: props.onLocate,
       } satisfies RegionNodeData,
     });
@@ -1646,6 +1665,11 @@ function computeProjectGraph(
         onGoBinding: props.onGoBinding,
         onSelect: onSelectStationInternal,
         onEnter: props.onEnter,
+        onCollapseRegion: (region) =>
+          props.onView((prev) => ({
+            ...prev,
+            collapsed: Array.from(new Set([...(prev.collapsed || []), region])),
+          })),
         onLocate: props.onLocate,
       } satisfies StationNodeData,
     });
@@ -2118,10 +2142,10 @@ function computeStepGraph(
         blocked: blockedInSubflow,
         diff: hasDiff ? "modified" : undefined,
         onExpand: () =>
-          props.onView({
-            ...view,
-            collapsed: (view.collapsed || []).filter(c => c !== `${station.station}:${info.seqName}`),
-          }),
+          props.onView((prev) => ({
+            ...prev,
+            collapsed: (prev.collapsed || []).filter(c => c !== `${station.station}:${info.seqName}`),
+          })),
       } satisfies SubflowNodeData,
     });
   }
@@ -2453,13 +2477,167 @@ export function readableViewport(args: {
   return { x: screenX - anchorX * zoom, y: screenY - anchorY * zoom, zoom };
 }
 
+export function isTargetPortOccupied(
+  project: BlueprintProject,
+  targetStation: string,
+  targetPort: string,
+): boolean {
+  const full = `${targetStation}.${targetPort}`;
+  return Object.values(project.links || {}).some((lk) => lk.target === full);
+}
+
+export function suggestFreePortName(
+  station: BlueprintStation | undefined,
+  prefix: string,
+): string {
+  const ports = station?.ports || {};
+  const clean = prefix.replace(/[^A-Za-z0-9_]/g, "_") || "Port";
+  if (!(clean in ports)) return clean;
+  for (let i = 2; i < 100; i += 1) {
+    const cand = `${clean}_${i}`;
+    if (!(cand in ports)) return cand;
+  }
+  return `${clean}_${Date.now().toString(36)}`;
+}
+
+export function planStationBatchConnectionOp(args: {
+  project: BlueprintProject;
+  sourceStation: string;
+  sourcePort: string;
+  needCreateSourcePort: boolean;
+  targetStation: string;
+  targetPort: string;
+  needCreateTargetPort: boolean;
+  portType?: string;
+  role: "data" | "request" | "ack";
+  relation?: string;
+}): Record<string, unknown> {
+  const {
+    sourceStation,
+    sourcePort,
+    needCreateSourcePort,
+    targetStation,
+    targetPort,
+    needCreateTargetPort,
+    portType = "Bool",
+    role,
+    relation = "工站协作",
+  } = args;
+  const ops: Record<string, unknown>[] = [];
+  if (needCreateSourcePort) {
+    ops.push({
+      kind: "upsert_port",
+      station: sourceStation,
+      name: sourcePort,
+      direction: "out",
+      type: portType,
+      label: sourcePort,
+    });
+  }
+  if (needCreateTargetPort) {
+    ops.push({
+      kind: "upsert_port",
+      station: targetStation,
+      name: targetPort,
+      direction: "in",
+      type: portType,
+      label: targetPort,
+    });
+  }
+  const linkOp: Record<string, unknown> = {
+    kind: "link",
+    id: `Link_${Date.now().toString(36)}`,
+    source: `${sourceStation}.${sourcePort}`,
+    target: `${targetStation}.${targetPort}`,
+    relation: relation.trim() || "工站协作",
+    role,
+  };
+  if (!ops.length) return linkOp;
+  ops.push(linkOp);
+  return {
+    kind: "batch",
+    operations: ops,
+    prompt: `为 ${sourceStation} → ${targetStation} 创建端口并建立 ${role} 连接`,
+  };
+}
+
+export function buildSfcBranchEditOp(
+  station: BlueprintStation,
+  fromStep: number,
+  toStep: number,
+  condition: string,
+): Record<string, unknown> {
+  const stepObj = station.steps.find((s) => s.step === fromStep);
+  const existingWhen = (stepObj?.when || []).map((h) => {
+    const out: Record<string, unknown> = { if: h.if };
+    if (h.do?.length) out.do = h.do;
+    if (h.alarm) out.alarm = h.alarm;
+    if (h.goto != null) out.goto = h.goto;
+    if (h.call) out.call = h.call;
+    if (h.return != null) out.return = h.return;
+    return out;
+  });
+  const nextWhen = [...existingWhen, { if: condition.trim(), goto: toStep }];
+  return {
+    kind: "edit_step",
+    station: station.station,
+    step: fromStep,
+    changes: { when: nextWhen },
+    prompt: `在 ${station.station} 步骤 ${fromStep} 添加分支跳转 → 步骤 ${toStep}（条件：${condition.trim()}）`,
+  };
+}
+
 function BlueprintCanvasInner(props: BlueprintCanvasProps) {
-  const { project, view, scan, replayMeta, onView, onEnter, onStep, onSelectStation, onSelectLink, onConnect, relayoutSignal, fitSignal, refitSignal } = props;
+  const {
+    project,
+    baseProject,
+    view,
+    proposal,
+    scan,
+    replayMeta,
+    objectStates,
+    diagnostics,
+    onView,
+    onEnter,
+    onStep,
+    onOpenStep,
+    onSelectStation,
+    onSelectLink,
+    onTuneFlowNode,
+    onInsertStepAfter,
+    branchFilter,
+    onConnect,
+    onPropose,
+    onLocate,
+    relayoutSignal,
+    fitSignal,
+    refitSignal,
+    stationIoStats,
+    onGoBinding,
+  } = props;
   const reactFlow = useReactFlow();
   const [localSelectedStation, setLocalSelectedStation] = useState<string | undefined>(undefined);
   const [localSelectedPort, setLocalSelectedPort] = useState<string | undefined>(undefined);
   const [connectingFrom, setConnectingFrom] = useState<OnConnectStartParams | null>(null);
   const [connectError, setConnectError] = useState<{ message: string; x: number; y: number } | null>(null);
+  const [pendingStationConnect, setPendingStationConnect] = useState<{
+    sourceStation: string;
+    targetStation: string;
+    sourcePort: string;
+    needCreateSourcePort: boolean;
+    targetPort: string;
+    needCreateTargetPort: boolean;
+    portType: string;
+    role: "data" | "request" | "ack";
+    relation: string;
+    reasonText: string;
+  } | null>(null);
+  const [pendingBranchConnect, setPendingBranchConnect] = useState<{
+    stationId: string;
+    fromStep: number;
+    toStep: number;
+    condition: string;
+  } | null>(null);
   const [showHostEdges, setShowHostEdges] = useState(false);
   const [guardsOpen, setGuardsOpen] = useState(false);
   const [expandedFlowNodes, setExpandedFlowNodes] = useState<Record<string, boolean>>({});
@@ -2469,6 +2647,7 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const lastViewKeyRef = useRef<string>("");
   const lastRelayoutRef = useRef<number | undefined>(relayoutSignal);
+  const draggingNodeIdsRef = useRef<Set<string>>(new Set());
 
   const selectedStation = view.selected_station ?? localSelectedStation;
   const selectedPort = view.selected_port ?? localSelectedPort;
@@ -2478,12 +2657,15 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
     if (view.level === "station" || view.auto_folded_initialized || project.stations.length === 0) return;
     const regions = Array.from(new Set(project.stations.map(s => s.region).filter((r): r is string => Boolean(r))));
     if ((project.stations.length >= 6 || regions.length >= 2) && regions.length > 0) {
-      const merged = Array.from(new Set([...(view.collapsed || []), ...regions]));
-      onView({ ...view, collapsed: merged, auto_folded_initialized: true });
+      onView((prev) => {
+        if (prev.auto_folded_initialized) return prev;
+        const merged = Array.from(new Set([...(prev.collapsed || []), ...regions]));
+        return { ...prev, collapsed: merged, auto_folded_initialized: true };
+      });
     } else {
-      onView({ ...view, auto_folded_initialized: true });
+      onView((prev) => (prev.auto_folded_initialized ? prev : { ...prev, auto_folded_initialized: true }));
     }
-  }, [project.stations, view, onView]);
+  }, [project.stations, view.level, view.auto_folded_initialized, onView]);
 
   const handleSelectStation = useCallback(
     (station: string, port?: string) => {
@@ -2492,22 +2674,22 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
       if (onSelectStation) {
         onSelectStation(station, port);
       } else {
-        onView({ ...view, selected_station: station, selected_port: port });
+        onView((prev) => ({ ...prev, selected_station: station, selected_port: port }));
       }
     },
-    [onSelectStation, onView, view],
+    [onSelectStation, onView],
   );
 
   const handleSelectLink = useCallback(
     (linkId: string) => {
       if (onSelectLink) onSelectLink(linkId);
-      else onView({ ...view, selected_link: linkId });
+      else onView((prev) => ({ ...prev, selected_link: linkId }));
     },
-    [onSelectLink, onView, view],
+    [onSelectLink, onView],
   );
 
   const validateConnection = useCallback(
-    (connection: Connection): { valid: boolean; reason?: string } => {
+    (connection: Connection): { valid: boolean; reason?: string; code?: "occupied" | "needs_port" } => {
       if (!connection.source || !connection.target) {
         return { valid: false, reason: "请选择有效的起点和终点" };
       }
@@ -2518,8 +2700,11 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         if (connection.source === connection.target) {
           return { valid: false, reason: "步骤不能直接连接到自身" };
         }
-        if (connection.sourceHandle !== "next" || connection.targetHandle !== "in") {
-          return { valid: false, reason: "只能从步骤顺序出口 (next) 连接到目标步骤入口 (in)" };
+        if (
+          (connection.sourceHandle !== "next" && connection.sourceHandle !== "branch") ||
+          connection.targetHandle !== "in"
+        ) {
+          return { valid: false, reason: "只能从步骤顺序出口 (next) 或条件分支 (branch) 连接到目标步骤入口 (in)" };
         }
         return { valid: true };
       }
@@ -2537,7 +2722,7 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
       const fromPort = srcStation?.ports[connection.sourceHandle || ""];
       const toPort = tgtStation?.ports[connection.targetHandle || ""];
       if (!fromPort || !toPort) {
-        return { valid: false, reason: "请选择工站上的具体端口（而非通用连接点）" };
+        return { valid: false, code: "needs_port", reason: "目标或源工站缺少具体端口，将通过批量建端口并连线完成连接" };
       }
       if (fromPort.direction !== "out" || toPort.direction !== "in") {
         return { valid: false, reason: "只能从输出端连接到输入端" };
@@ -2545,36 +2730,79 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
       if (fromPort.type !== toPort.type) {
         return { valid: false, reason: `类型不匹配：${fromPort.type} 不能连 ${toPort.type}` };
       }
+      if (isTargetPortOccupied(project, tgtName, connection.targetHandle || "")) {
+        return {
+          valid: false,
+          code: "occupied",
+          reason: `输入端口 ${tgtName}.${connection.targetHandle} 已被占用，将新建输入端口并连线以避免 multi_writer 冲突`,
+        };
+      }
       return { valid: true };
     },
-    [project.stations, view.level],
+    [project, view.level],
   );
 
   const compatibleHandles = useMemo(() => {
     if (!connectingFrom || !connectingFrom.nodeId || !connectingFrom.handleId) return null;
     const set = new Set<string>();
-    if (view.level === "station") return set;
+    if (view.level === "station") {
+      if (
+        connectingFrom.nodeId.startsWith("step:") &&
+        (connectingFrom.handleId === "next" || connectingFrom.handleId === "branch")
+      ) {
+        const curSt = project.stations.find((s) => s.station === view.station);
+        for (const stStep of curSt?.steps || []) {
+          const nid = `step:${stStep.step}`;
+          if (nid !== connectingFrom.nodeId) set.add(`${nid}:in`);
+        }
+      }
+      return set;
+    }
     if (!connectingFrom.nodeId.startsWith("station:")) return set;
     const srcName = connectingFrom.nodeId.replace("station:", "");
     const srcPort = project.stations.find(s => s.station === srcName)?.ports[connectingFrom.handleId];
-    if (!srcPort || srcPort.direction !== "out") return set;
+    const isExternalOut = connectingFrom.handleId === "external-out";
+    if (!isExternalOut && (!srcPort || srcPort.direction !== "out")) return set;
     for (const st of project.stations) {
       if (st.station === srcName) continue;
+      set.add(`station:${st.station}:external-in`);
       for (const [pName, p] of Object.entries(st.ports || {})) {
-        if (p.direction === "in" && p.type === srcPort.type) {
+        if (p.direction === "in" && (isExternalOut || p.type === srcPort?.type)) {
           set.add(`station:${st.station}:${pName}`);
         }
       }
     }
     return set;
-  }, [connectingFrom, project.stations, view.level]);
+  }, [connectingFrom, project.stations, view.level, view.station]);
 
   const projectGraph = useMemo(
     () =>
       view.level === "station"
         ? { nodes: [], edges: [], expandedRelations: [] as string[] }
         : computeProjectGraph(
-            props,
+            {
+              project,
+              baseProject,
+              view,
+              proposal,
+              scan,
+              replayMeta,
+              objectStates,
+              diagnostics,
+              onView,
+              onEnter,
+              onStep,
+              onOpenStep,
+              onSelectStation,
+              onSelectLink,
+              onTuneFlowNode,
+              onInsertStepAfter,
+              branchFilter,
+              onConnect,
+              onLocate,
+              stationIoStats,
+              onGoBinding,
+            },
             selectedStation,
             selectedPort,
             compatibleHandles,
@@ -2583,15 +2811,96 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
             handleSelectLink,
             showHostEdges,
           ),
-    [props, view.level, selectedStation, selectedPort, compatibleHandles, connectingFrom, handleSelectStation, handleSelectLink, showHostEdges],
+    [
+      project,
+      baseProject,
+      view,
+      proposal,
+      scan,
+      replayMeta,
+      objectStates,
+      diagnostics,
+      onView,
+      onEnter,
+      onStep,
+      onOpenStep,
+      onSelectStation,
+      onSelectLink,
+      onTuneFlowNode,
+      onInsertStepAfter,
+      branchFilter,
+      onConnect,
+      onLocate,
+      stationIoStats,
+      onGoBinding,
+      selectedStation,
+      selectedPort,
+      compatibleHandles,
+      connectingFrom,
+      handleSelectStation,
+      handleSelectLink,
+      showHostEdges,
+    ],
   );
 
   const stepGraph = useMemo(
     () =>
       view.level === "station"
-        ? computeStepGraph(props, Boolean(connectingFrom), expandedFlowNodes, setExpandedFlowNode)
+        ? computeStepGraph(
+            {
+              project,
+              baseProject,
+              view,
+              proposal,
+              scan,
+              replayMeta,
+              objectStates,
+              diagnostics,
+              onView,
+              onEnter,
+              onStep,
+              onOpenStep,
+              onSelectStation,
+              onSelectLink,
+              onTuneFlowNode,
+              onInsertStepAfter,
+              branchFilter,
+              onConnect,
+              onLocate,
+              stationIoStats,
+              onGoBinding,
+            },
+            Boolean(connectingFrom),
+            expandedFlowNodes,
+            setExpandedFlowNode,
+          )
         : { nodes: [], edges: [], station: null },
-    [props, view.level, connectingFrom, expandedFlowNodes, setExpandedFlowNode],
+    [
+      project,
+      baseProject,
+      view,
+      proposal,
+      scan,
+      replayMeta,
+      objectStates,
+      diagnostics,
+      onView,
+      onEnter,
+      onStep,
+      onOpenStep,
+      onSelectStation,
+      onSelectLink,
+      onTuneFlowNode,
+      onInsertStepAfter,
+      branchFilter,
+      onConnect,
+      onLocate,
+      stationIoStats,
+      onGoBinding,
+      connectingFrom,
+      expandedFlowNodes,
+      setExpandedFlowNode,
+    ],
   );
 
   const activeGraph = view.level === "station" ? stepGraph : projectGraph;
@@ -2599,7 +2908,15 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
   const [edges, setEdges, onEdgesChange] = useEdgesState(activeGraph.edges);
 
   useEffect(() => {
-    setNodes(activeGraph.nodes);
+    setNodes((prev) => {
+      if (draggingNodeIdsRef.current.size === 0) return activeGraph.nodes;
+      const prevById = new Map(prev.map((n) => [n.id, n]));
+      return activeGraph.nodes.map((n) => {
+        if (!draggingNodeIdsRef.current.has(n.id)) return n;
+        const current = prevById.get(n.id);
+        return current ? { ...n, position: current.position, dragging: true } : n;
+      });
+    });
     setEdges(activeGraph.edges);
   }, [activeGraph.nodes, activeGraph.edges, setNodes, setEdges]);
 
@@ -2702,21 +3019,23 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
   useEffect(() => {
     if (relayoutSignal === undefined || relayoutSignal === lastRelayoutRef.current) return;
     lastRelayoutRef.current = relayoutSignal;
-    const nextPositions: Record<string, { x: number; y: number }> = { ...(view.positions || {}) };
-    if (view.level === "station" && view.station) {
-      for (const key of Object.keys(nextPositions)) {
-        if (key.startsWith(`${view.station}:`)) delete nextPositions[key];
+    onView((prev) => {
+      const nextPositions: Record<string, { x: number; y: number }> = { ...(prev.positions || {}) };
+      if (prev.level === "station" && prev.station) {
+        for (const key of Object.keys(nextPositions)) {
+          if (key.startsWith(`${prev.station}:`)) delete nextPositions[key];
+        }
+      } else {
+        activeGraph.nodes.forEach((node, idx) => {
+          nextPositions[node.id] = { x: 90 + (idx % 4) * 340, y: 70 + Math.floor(idx / 4) * 270 };
+        });
       }
-    } else {
-      activeGraph.nodes.forEach((node, idx) => {
-        nextPositions[node.id] = { x: 90 + (idx % 4) * 340, y: 70 + Math.floor(idx / 4) * 270 };
-      });
-    }
-    onView({ ...view, positions: nextPositions, viewport: undefined });
+      return { ...prev, positions: nextPositions, viewport: undefined };
+    });
     nextFrame(() => {
       void focusGraph(200);
     });
-  }, [relayoutSignal, activeGraph.nodes, view, onView, focusGraph]);
+  }, [relayoutSignal, activeGraph.nodes, onView, focusGraph]);
 
   const handleConnectStart = useCallback((_: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
     setConnectingFrom(params);
@@ -2753,13 +3072,56 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         targetHandle: targetHandleId,
       });
 
+      if (
+        !check.valid &&
+        (check.code === "occupied" || check.code === "needs_port") &&
+        view.level !== "station" &&
+        startParams.nodeId.startsWith("station:") &&
+        targetNodeId.startsWith("station:") &&
+        startParams.nodeId !== targetNodeId
+      ) {
+        const srcName = startParams.nodeId.replace("station:", "");
+        const tgtName = targetNodeId.replace("station:", "");
+        const srcStation = project.stations.find((s) => s.station === srcName);
+        const tgtStation = project.stations.find((s) => s.station === tgtName);
+        const rawSrcPort = startParams.handleId || "";
+        const rawTgtPort = targetHandleId || "";
+        const existingSrcPort = srcStation?.ports[rawSrcPort];
+        const existingTgtPort = tgtStation?.ports[rawTgtPort];
+        const needCreateSourcePort = !existingSrcPort || existingSrcPort.direction !== "out";
+        const tgtOccupied =
+          Boolean(existingTgtPort && existingTgtPort.direction === "in") &&
+          isTargetPortOccupied(project, tgtName, rawTgtPort);
+        const needCreateTargetPort =
+          !existingTgtPort || existingTgtPort.direction !== "in" || tgtOccupied;
+        const sourcePort = needCreateSourcePort
+          ? suggestFreePortName(srcStation, `Out_${tgtName}`)
+          : rawSrcPort;
+        const targetPort = needCreateTargetPort
+          ? suggestFreePortName(tgtStation, `In_${srcName}`)
+          : rawTgtPort;
+        setPendingStationConnect({
+          sourceStation: srcName,
+          targetStation: tgtName,
+          sourcePort,
+          needCreateSourcePort,
+          targetPort,
+          needCreateTargetPort,
+          portType: existingSrcPort?.type || existingTgtPort?.type || "Bool",
+          role: "data",
+          relation: "工站协作",
+          reasonText: check.reason || "将创建端口并建立连线",
+        });
+        return;
+      }
+
       if (!check.valid && check.reason) {
         const x = rect ? Math.min(rect.width - 260, Math.max(12, clientX - rect.left + 10)) : 24;
         const y = rect ? Math.min(rect.height - 64, Math.max(12, clientY - rect.top - 18)) : 24;
         setConnectError({ message: check.reason, x, y });
       }
     },
-    [connectingFrom, validateConnection],
+    [connectingFrom, project, validateConnection, view.level],
   );
 
   useEffect(() => {
@@ -2772,14 +3134,18 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
     (_: React.MouseEvent, edge: Edge) => {
       const data = edge.data as { kind?: string; relation?: string; linkId?: string } | undefined;
       if (data?.kind === "bundle" && data.relation) {
-        const nextExpanded = Array.from(new Set([...(view.expanded_relations || []), data.relation]));
-        onView({ ...view, expanded_relations: nextExpanded, selected_link: data.linkId });
+        const rel = data.relation;
+        onView((prev) => ({
+          ...prev,
+          expanded_relations: Array.from(new Set([...(prev.expanded_relations || []), rel])),
+          selected_link: data.linkId,
+        }));
         if (data.linkId && onSelectLink) onSelectLink(data.linkId);
       } else if (data?.kind === "link" && data.linkId) {
         handleSelectLink(data.linkId);
       }
     },
-    [view, onView, onSelectLink, handleSelectLink],
+    [onView, onSelectLink, handleSelectLink],
   );
 
   const handleKeyDown = useCallback(
@@ -2796,14 +3162,22 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         }
       } else if ((e.key === "Escape" || e.key === "Backspace") && view.level === "station") {
         e.preventDefault();
-        onView({ ...view, level: "project", station: undefined, selected_step: undefined });
+        onView((prev) => ({ ...prev, level: "project", station: undefined, selected_step: undefined }));
       }
     },
-    [view, selectedStation, onEnter, onStep, onView],
+    [view.level, view.selected_step, selectedStation, onEnter, onStep, onView],
   );
 
   const currentStationGuards = stepGraph.station?.guards || [];
   const expandedRelations = view.expanded_relations || [];
+  const collapsedSet = new Set(view.collapsed || []);
+  const expandedRegions = Array.from(
+    new Set(
+      project.stations
+        .map((s) => s.region)
+        .filter((r): r is string => Boolean(r) && !collapsedSet.has(r!)),
+    ),
+  );
 
   return (
     <div
@@ -2832,7 +3206,19 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
         onConnectEnd={handleConnectEnd}
         onConnect={conn => {
           const check = validateConnection(conn);
-          if (check.valid) onConnect(conn);
+          if (!check.valid) return;
+          if (view.level === "station" && conn.sourceHandle === "branch" && view.station) {
+            const fromStep = Number((conn.source || "").replace("step:", ""));
+            const toStep = Number((conn.target || "").replace("step:", ""));
+            setPendingBranchConnect({
+              stationId: view.station,
+              fromStep,
+              toStep,
+              condition: "",
+            });
+            return;
+          }
+          onConnect(conn);
         }}
         onEdgeClick={handleEdgeClick}
         onPaneClick={() => {
@@ -2841,14 +3227,20 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
             setLocalSelectedStation(undefined);
             setLocalSelectedPort(undefined);
             if (onSelectStation) onSelectStation("");
-            else onView({ ...view, selected_station: undefined, selected_port: undefined, selected_link: undefined });
+            else onView((prev) => ({ ...prev, selected_station: undefined, selected_port: undefined, selected_link: undefined }));
           }
         }}
-        onNodeDragStop={(_, node) => {
-          const key = view.level === "station" ? `${view.station}:${node.id}` : node.id;
-          onView({ ...view, positions: { ...view.positions, [key]: node.position } });
+        onNodeDragStart={(_, node) => {
+          draggingNodeIdsRef.current.add(node.id);
         }}
-        onMoveEnd={(_, viewport) => onView({ ...view, viewport })}
+        onNodeDragStop={(_, node) => {
+          draggingNodeIdsRef.current.delete(node.id);
+          onView((prev) => {
+            const key = prev.level === "station" ? `${prev.station}:${node.id}` : node.id;
+            return { ...prev, positions: { ...(prev.positions || {}), [key]: node.position } };
+          });
+        }}
+        onMoveEnd={(_, viewport) => onView((prev) => ({ ...prev, viewport }))}
       >
         <Background color="#d5dcd0" gap={24} size={1} />
         {/* 自带的「适配」按钮走 fitView()，会按没量完的节点范围去适配；适配统一由工具栏的「适配视图」负责。 */}
@@ -2904,23 +3296,47 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
           </Panel>
         )}
 
-        {view.level !== "station" && expandedRelations.length > 0 && (
+        {view.level !== "station" && (expandedRelations.length > 0 || expandedRegions.length > 0) && (
           <Panel position="top-left" className="bp-expanded-bar">
-            <span>已展开业务关系：</span>
-            {expandedRelations.map(rel => (
-              <button
-                key={rel}
-                type="button"
-                onClick={() =>
-                  onView({
-                    ...view,
-                    expanded_relations: expandedRelations.filter(item => item !== rel),
-                  })
-                }
-              >
-                {rel} · 收起 ×
-              </button>
-            ))}
+            {expandedRegions.length > 0 && (
+              <>
+                <span>已展开区域：</span>
+                {expandedRegions.map((reg) => (
+                  <button
+                    key={`reg:${reg}`}
+                    type="button"
+                    aria-label={`收起区域 ${reg}`}
+                    onClick={() =>
+                      onView((prev) => ({
+                        ...prev,
+                        collapsed: Array.from(new Set([...(prev.collapsed || []), reg])),
+                      }))
+                    }
+                  >
+                    {reg} · 收起 ×
+                  </button>
+                ))}
+              </>
+            )}
+            {expandedRelations.length > 0 && (
+              <>
+                <span>已展开业务关系：</span>
+                {expandedRelations.map(rel => (
+                  <button
+                    key={rel}
+                    type="button"
+                    onClick={() =>
+                      onView((prev) => ({
+                        ...prev,
+                        expanded_relations: (prev.expanded_relations || []).filter(item => item !== rel),
+                      }))
+                    }
+                  >
+                    {rel} · 收起 ×
+                  </button>
+                ))}
+              </>
+            )}
           </Panel>
         )}
 
@@ -2954,14 +3370,166 @@ function BlueprintCanvasInner(props: BlueprintCanvasProps) {
           <button type="button" onClick={() => setConnectError(null)}>×</button>
         </div>
       )}
+
+      {pendingStationConnect && (
+        <div
+          role="dialog"
+          aria-label="创建端口并建立站间连接"
+          className="bp-connect-popover"
+          style={{ left: "24px", top: "24px", maxWidth: 360, display: "grid", gap: 6 }}
+        >
+          <strong>批量建端口并连线（{pendingStationConnect.sourceStation} → {pendingStationConnect.targetStation}）</strong>
+          <small className="bp-muted">{pendingStationConnect.reasonText}</small>
+          <label className="bp-inline-row" style={{ gap: 6 }}>
+            <span>源端口 (out)</span>
+            <input
+              type="text"
+              aria-label="源端口名称"
+              value={pendingStationConnect.sourcePort}
+              disabled={!pendingStationConnect.needCreateSourcePort}
+              onChange={(e) =>
+                setPendingStationConnect((prev) => (prev ? { ...prev, sourcePort: e.target.value } : prev))
+              }
+            />
+          </label>
+          <label className="bp-inline-row" style={{ gap: 6 }}>
+            <span>目标端口 (in)</span>
+            <input
+              type="text"
+              aria-label="目标端口名称"
+              value={pendingStationConnect.targetPort}
+              disabled={!pendingStationConnect.needCreateTargetPort}
+              onChange={(e) =>
+                setPendingStationConnect((prev) => (prev ? { ...prev, targetPort: e.target.value } : prev))
+              }
+            />
+          </label>
+          <label className="bp-inline-row" style={{ gap: 6 }}>
+            <span>连接角色</span>
+            <select
+              aria-label="连接角色"
+              value={pendingStationConnect.role}
+              onChange={(e) =>
+                setPendingStationConnect((prev) =>
+                  prev ? { ...prev, role: e.target.value as "data" | "request" | "ack" } : prev,
+                )
+              }
+            >
+              <option value="data">data · 数据</option>
+              <option value="request">request · 请求</option>
+              <option value="ack">ack · 回执</option>
+            </select>
+          </label>
+          <label className="bp-inline-row" style={{ gap: 6 }}>
+            <span>关系语义</span>
+            <input
+              type="text"
+              aria-label="关系语义"
+              value={pendingStationConnect.relation}
+              onChange={(e) =>
+                setPendingStationConnect((prev) => (prev ? { ...prev, relation: e.target.value } : prev))
+              }
+            />
+          </label>
+          <div className="bp-inline-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+            <button type="button" onClick={() => setPendingStationConnect(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="bp-primary"
+              disabled={
+                !pendingStationConnect.sourcePort.trim() || !pendingStationConnect.targetPort.trim()
+              }
+              onClick={() => {
+                const cur = pendingStationConnect;
+                const op = planStationBatchConnectionOp({
+                  project,
+                  sourceStation: cur.sourceStation,
+                  sourcePort: cur.sourcePort.trim(),
+                  needCreateSourcePort: cur.needCreateSourcePort,
+                  targetStation: cur.targetStation,
+                  targetPort: cur.targetPort.trim(),
+                  needCreateTargetPort: cur.needCreateTargetPort,
+                  portType: cur.portType,
+                  role: cur.role,
+                  relation: cur.relation,
+                });
+                if (onPropose) {
+                  onPropose(op);
+                } else if (op.kind === "link") {
+                  onConnect({
+                    source: `station:${cur.sourceStation}`,
+                    target: `station:${cur.targetStation}`,
+                    sourceHandle: cur.sourcePort.trim(),
+                    targetHandle: cur.targetPort.trim(),
+                  });
+                } else {
+                  setConnectError({ message: "当前容器未挂载提案通道，无法提交批量端口变更", x: 24, y: 24 });
+                }
+                setPendingStationConnect(null);
+              }}
+            >
+              确认生成连接草案
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pendingBranchConnect && (
+        <div
+          role="dialog"
+          aria-label="添加条件分支连线"
+          className="bp-connect-popover"
+          style={{ left: "24px", top: "24px", maxWidth: 340, display: "grid", gap: 6 }}
+        >
+          <strong>
+            添加优先分支（步 {pendingBranchConnect.fromStep} → 步 {pendingBranchConnect.toStep}）
+          </strong>
+          <label className="bp-inline-row" style={{ gap: 6 }}>
+            <span>触发条件</span>
+            <input
+              type="text"
+              aria-label="分支触发条件"
+              placeholder="例如：Host.Cancel OR Part.NG"
+              value={pendingBranchConnect.condition}
+              onChange={(e) =>
+                setPendingBranchConnect((prev) => (prev ? { ...prev, condition: e.target.value } : prev))
+              }
+            />
+          </label>
+          <div className="bp-inline-row" style={{ justifyContent: "flex-end", gap: 6 }}>
+            <button type="button" onClick={() => setPendingBranchConnect(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="bp-primary"
+              disabled={!pendingBranchConnect.condition.trim()}
+              onClick={() => {
+                const cur = pendingBranchConnect;
+                const st = project.stations.find((s) => s.station === cur.stationId);
+                if (st && onPropose) {
+                  onPropose(buildSfcBranchEditOp(st, cur.fromStep, cur.toStep, cur.condition));
+                } else if (!onPropose) {
+                  setConnectError({ message: "当前容器未挂载提案通道，无法写入条件分支", x: 24, y: 24 });
+                }
+                setPendingBranchConnect(null);
+              }}
+            >
+              确认添加分支
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-export function BlueprintCanvas(props: BlueprintCanvasProps) {
+export const BlueprintCanvas = memo(function BlueprintCanvas(props: BlueprintCanvasProps) {
   return (
     <ReactFlowProvider>
       <BlueprintCanvasInner {...props} />
     </ReactFlowProvider>
   );
-}
+});

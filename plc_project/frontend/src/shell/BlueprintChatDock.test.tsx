@@ -582,4 +582,162 @@ describe("BlueprintChatDock pre-blueprint & multi-conversation mode", () => {
     expect(multiHtml).toContain("问题 2/2");
     expect(multiHtml).toContain("提交已选回答 (0/2)");
   });
+
+  it("renders SAFETY_CRITICAL badge and requires secondary confirmation checkbox on safety proposals", () => {
+    const safetyProposal: ExtendedBlueprintProposal = {
+      proposal_id: "prop-safety-1",
+      project_id: "p1",
+      conversation_id: "c1",
+      base_hash: "aaaa11112222",
+      candidate_hash: "bbbb33334444",
+      operation: { kind: "delete_step", station: "ST60", step: 35 },
+      files: {},
+      diff: "- step 35",
+      state: "draft",
+      graph_diff: {
+        touched_stations: ["ST60"],
+        risk_level: "SAFETY_CRITICAL",
+        requires_second_confirmation: true,
+        risk_reasons: [
+          { rule: "removed_step_or_device", level: "SAFETY_CRITICAL", where: "ST60#35", message: "删除工艺步骤: ST60#35" },
+        ],
+      },
+      preview: {
+        spec_hash: "bbbb33334444",
+        source_sha256: "src1",
+        project: { name: "P", title: "P", profile: {}, signal_count: 0, signals: {}, stations: [] },
+        manifest: { blocks: [] },
+        alarms: [],
+        scl: {},
+        signals_csv: "",
+        source_map: { entries: [] },
+      },
+    };
+    const safetyConv: ExtendedBlueprintConversation = {
+      id: "c1",
+      project_id: "p1",
+      title: "安全审查",
+      scope: "project",
+      drafts: ["prop-safety-1"],
+      messages: [],
+    };
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={true}
+        activeStep="blueprint"
+        busy={false}
+        specHash="aaaa11112222"
+        llmStatus={{ configured: true, model: "deepseek-chat", base_url: "https://api.deepseek.com/v1" }}
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={null}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        conversations={[safetyConv]}
+        activeConversation={safetyConv}
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={safetyProposal}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+    expect(html).toContain("安全关键 SAFETY_CRITICAL");
+    expect(html).toContain("删除工艺步骤: ST60#35");
+    expect(html).toContain("我已复核上述安全关键变更并确认签核（SAFETY_CRITICAL）");
+  });
+
+  it("gates BlueprintChatDock 生成蓝图 button when coordinationNeedsConfirm is true (H-G2)", () => {
+    const readyIntake: IntakeSession = {
+      ...sampleIntake,
+      blocking_gaps: [],
+      ready_to_generate: true,
+      completeness_pct: 100,
+    };
+    const html = renderToStaticMarkup(
+      <BlueprintChatDock
+        hasBlueprint={false}
+        activeStep="intake"
+        busy={false}
+        specHash=""
+        llmStatus={{ configured: true, model: "deepseek-chat", base_url: "https://api.deepseek.com/v1" }}
+        onRefreshLlm={vi.fn()}
+        intakePrompt=""
+        onIntakePromptChange={vi.fn()}
+        intakeSession={readyIntake}
+        intakeAnalysis={null}
+        onIntakeTurn={vi.fn()}
+        onResetIntake={vi.fn()}
+        onGenerateFromIntake={vi.fn()}
+        canGenerateFromIntake={true}
+        coordinationNeedsConfirm={true}
+        conversations={[]}
+        activeConversation={null}
+        currentScopeLabel="项目总图"
+        currentViewScope="project"
+        showClosedConversations={false}
+        onToggleShowClosed={vi.fn()}
+        onCreateConversation={vi.fn()}
+        onSwitchConversation={vi.fn()}
+        onRenameConversation={vi.fn()}
+        onToggleArchiveConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        prompt=""
+        onPromptChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        proposal={null}
+        conflict={null}
+        rebasedFrom={null}
+        rebaseReviewed={false}
+        onRebaseReviewedChange={vi.fn()}
+        onApplyProposal={vi.fn()}
+        onRebaseProposal={vi.fn()}
+        onDiscardProposal={vi.fn()}
+        activeConfirmPlan={null}
+        onConfirmPlan={vi.fn()}
+        onCancelPlan={vi.fn()}
+        activeClarify={null}
+        activeCandidates={[]}
+        onSelectCandidate={vi.fn()}
+        onLocateStep={vi.fn()}
+        onScopeReview={vi.fn()}
+        onCloseReview={vi.fn()}
+        stationText={stationText}
+        explain={explain}
+      />,
+    );
+    expect(html).toContain("请先在左侧核对互斥区、优先级、释放条件与复核复位策略");
+    const idx = html.indexOf(">生成蓝图</button>");
+    expect(idx).toBeGreaterThan(-1);
+    const btnTag = html.slice(html.lastIndexOf("<button", idx), idx);
+    expect(btnTag).toContain('disabled=""');
+  });
 });

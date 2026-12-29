@@ -1,0 +1,363 @@
+/* ==========================================================================
+   openControl LLM Provider Modal & Top-bar Status Pill
+   Matches blueprint-workspace.css design tokens (--bp-ground, --bp-surface,
+   --bp-ink, --bp-muted, --bp-line, --bp-accent)
+   ========================================================================== */
+
+.bp-home__topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bp-root .bp-llm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  min-height: 28px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--bp-line-strong, #cbd2dc);
+  background: var(--bp-surface, #ffffff);
+  color: var(--bp-ink, #111827);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.bp-root .bp-llm-pill.is-configured {
+  background: #ecfdf5;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+.bp-root .bp-llm-pill.is-configured:hover:not(:disabled) {
+  background: #dcfce7;
+  border-color: #16a34a;
+  color: #166534;
+}
+
+.bp-root .bp-llm-pill.is-offline {
+  background: var(--bp-accent-soft, #eff6ff);
+  border-color: #bfdbfe;
+  color: var(--bp-accent, #1d4ed8);
+}
+
+.bp-root .bp-llm-pill.is-offline:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: var(--bp-accent, #1d4ed8);
+  color: var(--bp-accent-hover, #1e40af);
+}
+
+.bp-llm-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: currentColor;
+}
+
+/* Modal Backdrop & Shell */
+.bp-llm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(15, 23, 42, 0.44);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.bp-llm-modal {
+  width: min(1040px, 100%);
+  max-height: calc(100vh - 36px);
+  background: var(--bp-surface, #ffffff);
+  border: 1px solid var(--bp-line-strong, #cbd2dc);
+  border-radius: 8px;
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--bp-ink, #111827);
+}
+
+.bp-llm-modal__head {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--bp-line, #e2e6ec);
+  background: var(--bp-surface, #ffffff);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bp-llm-modal__head h2 {
+  margin: 3px 0 2px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.bp-llm-modal__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bp-llm-modal__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: minmax(280px, 0.92fr) minmax(0, 1.38fr);
+}
+
+/* Left Column: Saved Providers + Presets Summary */
+.bp-llm-sidebar {
+  border-right: 1px solid var(--bp-line, #e2e6ec);
+  background: var(--bp-ground, #f5f6f8);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.bp-llm-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bp-llm-section-head h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bp-ink, #111827);
+}
+
+.bp-llm-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-llm-provider-card {
+  background: var(--bp-surface, #ffffff);
+  border: 1px solid var(--bp-line, #e2e6ec);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bp-llm-provider-card.is-active {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+
+.bp-llm-provider-card.is-editing {
+  border-color: var(--bp-accent, #1d4ed8);
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.14);
+}
+
+.bp-llm-provider-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bp-llm-provider-card__title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bp-llm-provider-card__title strong {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.bp-llm-provider-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.bp-llm-provider-card__ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--bp-line, #e2e6ec);
+}
+
+.bp-llm-provider-card__ops button {
+  padding: 3px 9px;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+/* Right Column: Preset Grid & Configuration Form */
+.bp-llm-editor {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  background: var(--bp-surface, #ffffff);
+}
+
+.bp-llm-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.bp-root .bp-llm-preset-card {
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--bp-line, #e2e6ec);
+  border-radius: 6px;
+  background: var(--bp-ground, #f5f6f8);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bp-root .bp-llm-preset-card.is-selected {
+  border-color: var(--bp-accent, #1d4ed8);
+  background: var(--bp-accent-soft, #eff6ff);
+  color: var(--bp-accent-hover, #1e40af);
+}
+
+.bp-llm-preset-card strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.bp-llm-preset-card small {
+  font-size: 11px;
+  color: var(--bp-dim, #6b7280);
+  font-family: "IBM Plex Mono", "Consolas", monospace;
+}
+
+.bp-llm-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.bp-llm-form-grid .is-span-2 {
+  grid-column: 1 / -1;
+}
+
+.bp-llm-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bp-llm-inline-row > input,
+.bp-llm-inline-row > select {
+  flex: 1;
+  min-width: 160px;
+}
+
+.bp-llm-role-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bp-llm-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--bp-line-strong, #cbd2dc);
+  border-radius: 5px;
+  background: var(--bp-ground, #f5f6f8);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bp-llm-role-chip.is-checked {
+  border-color: var(--bp-accent, #1d4ed8);
+  background: var(--bp-accent-soft, #eff6ff);
+  color: var(--bp-accent-hover, #1e40af);
+  font-weight: 600;
+}
+
+.bp-llm-secret-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bp-llm-security-box {
+  padding: 10px 12px;
+  border: 1px solid var(--bp-line, #e2e6ec);
+  border-radius: 6px;
+  background: var(--bp-ground, #f5f6f8);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-llm-test-banner {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #86efac;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bp-llm-test-banner.is-fail {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.bp-llm-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.bp-llm-modal__foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--bp-line, #e2e6ec);
+  background: var(--bp-subtle, #f0f2f5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 860px) {
+  .bp-llm-modal__body {
+    grid-template-columns: 1fr;
+  }
+  .bp-llm-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--bp-line, #e2e6ec);
+  }
+  .bp-llm-presets-grid,
+  .bp-llm-form-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -16,6 +16,24 @@ from .quality import sampling_report
 
 _tickets: dict[str, tuple[float, str]] = {}
 _lock = threading.Lock()
+_MAX_TICKETS = 1024
+
+
+def _normalize_drift_for_digest(live_drift: Any) -> dict[str, Any] | None:
+    if not isinstance(live_drift, dict):
+        return None
+    return {
+        "status": str(live_drift.get("status") or ""),
+        "reachable": bool(live_drift.get("reachable", False)),
+        "drifted": bool(live_drift.get("drifted", False)),
+        "requires_force_confirm": bool(live_drift.get("requires_force_confirm", False)),
+        "identity_match": bool(live_drift.get("identity_match", False)),
+        "expected_identity": str(live_drift.get("expected_identity") or ""),
+        "live_identity": str(live_drift.get("live_identity") or ""),
+        "changed_blocks": list(live_drift.get("changed_blocks") or []),
+        "extra_live_blocks": list(live_drift.get("extra_live_blocks") or []),
+        "missing_live_blocks": list(live_drift.get("missing_live_blocks") or []),
+    }
 
 
 def project_digest(project: Path) -> str:
@@ -140,7 +158,7 @@ def inspect(project_id: str, job_id: str, target: str, options: dict) -> dict:
             check_address(address)
         except SpecError as exc:
             blockers.append(str(exc))
-        if not address or address != ws.cell.profile.get("delivery_address"):
+        if not address or address != ws.effective_profile().get("delivery_address"):
             blockers.append("目标地址与已保存的现场交付地址不符")
         if options.get("simulation_address") is not None:
             blockers.append("真机目标不能携带仿真地址")
@@ -150,6 +168,12 @@ def inspect(project_id: str, job_id: str, target: str, options: dict) -> dict:
             blockers.append("工程方法版本未锁定")
         if any(q["legacy"] for q in sampling_report(ws)):
             blockers.append("旧采集逻辑尚未区分完成与数据有效")
+        live_drift = options.get("live_drift")
+        if isinstance(live_drift, dict) and live_drift.get("drifted") and not options.get("acknowledge_drift"):
+            if live_drift.get("status") == "unreachable":
+                blockers.append("无法连接真机核对程序漂移，请确认强行覆盖（acknowledge_drift=true）或恢复 OPC UA 连通后重试")
+            else:
+                blockers.append("真机程序存在现场漂移（DIAG_DB.sBuildIdentity 或块哈希与基线不一致），请确认覆盖（acknowledge_drift=true）")
     else:
         if not options.get("instance_name"):
             blockers.append("缺少已选择的仿真实例")
@@ -157,6 +181,14 @@ def inspect(project_id: str, job_id: str, target: str, options: dict) -> dict:
             blockers.append("仿真目标不能携带真机地址")
         if scope["unbound"]:
             messages.append("仿真需单独提供未绑定信号，不构成现场验收")
+    normalized_options = dict(options)
+    if "live_drift" in normalized_options:
+        norm_drift = _normalize_drift_for_digest(normalized_options["live_drift"])
+        if norm_drift is not None:
+            normalized_options["live_drift"] = norm_drift
+    if target == "device":
+        normalized_options.setdefault("acknowledge_drift", False)
+        normalized_options.setdefault("drift_endpoint", "")
     evidence = {
         "project_id": project_id,
         "job_id": job_id,
@@ -166,7 +198,7 @@ def inspect(project_id: str, job_id: str, target: str, options: dict) -> dict:
         "archive": receipt.get("archive_sha256"),
         "project_digest": current_digest,
         "target": target,
-        "options": options,
+        "options": normalized_options,
         "unbound": scope["unbound"],
         "blockers": list(dict.fromkeys(blockers)),
         "notices": messages,
@@ -186,6 +218,9 @@ def prepare(project_id, job_id, target, options):
                 for key in list(_tickets):
                     if _tickets[key][0] <= now:
                         del _tickets[key]
+                while len(_tickets) >= _MAX_TICKETS:
+                    oldest_key = min(_tickets, key=lambda k: _tickets[k][0])
+                    del _tickets[oldest_key]
                 _tickets[token] = (now + 300, report["digest"])
             report.update(ticket=token, expires_in=300)
         return report

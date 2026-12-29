@@ -1,0 +1,73 @@
+[
+  {
+    "field_name": "HoldReq",
+    "direction": "cmd",
+    "data_type": "Bool",
+    "offset": "20.0",
+    "comment": "上位机暂停当前测试指令"
+  },
+  {
+    "field_name": "ResumeReq",
+    "direction": "cmd",
+    "data_type": "Bool",
+    "offset": "20.1",
+    "comment": "上位机恢复继续测试指令"
+  },
+  {
+    "field_name": "AbortReq",
+    "direction": "cmd",
+    "data_type": "Bool",
+    "offset": "20.2",
+    "comment": "上位机中止工单并自动归还工具"
+  },
+  {
+    "field_name": "TargetDurationMs",
+    "direction": "param",
+    "data_type": "DInt",
+    "default": "300",
+    "comment": "工单目标作业有效时长ms"
+  },
+  {
+    "field_name": "TargetCycles",
+    "direction": "param",
+    "data_type": "Int",
+    "default": "1",
+    "comment": "工单目标测试循环次数"
+  },
+  {
+    "field_name": "JobVmin",
+    "direction": "param",
+    "data_type": "Real",
+    "default": "16.0",
+    "comment": "有效测试最低电压V"
+  },
+  {
+    "field_name": "JobImin",
+    "direction": "param",
+    "data_type": "Real",
+    "default": "4.0",
+    "comment": "有效带载最低电流A"
+  },
+  {
+    "field_name": "JobImax",
+    "direction": "param",
+    "data_type": "Real",
+    "default": "35.0",
+    "comment": "堵转过流上限电流A"
+  },
+  {
+    "field_name": "LowVoltage",
+    "direction": "param",
+    "data_type": "Real",
+    "default": "14.5",
+    "comment": "电池欠压保护门限V"
+  },
+  {
+    "field_name": "OrderBatchCode",
+    "direction": "status",
+    "data_type": "String[32]",
+    "offset": "128.0",
+    "db_name": "DB_Host_Ext",
+    "comment": "工单批次条码扩展字段"
+  }
+]

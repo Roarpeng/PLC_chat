@@ -98,8 +98,28 @@ def test_intake_softens_bad_source_quote_without_blocking(monkeypatch: pytest.Mo
 
 
 def test_export_codesys_l1_and_zip_download() -> None:
+    from plc_engine.af.station.spec import SpecError
+
     project = bp.create_project("CODESYS导出测试", source="yaml", files=_files())
     pid = project["project_id"]
+    with pytest.raises(SpecError, match="H002_SAFETY_CHANNEL_UNBOUND"):
+        bp.export_codesys_l1(pid)
+
+    bp.save_hardware_profile(
+        pid,
+        {
+            "controller_model_id": "codesys_v35_generic",
+            "profile_name": "CODESYS V3.5",
+            "safety_channels": [
+                {
+                    "logical_signal": "Safety.EStopOk",
+                    "channel_type": "HARDWIRED_SAFETY_RELAY",
+                    "physical_address": "%IX0.0",
+                    "safety_module": "Pilz PNOZ",
+                }
+            ],
+        },
+    )
     summary = bp.export_codesys_l1(pid)
     assert summary["manifest"]["delivery_level"] == "L1"
     assert summary["manifest"]["target"] == "codesys_v3.5"

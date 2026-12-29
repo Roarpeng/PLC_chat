@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { ExtendedNativeJob } from "./BlueprintDeliveryPanel";
 import type { BlueprintProject } from "../state/stationWorkspace";
-import type { RuntimeDebugController } from "../state/useRuntimeDebug";
+import { nonDriftBlockers, type RuntimeDebugController } from "../state/useRuntimeDebug";
 import {
   describeAlarm,
   filterWatchRows,
@@ -277,7 +277,19 @@ export function BlueprintRuntimePanel({
   const notes = (runtime.plcsim?.notes || []).filter(Boolean);
   const pending = runtime.pendingDownload;
   const confirmJob = downloadable.find((job) => job.job_id === pending?.jobId);
+  const activeDrift = pending?.drift ?? runtime.drift;
+  const hardBlockers = nonDriftBlockers(pending?.review);
   const addressNeeded = target === "device" && !targetAddress.trim();
+  const driftBlocked = Boolean(
+    pending?.target === "device" && activeDrift?.requires_force_confirm && !runtime.driftAck,
+  );
+  const canIssueTicketOnConfirm = Boolean(
+    pending?.target === "device" &&
+      hardBlockers.length === 0 &&
+      activeDrift?.requires_force_confirm &&
+      runtime.driftAck,
+  );
+  const missingTicket = Boolean(pending?.review && !pending.review.ticket && !canIssueTicketOnConfirm);
   // 实例下载前没有 IP 地址（0.0.0.0），关机（Off）的实例也连不上：这时默认端点无处可连，除非手填了端点（真机）。
   const addressed = instanceAddressed(held);
   const customEndpoint = endpoint.trim();
@@ -286,11 +298,20 @@ export function BlueprintRuntimePanel({
 
   const operate = (action: PlcSimAction) => void runtime.operate(action);
 
+  const resolvedDriftEndpoint =
+    endpoint.trim() || (targetAddress.trim() ? `opc.tcp://${targetAddress.trim()}:4840` : "");
+
   const requestDownload = () =>
     runtime.requestDownload(
       target === "device"
-        ? { jobId: selectedJobId, target, targetAddress, pcInterface: pcInterface.trim() }
-        : { jobId: selectedJobId, target,instanceName:held?.name },
+        ? {
+            jobId: selectedJobId,
+            target,
+            targetAddress,
+            pcInterface: pcInterface.trim(),
+            driftEndpoint: resolvedDriftEndpoint,
+          }
+        : { jobId: selectedJobId, target, instanceName: held?.name },
     );
 
   return (
@@ -372,6 +393,13 @@ export function BlueprintRuntimePanel({
                   <span>本机网卡名（可选，多网卡时填）</span>
                   <input value={pcInterface} disabled={working||!!pending} placeholder="留空自动选择" onChange={(e) => setPcInterface(e.target.value)} />
                 </label>
+                <button
+                  type="button"
+                  disabled={working || pending !== null || !selectedJobId}
+                  onClick={() => void runtime.checkDrift({ jobId: selectedJobId, endpoint: resolvedDriftEndpoint })}
+                >
+                  {runtime.working === "drift_check" ? "正在核对漂移…" : "核对真机程序漂移"}
+                </button>
               </>
             )}
             <button
@@ -438,13 +466,66 @@ export function BlueprintRuntimePanel({
           </div>
         </div>
 
-        {pending?.review?.blockers.length ? (
+        {target === "device" && activeDrift && !pending && (
+          <div className="bp-runtime-notes" role="status" aria-label="真机程序漂移核对结果">
+            <div className="bp-split-line">
+              <strong>
+                现场程序漂移核对 ·{" "}
+                {activeDrift.status === "clean"
+                  ? "clean（指纹一致）"
+                  : activeDrift.status === "drifted"
+                    ? "drifted（检测到漂移）"
+                    : activeDrift.status === "unmanaged_plc"
+                      ? "unmanaged_plc（无构建标识）"
+                      : `unreachable（无法连接）`}
+              </strong>
+              <span
+                className={`bp-pill ${
+                  activeDrift.status === "clean"
+                    ? "bp-pill--ok"
+                    : activeDrift.status === "unreachable"
+                      ? "bp-pill--muted"
+                      : "bp-pill--warn"
+                }`}
+              >
+                {activeDrift.status}
+              </span>
+            </div>
+            <p>{activeDrift.summary}</p>
+            {(activeDrift.expected_identity || activeDrift.live_identity) && (
+              <p className="bp-muted">
+                预期指纹：<code>{activeDrift.expected_identity || "—"}</code> · 现场指纹：
+                <code>{activeDrift.live_identity || "—"}</code>
+              </p>
+            )}
+            {activeDrift.changed_blocks.length > 0 && (
+              <p className="bp-muted">
+                差异程序块：<code>{activeDrift.changed_blocks.join("、")}</code>
+              </p>
+            )}
+            {activeDrift.extra_live_blocks.length > 0 && (
+              <p className="bp-muted">
+                现场多出程序块：<code>{activeDrift.extra_live_blocks.join("、")}</code>
+              </p>
+            )}
+            {activeDrift.missing_live_blocks.length > 0 && (
+              <p className="bp-muted">
+                现场缺失程序块：<code>{activeDrift.missing_live_blocks.join("、")}</code>
+              </p>
+            )}
+            {activeDrift.status === "unreachable" && activeDrift.error && (
+              <p className="bp-muted">连接明细：{activeDrift.error}</p>
+            )}
+          </div>
+        )}
+
+        {hardBlockers.length ? (
           <section className="bp-card" aria-label="交付检查结果">
             <strong>未满足交付条件 · 没有执行下载</strong>
-            <p>{pending.target==="device"?"真机":"仿真"} · 版本 {pending.review.spec_hash.slice(0,12)} · 构建 {pending.jobId.slice(0,12)}</p>
-            <ul>{pending.review.blockers.map(x=><li key={x}>{x}</li>)}</ul>
-            {pending.review.unbound.length>0&&<details><summary>待绑信号 · {pending.review.unbound.length}</summary>{pending.review.unbound.join("、")}</details>}
-            {pending.review.notices.map(x=><small key={x}>{x}</small>)}
+            <p>{pending!.target==="device"?"真机":"仿真"} · 版本 {pending!.review!.spec_hash.slice(0,12)} · 构建 {pending!.jobId.slice(0,12)}</p>
+            <ul>{hardBlockers.map(x=><li key={x}>{x}</li>)}</ul>
+            {pending!.review!.unbound.length>0&&<details><summary>待绑信号 · {pending!.review!.unbound.length}</summary>{pending!.review!.unbound.join("、")}</details>}
+            {pending!.review!.notices.map(x=><small key={x}>{x}</small>)}
             <button onClick={runtime.cancelDownload}>关闭检查结果</button>
           </section>
         ) : pending && (
@@ -461,10 +542,39 @@ export function BlueprintRuntimePanel({
                 {confirmJob?.version_label ? `（${confirmJob.version_label}）` : ""} 的程序与硬件组态写入{" "}
                 <b>{downloadTargetText(pending.target, pending.targetAddress || "", pending.instanceName||held?.name)}</b>，目标上原有的程序会被覆盖。
               </p>
+              {pending.target === "device" && activeDrift && (
+                <div className="bp-craft-warn" role="status" aria-label="下载前真机漂移摘要" style={{ marginTop: 8, marginBottom: 8 }}>
+                  <strong>
+                    现场漂移状态：<code>{activeDrift.status}</code>
+                  </strong>
+                  <p style={{ margin: "4px 0" }}>{activeDrift.summary}</p>
+                  {(activeDrift.expected_identity || activeDrift.live_identity) && (
+                    <p className="bp-muted" style={{ margin: "2px 0" }}>
+                      预期指纹 <code>{activeDrift.expected_identity || "—"}</code> · 现场指纹{" "}
+                      <code>{activeDrift.live_identity || "—"}</code>
+                    </p>
+                  )}
+                  {activeDrift.changed_blocks.length > 0 && (
+                    <p className="bp-muted" style={{ margin: "2px 0" }}>
+                      变更程序块：<code>{activeDrift.changed_blocks.join("、")}</code>
+                    </p>
+                  )}
+                  {activeDrift.requires_force_confirm && (
+                    <label className="bp-toggle-inline" style={{ marginTop: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={runtime.driftAck}
+                        onChange={(e) => runtime.setDriftAck(e.target.checked)}
+                      />
+                      <span>我已核对现场程序漂移与差异，确认覆盖下载</span>
+                    </label>
+                  )}
+                </div>
+              )}
               <p className="bp-muted">目标设备上的“信任/允许”弹窗仍需你在 PLCSIM 或 TIA Portal 里亲自确认。</p>
             </div>
             <div className="bp-card__actions">
-              <button type="button" className="bp-primary" disabled={working||!pending.review?.ticket||pending.review.spec_hash!==confirmJob?.spec_hash||addressNeeded||(pending.target==="plcsim"&&held?.name!==pending.instanceName)} onClick={() => void runtime.confirmDownload()}>
+              <button type="button" className="bp-primary" disabled={working||missingTicket||(pending.review&&pending.review.spec_hash!==confirmJob?.spec_hash)||addressNeeded||driftBlocked||(pending.target==="plcsim"&&held?.name!==pending.instanceName)} onClick={() => void runtime.confirmDownload()}>
                 确认下载
               </button>
               <button type="button" disabled={working} onClick={runtime.cancelDownload}>

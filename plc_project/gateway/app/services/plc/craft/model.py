@@ -66,7 +66,7 @@ STANDARD_NODES: tuple[dict[str, Any], ...] = (
 def classify_step_kind(label: str) -> str:
     if any(k in label for k in ("申请", "释放", "互锁", "许可", "仲裁", "互斥")):
         return "interlock"
-    if any(k in label for k in ("延时", "保持", "等待时间", "防抖")):
+    if any(k in label for k in ("延时", "保持", "保压", "停留", "等待时间", "防抖")):
         return "delay"
     if any(k in label for k in ("报警", "复位", "急停", "暂停", "超时", "故障")):
         return "fault"
@@ -141,17 +141,28 @@ def stations_from_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         instances = item.get("instances") or []
         count = len(instances) if isinstance(instances, list) and instances else 1
-        devices = [
-            str(d.get("label") or d.get("id") or "")
-            for d in (item.get("devices") or [])
-            if isinstance(d, dict)
-        ]
+        devices: list[Any] = []
+        device_texts: list[str] = []
+        for d in item.get("devices") or []:
+            if isinstance(d, dict):
+                did = str(d.get("id") or "").strip()
+                drv = str(d.get("driver") or "").strip()
+                lbl = str(d.get("label") or did).strip()
+                if drv:
+                    devices.append({"id": did, "driver": drv, "label": lbl})
+                elif lbl:
+                    devices.append(lbl)
+                if lbl or did:
+                    device_texts.append(lbl or did)
+            elif str(d).strip():
+                devices.append(str(d).strip())
+                device_texts.append(str(d).strip())
         out.append({
             "id": str(item.get("id") or f"ST{idx:02d}"),
             "name": str(item.get("name") or f"工位 {idx}"),
             "count": count,
-            "role": "robot" if any("机器人" in x or "KUKA" in x.upper() for x in devices) else "station",
-            "devices": [d for d in devices if d][:6],
+            "role": "robot" if any("机器人" in x or "KUKA" in x.upper() for x in device_texts) else "station",
+            "devices": devices[:8],
             "exclusive_note": "",
         })
     return out
@@ -237,12 +248,22 @@ def apply_craft_draft_patch(spec: dict[str, Any], patch: dict[str, Any], parse_f
             name = str(item.get("name") or "").strip()
             if not name:
                 continue
+            clean_devs: list[Any] = []
+            for d in (item.get("devices") or []):
+                if isinstance(d, dict):
+                    did = str(d.get("id") or "").strip()[:24]
+                    drv = str(d.get("driver") or "").strip()[:32]
+                    lbl = str(d.get("label") or "").strip()[:40]
+                    if did or drv or lbl:
+                        clean_devs.append({"id": did, "driver": drv, "label": lbl})
+                elif str(d).strip():
+                    clean_devs.append(str(d).strip()[:32])
             clean_stations.append({
                 "id": str(item.get("id") or f"ST{idx:02d}")[:24],
                 "name": name[:40],
                 "count": max(1, min(16, int(item.get("count") or 1))),
                 "role": str(item.get("role") or "station"),
-                "devices": [str(d)[:32] for d in (item.get("devices") or []) if str(d).strip()][:8],
+                "devices": clean_devs[:8],
                 "exclusive_note": str(item.get("exclusive_note") or "")[:80],
             })
         override["stations"] = clean_stations
@@ -270,25 +291,34 @@ def apply_craft_draft_patch(spec: dict[str, Any], patch: dict[str, Any], parse_f
 
     if isinstance(patch.get("interlocks"), list):
         clean_il: list[dict[str, str]] = []
+        safety_ro_status: str | None = None
         for item in patch["interlocks"]:
             if not isinstance(item, dict) or not str(item.get("label") or "").strip():
                 continue
             status = str(item.get("status") or "pending")
             if status not in {"pending", "assumed", "confirmed"}:
                 status = "pending"
+            il_id = str(item.get("id") or f"il_{uuid.uuid4().hex[:6]}")
+            if il_id == "il_safety_readonly":
+                safety_ro_status = status
             clean_il.append({
-                "id": str(item.get("id") or f"il_{uuid.uuid4().hex[:6]}"),
+                "id": il_id,
                 "label": str(item["label"]).strip()[:80],
                 "status": status,
                 "category": str(item.get("category") or "custom"),
             })
         override["interlocks"] = clean_il
+        if safety_ro_status is not None:
+            safety_ov = dict(override.get("safety") or {})
+            safety_ov["estop_readonly"] = safety_ro_status in {"confirmed", "assumed"}
+            override["safety"] = safety_ov
 
     if isinstance(patch.get("safety"), dict):
         safety_ov = dict(override.get("safety") or {})
         ps = patch["safety"]
-        if ps.get("fault_reaction") in {"stop", "abort"}:
+        if ps.get("fault_reaction") in {"stop", "hold", "abort"}:
             safety_ov["fault_reaction"] = ps["fault_reaction"]
+            safety_ov["fault_reaction_confirmed"] = True
             updated.setdefault("safety", {})["fault_reaction"] = ps["fault_reaction"]
         if ps.get("recovery_mode") in {"review_reset", "auto_home", "resume_step"}:
             safety_ov["recovery_mode"] = ps["recovery_mode"]
@@ -296,7 +326,14 @@ def apply_craft_draft_patch(spec: dict[str, Any], patch: dict[str, Any], parse_f
             safety_ov["debounce_ms"] = max(0, min(5000, int(ps["debounce_ms"])))
         if isinstance(ps.get("default_timeout_ms"), (int, float)):
             safety_ov["default_timeout_ms"] = max(200, min(120000, int(ps["default_timeout_ms"])))
-        safety_ov["estop_readonly"] = True
+        if "estop_readonly" in ps and isinstance(ps["estop_readonly"], bool):
+            safety_ov["estop_readonly"] = ps["estop_readonly"]
+            if isinstance(override.get("interlocks"), list):
+                for item in override["interlocks"]:
+                    if isinstance(item, dict) and item.get("id") == "il_safety_readonly":
+                        item["status"] = "confirmed" if ps["estop_readonly"] else "pending"
+        elif "estop_readonly" not in safety_ov:
+            safety_ov["estop_readonly"] = True
         override["safety"] = safety_ov
 
     updated["craft_draft_override"] = override

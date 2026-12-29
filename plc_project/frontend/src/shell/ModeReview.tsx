@@ -126,6 +126,9 @@ export function ModeReview({
           {select(false)}
           {select(true)}
         </div>
+        {options.length === 0 && (
+          <small>当前互斥区设备暂无可演练的手动动作，但仍可进行掉电复核推演。</small>
+        )}
         <button
           type="button"
           disabled={!first || !valid}
@@ -180,13 +183,14 @@ export function ModeReview({
             <button
               type="button"
               disabled={!valid || n >= record.length}
+              title={record.length <= 1 ? "需要至少 2 次扫描才可推演断电后恢复" : undefined}
               onClick={() => void run(true)}
             >
               生成掉电演练回放
             </button>
           </>
         ) : (
-          <p>本版尚未声明掉电复核策略，可在第 ① 步补充。</p>
+          <p>本版尚未声明掉电复核策略，可在下方「将资源声明用于蓝图与 AF 工程」或第 ① 步补充。</p>
         )}
         {error && <p role="alert">{error}</p>}
       </fieldset>

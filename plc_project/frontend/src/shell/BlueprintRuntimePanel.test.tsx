@@ -37,6 +37,10 @@ function controller(overrides: Partial<RuntimeDebugController> = {}): RuntimeDeb
     notice: "",
     lastDownload: null,
     pendingDownload: null,
+    drift: null,
+    driftAck: false,
+    setDriftAck: vi.fn(),
+    checkDrift: async () => null,
     refreshStatus: noop,
     refreshMap: noop,
     startSim: noop,
@@ -211,5 +215,184 @@ describe("Step 5 runtime panel", () => {
     expect(markup).toContain("A区入口");
     expect(markup).toContain("期望 TRUE");
     expect(markup).toContain("查看上次下载详情（失败）");
+  });
+
+  it("renders pre-download live drift UX states (drifted, unmanaged_plc, clean, unreachable) and requires overwrite checkbox on drifted device target", () => {
+    const drifted = {
+      status: "drifted" as const,
+      reachable: true,
+      drifted: true,
+      requires_force_confirm: true,
+      identity_match: false,
+      expected_identity: "exp-11223344",
+      live_identity: "live-99887766",
+      changed_blocks: ["FB_ST01_Sequence.scl"],
+      extra_live_blocks: [],
+      missing_live_blocks: [],
+      summary: "检测到现场程序漂移：sBuildIdentity 不一致",
+    };
+
+    const dialogDrifted = render(
+      controller({
+        drift: drifted,
+        driftAck: false,
+        pendingDownload: {
+          jobId: "job-00000001",
+          target: "device",
+          targetAddress: "192.168.0.10",
+          drift: drifted,
+          review: {
+            project_id: "p",
+            job_id: "job-00000001",
+            spec_hash: "abcdef0123456789",
+            archive: "a",
+            source: "s",
+            digest: "d",
+            unbound: [],
+            blockers: [],
+            notices: [],
+            ticket: "t-1",
+          },
+        },
+      }),
+    );
+    expect(dialogDrifted).toContain("现场漂移状态");
+    expect(dialogDrifted).toContain("drifted");
+    expect(dialogDrifted).toContain("exp-11223344");
+    expect(dialogDrifted).toContain("live-99887766");
+    expect(dialogDrifted).toContain("FB_ST01_Sequence.scl");
+    expect(dialogDrifted).toContain("我已核对现场程序漂移与差异，确认覆盖下载");
+    const confirmIdx = dialogDrifted.indexOf(">确认下载</button>");
+    expect(confirmIdx).toBeGreaterThan(-1);
+    const confirmTag = dialogDrifted.slice(dialogDrifted.lastIndexOf("<button", confirmIdx), confirmIdx);
+    expect(confirmTag).toContain('disabled=""');
+
+    const dialogAcked = render(
+      controller({
+        drift: drifted,
+        driftAck: true,
+        pendingDownload: {
+          jobId: "job-00000001",
+          target: "device",
+          targetAddress: "192.168.0.10",
+          drift: drifted,
+          review: {
+            project_id: "p",
+            job_id: "job-00000001",
+            spec_hash: "abcdef0123456789",
+            archive: "a",
+            source: "s",
+            digest: "d",
+            unbound: [],
+            blockers: [],
+            notices: [],
+            ticket: "t-1",
+          },
+        },
+      }),
+    );
+    const ackIdx = dialogAcked.indexOf(">确认下载</button>");
+    const ackTag = dialogAcked.slice(dialogAcked.lastIndexOf("<button", ackIdx), ackIdx);
+    expect(ackTag).not.toContain('disabled=""');
+
+    const unmanaged = render(
+      controller({
+        pendingDownload: {
+          jobId: "job-00000001",
+          target: "device",
+          targetAddress: "192.168.0.10",
+          drift: {
+            status: "unmanaged_plc",
+            reachable: true,
+            drifted: true,
+            requires_force_confirm: true,
+            identity_match: false,
+            expected_identity: "exp-1122",
+            live_identity: "",
+            changed_blocks: [],
+            extra_live_blocks: [],
+            missing_live_blocks: [],
+            summary: "真机未读到 DIAG_DB.sBuildIdentity",
+          },
+          review: {
+            project_id: "p",
+            job_id: "job-00000001",
+            spec_hash: "abcdef0123456789",
+            archive: "a",
+            source: "s",
+            digest: "d",
+            unbound: [],
+            blockers: [],
+            notices: [],
+            ticket: "t-1",
+          },
+        },
+      }),
+    );
+    expect(unmanaged).toContain("unmanaged_plc");
+    expect(unmanaged).toContain("真机未读到 DIAG_DB.sBuildIdentity");
+  });
+
+  it("keeps drift overwrite dialog and checkbox accessible when delivery-check returns drift-only blocker without ticket", () => {
+    const driftOnlyReview = {
+      project_id: "p",
+      job_id: "job-00000001",
+      spec_hash: "abcdef0123456789",
+      archive: "a",
+      source: "s",
+      digest: "d",
+      unbound: [],
+      blockers: ["真机程序存在现场漂移（DIAG_DB.sBuildIdentity 或块哈希与基线不一致），请确认覆盖（acknowledge_drift=true）"],
+      notices: [],
+      ticket: undefined,
+    };
+    const driftPayload = {
+      status: "drifted" as const,
+      reachable: true,
+      drifted: true,
+      requires_force_confirm: true,
+      identity_match: false,
+      expected_identity: "exp-1",
+      live_identity: "live-2",
+      changed_blocks: ["FB_ST01.scl"],
+      extra_live_blocks: [],
+      missing_live_blocks: [],
+      summary: "检测到现场程序漂移",
+    };
+
+    const unacked = render(
+      controller({
+        drift: driftPayload,
+        driftAck: false,
+        pendingDownload: {
+          jobId: "job-00000001",
+          target: "device",
+          targetAddress: "192.168.0.10",
+          drift: driftPayload,
+          review: driftOnlyReview,
+        },
+      }),
+    );
+    expect(unacked).toContain('role="dialog"');
+    expect(unacked).toContain("我已核对现场程序漂移与差异，确认覆盖下载");
+    const disIdx = unacked.indexOf(">确认下载</button>");
+    expect(unacked.slice(unacked.lastIndexOf("<button", disIdx), disIdx)).toContain('disabled=""');
+
+    const acked = render(
+      controller({
+        drift: driftPayload,
+        driftAck: true,
+        pendingDownload: {
+          jobId: "job-00000001",
+          target: "device",
+          targetAddress: "192.168.0.10",
+          drift: driftPayload,
+          review: driftOnlyReview,
+        },
+      }),
+    );
+    expect(acked).toContain('role="dialog"');
+    const enIdx = acked.indexOf(">确认下载</button>");
+    expect(acked.slice(acked.lastIndexOf("<button", enIdx), enIdx)).not.toContain('disabled=""');
   });
 });

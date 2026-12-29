@@ -5,6 +5,7 @@ import copy
 import inspect
 import json
 import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from plc_engine.af.station.spec import SpecError, Workspace
 _SAFE_TUNABLE_STEP_FIELDS = {"name", "requirement", "timeout_ms", "stable_ms"}
 _SKELETON_PROTECTED_FIELDS = {"do", "then", "wait", "after", "next", "when", "call", "return", "on_timeout"}
 _CUSTOM_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{2,64}$")
+_CUSTOM_LOCK = threading.RLock()
 
 
 def _custom_templates_path() -> Path:
@@ -52,26 +54,28 @@ def _write_custom_specs(items: list[dict[str, Any]]) -> None:
 
 def _sync_custom_templates() -> list[dict[str, Any]]:
     """Keep process registry synchronized with custom templates under current PLC_WORK_DIR."""
-    specs = _read_custom_specs()
-    desired_ids = {str(s["id"]) for s in specs}
-    for existing in list(registry.list_templates(include_subflows=True)):
-        if getattr(existing, "is_custom", False) and existing.id not in desired_ids:
-            unregister_template(existing.id)
-    for spec in specs:
-        try:
-            registry.register(CustomStationTemplate(spec))
-        except Exception:  # noqa: BLE001
-            continue
-    return specs
+    with _CUSTOM_LOCK:
+        specs = _read_custom_specs()
+        desired_ids = {str(s["id"]) for s in specs}
+        for existing in list(registry.list_templates(include_subflows=True)):
+            if getattr(existing, "is_custom", False) and existing.id not in desired_ids:
+                unregister_template(existing.id)
+        for spec in specs:
+            try:
+                registry.register(CustomStationTemplate(spec))
+            except Exception:  # noqa: BLE001
+                continue
+        return specs
 
 
 def list_custom_templates() -> list[dict[str, Any]]:
-    specs = _sync_custom_templates()
-    return [
-        t.to_schema_dict()
-        for t in registry.list_templates()
-        if getattr(t, "is_custom", False) and any(s.get("id") == t.id for s in specs)
-    ]
+    with _CUSTOM_LOCK:
+        specs = _sync_custom_templates()
+        return [
+            t.to_schema_dict()
+            for t in registry.list_templates()
+            if getattr(t, "is_custom", False) and any(s.get("id") == t.id for s in specs)
+        ]
 
 
 def _normalize_custom_payload(payload: dict[str, Any], *, template_id: str | None = None) -> dict[str, Any]:
@@ -79,11 +83,18 @@ def _normalize_custom_payload(payload: dict[str, Any], *, template_id: str | Non
     if not name:
         raise SpecError("自定义模板名称不能为空", code="invalid_request")
     base_id = str(payload.get("base_template_id") or "std.pick_place_station").strip()
-    if base_id not in {"std.tool_rest_station", "std.pick_place_station", "std.general_work_station"}:
+    if base_id not in {"std.tool_rest_station", "std.pick_place_station", "std.general_work_station", "custom.snapshot"}:
         raise SpecError(
-            "自定义模板仅支持基于 std.tool_rest_station、std.pick_place_station 或 std.general_work_station 创建",
+            "自定义模板仅支持基于 std.tool_rest_station、std.pick_place_station、std.general_work_station 或 custom.snapshot 创建",
             code="invalid_request",
         )
+    try:
+        raw_ver = payload.get("version")
+        version = 1 if raw_ver is None else int(raw_ver)
+    except (TypeError, ValueError) as exc:
+        raise SpecError(f"模板版本号必须是整数: {payload.get('version')!r}", code="invalid_request") from exc
+    if isinstance(payload.get("version"), bool) or version < 1:
+        raise SpecError("模板版本号必须是正整数", code="invalid_request")
     short_badge = str(payload.get("short_badge") or "CUSTOM v1").strip()[:24] or "CUSTOM v1"
     raw_id = template_id or str(payload.get("id") or "").strip()
     if not raw_id:
@@ -101,55 +112,201 @@ def _normalize_custom_payload(payload: dict[str, Any], *, template_id: str | Non
         keywords = []
     if not keywords:
         keywords = [name]
+
+    default_profile = dict(payload.get("default_profile") or {})
+    default_params = dict(payload.get("default_params") or {})
+    default_hooks = dict(payload.get("default_hooks") or {})
+    base_tpl = registry.get(base_id)
+    if base_tpl is not None:
+        param_defs = {p.key: p for p in getattr(base_tpl, "params", ())}
+        for pk, pv in list(default_params.items()):
+            pdef = param_defs.get(pk)
+            if pdef is None or pv is None:
+                continue
+            if pdef.type == "int":
+                if isinstance(pv, bool):
+                    raise SpecError(f"默认参数 {pk} 不能为布尔值", code="invalid_request")
+                try:
+                    ival = int(pv)
+                except (TypeError, ValueError) as exc:
+                    raise SpecError(f"默认参数 {pk} 必须是整数: {pv!r}", code="invalid_request") from exc
+                if pdef.min is not None and ival < pdef.min:
+                    raise SpecError(f"默认参数 {pk}={ival} 小于最小值 {pdef.min}", code="invalid_request")
+                if pdef.max is not None and ival > pdef.max:
+                    raise SpecError(f"默认参数 {pk}={ival} 大于最大值 {pdef.max}", code="invalid_request")
+                default_params[pk] = ival
+            elif pdef.type == "bool":
+                if not isinstance(pv, bool):
+                    raise SpecError(f"默认参数 {pk} 必须是布尔值: {pv!r}", code="invalid_request")
+                default_params[pk] = pv
+
+    snapshot = copy.deepcopy(payload["station_snapshot"]) if isinstance(payload.get("station_snapshot"), dict) else None
     return {
         "id": raw_id,
-        "version": int(payload.get("version") or 1),
+        "version": version,
         "name": name,
         "short_badge": short_badge,
         "category": str(payload.get("category") or "自定义工位模板").strip() or "自定义工位模板",
         "description": str(payload.get("description") or f"基于 {base_id} 的可复用工位模板").strip(),
         "base_template_id": base_id,
         "keywords": keywords,
-        "default_profile": dict(payload.get("default_profile") or {}),
-        "default_params": dict(payload.get("default_params") or {}),
-        "default_hooks": dict(payload.get("default_hooks") or {}),
+        "default_profile": default_profile,
+        "default_params": default_params,
+        "default_hooks": default_hooks,
+        **({"station_snapshot": snapshot} if snapshot is not None else {}),
     }
 
 
 def create_custom_template(payload: dict[str, Any]) -> dict[str, Any]:
-    specs = _sync_custom_templates()
-    item = _normalize_custom_payload(payload)
-    if any(str(s.get("id")) == item["id"] for s in specs):
-        raise SpecError(f"自定义模板 {item['id']} 已存在", code="duplicate")
-    specs.append(item)
-    _write_custom_specs(specs)
-    tpl = CustomStationTemplate(item)
-    registry.register(tpl)
-    return tpl.to_schema_dict()
+    with _CUSTOM_LOCK:
+        specs = _sync_custom_templates()
+        item = _normalize_custom_payload(payload)
+        if any(str(s.get("id")) == item["id"] for s in specs):
+            raise SpecError(f"自定义模板 {item['id']} 已存在", code="duplicate")
+        specs.append(item)
+        _write_custom_specs(specs)
+        tpl = CustomStationTemplate(item)
+        registry.register(tpl)
+        return tpl.to_schema_dict()
 
 
 def update_custom_template(template_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    specs = _sync_custom_templates()
-    idx = next((i for i, s in enumerate(specs) if str(s.get("id")) == template_id), None)
-    if idx is None:
-        raise SpecError(f"未找到自定义模板 {template_id}", code="dangling_ref")
-    merged = {**specs[idx], **payload, "id": template_id}
-    item = _normalize_custom_payload(merged, template_id=template_id)
-    specs[idx] = item
-    _write_custom_specs(specs)
-    tpl = CustomStationTemplate(item)
-    registry.register(tpl)
-    return tpl.to_schema_dict()
+    with _CUSTOM_LOCK:
+        specs = _sync_custom_templates()
+        idx = next((i for i, s in enumerate(specs) if str(s.get("id")) == template_id), None)
+        if idx is None:
+            raise SpecError(f"未找到自定义模板 {template_id}", code="dangling_ref")
+        merged = {**specs[idx], **payload, "id": template_id}
+        item = _normalize_custom_payload(merged, template_id=template_id)
+        specs[idx] = item
+        _write_custom_specs(specs)
+        tpl = CustomStationTemplate(item)
+        registry.register(tpl)
+        return tpl.to_schema_dict()
 
 
 def delete_custom_template(template_id: str) -> dict[str, Any]:
-    specs = _sync_custom_templates()
-    remaining = [s for s in specs if str(s.get("id")) != template_id]
-    if len(remaining) == len(specs):
-        raise SpecError(f"未找到自定义模板 {template_id}", code="dangling_ref")
-    _write_custom_specs(remaining)
-    unregister_template(template_id)
-    return {"deleted": template_id}
+    with _CUSTOM_LOCK:
+        specs = _sync_custom_templates()
+        remaining = [s for s in specs if str(s.get("id")) != template_id]
+        if len(remaining) == len(specs):
+            raise SpecError(f"未找到自定义模板 {template_id}", code="dangling_ref")
+        _write_custom_specs(remaining)
+        unregister_template(template_id)
+        return {"deleted": template_id}
+
+
+def _collect_station_snapshot(
+    files: dict[str, str],
+    ws: Workspace,
+    station_id: str,
+    st_doc: dict[str, Any],
+) -> dict[str, Any]:
+    cell_doc = yaml.safe_load(files["cell.yaml"]) or {}
+    st_model = ws.stations[station_id]
+    st_num = int(st_model.number)
+    source_key = str(st_doc.get("station") or station_id)
+
+    # Resolve devices for the specific station_id (handling multi-instance types cleanly)
+    devices_snap = copy.deepcopy(st_doc.get("devices") or {})
+    if st_doc.get("instances"):
+        inst_entry = next(
+            (i for i in st_doc["instances"] if isinstance(i, dict) and str(i.get("id")) == station_id),
+            None,
+        )
+        if inst_entry:
+            inst_io = inst_entry.get("io") or {}
+            inst_devs = inst_entry.get("devices") or {}
+            for dname, dspec in devices_snap.items():
+                if not isinstance(dspec, dict):
+                    continue
+                if dname in inst_io:
+                    dspec["io"] = copy.deepcopy(inst_io[dname])
+                if dname in inst_devs and isinstance(inst_devs[dname], dict):
+                    dspec.update(copy.deepcopy(inst_devs[dname]))
+
+    # Collect referenced signals and components
+    referenced_sigs: set[str] = set()
+    for dspec in devices_snap.values():
+        if not isinstance(dspec, dict):
+            continue
+        io_val = dspec.get("io")
+        if isinstance(io_val, dict):
+            referenced_sigs.update(str(v) for v in io_val.values() if isinstance(v, str) and not v.startswith("@"))
+        elif isinstance(io_val, list):
+            for elem in io_val:
+                if isinstance(elem, dict):
+                    referenced_sigs.update(str(v) for v in elem.values() if isinstance(v, str) and not v.startswith("@"))
+    tool_doc = st_doc.get("tool")
+    if isinstance(tool_doc, dict) and tool_doc.get("signal"):
+        referenced_sigs.add(str(tool_doc["signal"]))
+
+    cell_signals = cell_doc.get("signals") or {}
+    signals_snap: dict[str, Any] = {}
+    for sname, sspec in cell_signals.items():
+        if not isinstance(sspec, dict):
+            continue
+        if (
+            sname in referenced_sigs
+            or sspec.get("station") == st_num
+            or sspec.get("owner_station") == station_id
+            or sname.startswith(f"{station_id}_")
+            or sname.startswith(f"{source_key}_")
+        ):
+            signals_snap[sname] = copy.deepcopy(sspec)
+
+    referenced_comps: set[str] = {
+        str(s.get("component"))
+        for s in signals_snap.values()
+        if isinstance(s, dict) and s.get("component")
+    }
+    for dspec in devices_snap.values():
+        if isinstance(dspec, dict) and dspec.get("component"):
+            referenced_comps.add(str(dspec["component"]))
+    for g in st_doc.get("guards") or []:
+        if isinstance(g, dict) and isinstance(g.get("alarm"), dict) and g["alarm"].get("component"):
+            referenced_comps.add(str(g["alarm"]["component"]))
+    for s in st_doc.get("steps") or []:
+        if not isinstance(s, dict):
+            continue
+        for h in s.get("when") or []:
+            if isinstance(h, dict) and isinstance(h.get("alarm"), dict) and h["alarm"].get("component"):
+                referenced_comps.add(str(h["alarm"]["component"]))
+        if isinstance(s.get("on_timeout"), dict) and isinstance(s["on_timeout"].get("alarm"), dict):
+            comp = s["on_timeout"]["alarm"].get("component")
+            if comp:
+                referenced_comps.add(str(comp))
+
+    cell_comps = cell_doc.get("components") or {}
+    comps_snap = {
+        cname: copy.deepcopy(cell_comps[cname])
+        for cname in referenced_comps
+        if cname in cell_comps
+    }
+
+    snapshot: dict[str, Any] = {
+        "source_station": station_id,
+        "source_key": source_key,
+        "role": str(st_doc.get("role") or "station"),
+        "region": str(st_doc.get("region") or "R1"),
+        "devices": devices_snap,
+        "ports": copy.deepcopy(st_doc.get("ports") or {}),
+        "vars": copy.deepcopy(st_doc.get("vars") or {}),
+        "guards": copy.deepcopy(st_doc.get("guards") or []),
+        "sequences": copy.deepcopy(st_doc.get("sequences") or {}),
+        "steps": copy.deepcopy(st_doc.get("steps") or []),
+        "initial_step": int(st_doc.get("initial_step", 0)),
+        "stop_step": st_doc.get("stop_step"),
+        "fault_step": int(st_doc.get("fault_step", 999)),
+        "tool": copy.deepcopy(tool_doc) if isinstance(tool_doc, dict) else None,
+        "signals": signals_snap,
+        "components": comps_snap,
+        "problems": copy.deepcopy(cell_doc.get("problems") or {}),
+    }
+    for opt_key in ("reset_step", "start_step", "hold_step", "suspend_step", "complete_step"):
+        if st_doc.get(opt_key) is not None:
+            snapshot[opt_key] = int(st_doc[opt_key])
+    return snapshot
 
 
 def save_station_as_custom_template(
@@ -163,11 +320,11 @@ def save_station_as_custom_template(
     if station_id not in ws.station_files:
         raise SpecError(f"工站 {station_id} 不存在", code="dangling_ref", station=station_id)
     st_doc = yaml.safe_load(files[ws.station_files[station_id]]) or {}
-    active_nodes = [n for n in (st_doc.get("flow_nodes") or []) if isinstance(n, dict) and not n.get("detached")]
-    if not active_nodes:
-        raise SpecError(f"工站 {station_id} 当前未挂载标准流程节点，暂不可存为标准模板", code="invalid_request", station=station_id)
+    all_nodes = [n for n in (st_doc.get("flow_nodes") or []) if isinstance(n, dict)]
+    active_nodes = [n for n in all_nodes if not n.get("detached")]
+    ref_nodes = active_nodes or all_nodes
 
-    tids = {str(n.get("template") or "") for n in active_nodes}
+    tids = {str(n.get("template") or "") for n in ref_nodes}
     if "std.tool_rest_station" in tids:
         base_id = "std.tool_rest_station"
     elif any(t in {"std.pick_pair", "std.place_pair", "std.pick_place_station"} for t in tids):
@@ -175,16 +332,17 @@ def save_station_as_custom_template(
     elif "std.general_work_station" in tids:
         base_id = "std.general_work_station"
     else:
-        base_id = "std.general_work_station"
+        base_id = "custom.snapshot" if not ref_nodes else "std.general_work_station"
 
     merged_profile: dict[str, Any] = {}
     merged_params: dict[str, Any] = {}
     merged_hooks: dict[str, Any] = {}
-    for node in active_nodes:
+    for node in ref_nodes:
         merged_profile.update(dict(node.get("profile") or {}))
         merged_params.update(dict(node.get("params") or {}))
         merged_hooks.update(dict(node.get("hooks") or {}))
 
+    snapshot = _collect_station_snapshot(files, ws, station_id, st_doc)
     st_name = str(st_doc.get("name") or station_id)
     create_payload = {
         "name": str(payload.get("name") or f"{st_name}模板").strip(),
@@ -195,47 +353,51 @@ def save_station_as_custom_template(
         "default_profile": merged_profile,
         "default_params": merged_params,
         "default_hooks": merged_hooks,
+        "station_snapshot": snapshot,
     }
     return create_custom_template(create_payload)
 
 
 def list_flow_templates(include_subflows: bool = False) -> list[dict[str, Any]]:
-    _sync_custom_templates()
-    return list_templates(include_subflows=include_subflows)
+    with _CUSTOM_LOCK:
+        _sync_custom_templates()
+        return list_templates(include_subflows=include_subflows)
 
 
 def match_flow_templates(name: str, prompt: str = "", include_subflows: bool = False) -> dict[str, Any]:
-    _sync_custom_templates()
-    matches = match_templates_by_name(name, prompt, include_subflows=include_subflows)
-    top = matches[0] if matches else None
-    return {
-        "query": name,
-        "matches": matches,
-        "top_match": top,
-    }
+    with _CUSTOM_LOCK:
+        _sync_custom_templates()
+        matches = match_templates_by_name(name, prompt, include_subflows=include_subflows)
+        top = matches[0] if matches else None
+        return {
+            "query": name,
+            "matches": matches,
+            "top_match": top,
+        }
 
 
 def _resolve_template(template_id: str | None, name: str = "", prompt: str = "") -> tuple[Any, dict[str, Any] | None]:
-    _sync_custom_templates()
-    tid = str(template_id or "").strip()
-    if not tid or tid == "auto":
-        matches = match_templates_by_name(name, prompt)
-        if not matches:
-            raise SpecError(
-                f"未能根据名称「{name or prompt}」自动匹配到标准流程模板，请手动选择模板",
-                code="template_not_matched",
-            )
-        top = matches[0]
-        tpl = get_template(top["template_id"])
+    with _CUSTOM_LOCK:
+        _sync_custom_templates()
+        tid = str(template_id or "").strip()
+        if not tid or tid == "auto":
+            matches = match_templates_by_name(name, prompt)
+            if not matches:
+                raise SpecError(
+                    f"未能根据名称「{name or prompt}」自动匹配到标准流程模板，请手动选择模板",
+                    code="template_not_matched",
+                )
+            top = matches[0]
+            tpl = get_template(top["template_id"])
+            if tpl is None:
+                raise SpecError(f"未找到标准流程模板 {top['template_id']}", code="dangling_ref")
+            return tpl, top
+        tpl = get_template(tid)
         if tpl is None:
-            raise SpecError(f"未找到标准流程模板 {top['template_id']}", code="dangling_ref")
+            raise SpecError(f"未知标准流程模板：{tid}", code="dangling_ref")
+        matches = match_templates_by_name(name, prompt, include_subflows=True) if (name or prompt) else []
+        top = next((m for m in matches if m["template_id"] == tid), None)
         return tpl, top
-    tpl = get_template(tid)
-    if tpl is None:
-        raise SpecError(f"未知标准流程模板：{tid}", code="dangling_ref")
-    matches = match_templates_by_name(name, prompt, include_subflows=True) if (name or prompt) else []
-    top = next((m for m in matches if m["template_id"] == tid), None)
-    return tpl, top
 
 
 def preview_flow_template(operation: dict[str, Any]) -> dict[str, Any]:
@@ -289,7 +451,13 @@ def instantiate_flow_node(
     }
     sig = inspect.signature(tpl.instantiate)
     if "instance_count" in sig.parameters and operation.get("instance_count") is not None:
-        kwargs["instance_count"] = int(operation.get("instance_count") or 1)
+        raw_cnt = operation.get("instance_count")
+        if isinstance(raw_cnt, bool):
+            raise SpecError(f"instance_count 不能为布尔值: {raw_cnt!r}", code="invalid_request")
+        try:
+            kwargs["instance_count"] = int(raw_cnt)
+        except (TypeError, ValueError) as exc:
+            raise SpecError(f"instance_count 必须是整数: {raw_cnt!r}", code="invalid_request") from exc
     if "wire_to_scheduler" in sig.parameters and operation.get("wire_to_scheduler") is not None:
         kwargs["wire_to_scheduler"] = bool(operation.get("wire_to_scheduler"))
 
@@ -297,44 +465,45 @@ def instantiate_flow_node(
 
 
 def tune_flow_node(files: dict[str, str], operation: dict[str, Any]) -> dict[str, str]:
-    _sync_custom_templates()
-    ws = Workspace.from_files(files)
-    station_id = str(operation.get("station") or "").strip()
-    if station_id not in ws.stations:
-        raise SpecError(f"工站 {station_id or '(未指定)'} 不存在", code="dangling_ref")
-    st_path = ws.station_files[station_id]
-    st_doc = yaml.safe_load(files[st_path])
-    flow_nodes = list(st_doc.get("flow_nodes") or [])
-    if not flow_nodes:
-        raise SpecError(f"工站 {station_id} 当前未挂载标准流程节点", code="invalid_request", station=station_id)
+    with _CUSTOM_LOCK:
+        _sync_custom_templates()
+        ws = Workspace.from_files(files)
+        station_id = str(operation.get("station") or "").strip()
+        if station_id not in ws.stations:
+            raise SpecError(f"工站 {station_id or '(未指定)'} 不存在", code="dangling_ref")
+        st_path = ws.station_files[station_id]
+        st_doc = yaml.safe_load(files[st_path])
+        flow_nodes = list(st_doc.get("flow_nodes") or [])
+        if not flow_nodes:
+            raise SpecError(f"工站 {station_id} 当前未挂载标准流程节点", code="invalid_request", station=station_id)
 
-    node_id = str(operation.get("node_id") or "").strip()
-    if not node_id and len(flow_nodes) == 1:
-        node_id = str(flow_nodes[0].get("id") or "")
-    target = next((n for n in flow_nodes if n.get("id") == node_id), None)
-    if target is None:
-        raise SpecError(f"工站 {station_id} 中未找到流程节点 {node_id}", code="dangling_ref", station=station_id)
-    if target.get("detached"):
-        raise SpecError(
-            f"流程节点「{target.get('label') or node_id}」已拆解为普通步骤，请在单步编辑中修改。",
-            code="flow_node_detached",
-            station=station_id,
+        node_id = str(operation.get("node_id") or "").strip()
+        if not node_id and len(flow_nodes) == 1:
+            node_id = str(flow_nodes[0].get("id") or "")
+        target = next((n for n in flow_nodes if n.get("id") == node_id), None)
+        if target is None:
+            raise SpecError(f"工站 {station_id} 中未找到流程节点 {node_id}", code="dangling_ref", station=station_id)
+        if target.get("detached"):
+            raise SpecError(
+                f"流程节点「{target.get('label') or node_id}」已拆解为普通步骤，请在单步编辑中修改。",
+                code="flow_node_detached",
+                station=station_id,
+            )
+
+        tpl = get_template(str(target.get("template") or ""))
+        if tpl is None:
+            raise SpecError(f"未知流程模板 {target.get('template')}", code="dangling_ref", station=station_id)
+
+        return tpl.rebuild_station(
+            files,
+            station_id=station_id,
+            node_id=node_id,
+            profile=operation.get("profile") if isinstance(operation.get("profile"), dict) else None,
+            params=operation.get("params") if isinstance(operation.get("params"), dict) else None,
+            hooks=operation.get("hooks") if isinstance(operation.get("hooks"), dict) else None,
+            label=operation.get("label"),
+            sync_peer=bool(operation.get("sync_peer", True)),
         )
-
-    tpl = get_template(str(target.get("template") or ""))
-    if tpl is None:
-        raise SpecError(f"未知流程模板 {target.get('template')}", code="dangling_ref", station=station_id)
-
-    return tpl.rebuild_station(
-        files,
-        station_id=station_id,
-        node_id=node_id,
-        profile=operation.get("profile") if isinstance(operation.get("profile"), dict) else None,
-        params=operation.get("params") if isinstance(operation.get("params"), dict) else None,
-        hooks=operation.get("hooks") if isinstance(operation.get("hooks"), dict) else None,
-        label=operation.get("label"),
-        sync_peer=bool(operation.get("sync_peer", True)),
-    )
 
 
 def detach_flow_node(files: dict[str, str], operation: dict[str, Any]) -> dict[str, str]:
@@ -424,6 +593,24 @@ def find_default_hand_station(ws: Workspace) -> tuple[str, bool]:
     return "", False
 
 
+def _has_real_working_steps(st_doc: dict[str, Any]) -> bool:
+    """Return True if station already contains non-placeholder working steps beyond idle/stop/fault."""
+    initial_step = int(st_doc.get("initial_step", 0))
+    fault_step = int(st_doc.get("fault_step", 999))
+    stop_step = st_doc.get("stop_step")
+    skip = {initial_step, fault_step}
+    if stop_step is not None:
+        skip.add(int(stop_step))
+    for step in st_doc.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        sno = int(step.get("step", -1))
+        if sno in skip or step.get("placeholder"):
+            continue
+        return True
+    return False
+
+
 def recommend_flow_templates_for_workspace(
     files: dict[str, str],
     prompt_text: str = "",
@@ -472,6 +659,8 @@ def recommend_flow_templates_for_workspace(
         if tid == "std.pick_place_station" and {"std.pick_pair", "std.place_pair"}.issubset(mounted):
             continue
         if tid in mounted:
+            continue
+        if tid == "std.general_work_station" and _has_real_working_steps(st_doc or {}):
             continue
 
         tpl = get_template(tid)
@@ -745,9 +934,17 @@ def _rewrite_scheduler_for_tool_rest(
 
     if 0 in step_by_no:
         s0_do = [stmt for stmt in (step_by_no[0].get("do") or []) if not (isinstance(stmt, dict) and any(str(stmt.get("set") or "").startswith(f"Port.{sid}_") for sid in inst_tool_map))]
+        s0_when = [
+            hw for hw in (step_by_no[0].get("when") or [])
+            if not (isinstance(hw, dict) and any(f"Port.{sid}_Reset" in str(hw.get("if") or "") for sid in inst_tool_map))
+        ]
         for sid in inst_tool_map:
-            s0_do.append({"set": f"Port.{sid}_Reset", "value": False})
+            s0_do.append({"if": f"Port.{sid}_ErrorID = 0", "do": [{"set": f"Port.{sid}_Reset", "value": False}]})
+            s0_when.append({"if": f"Port.{sid}_Reset AND (Port.{sid}_ErrorID = 0)", "do": [{"set": f"Port.{sid}_Reset", "value": False}]})
+            s0_when.append({"if": f"Host.Reset AND (Port.{sid}_ErrorID <> 0)", "do": [{"set": f"Port.{sid}_Reset", "value": True}]})
         step_by_no[0]["do"] = s0_do
+        if s0_when:
+            step_by_no[0]["when"] = s0_when
 
     if 999 in step_by_no:
         s999_do = [stmt for stmt in (step_by_no[999].get("do") or []) if not (isinstance(stmt, dict) and any(str(stmt.get("set") or "").startswith(f"Port.{sid}_Op") for sid in inst_tool_map))]
@@ -892,10 +1089,17 @@ def _upgrade_synthesized_tool_rest_station(
                 comp_ref = up_sigs[gen_sig]["component"]
                 up_sigs[cand_orig] = {**preserved_signals[cand_orig], "component": comp_ref}
                 up_sigs.pop(gen_sig, None)
-                if target_io is not None and dev_key in target_io:
-                    target_io[dev_key][gen_pin] = cand_orig
-                elif dev_key in (st_up.get("devices") or {}):
-                    st_up["devices"][dev_key].setdefault("io", {})[gen_pin] = cand_orig
+                if target_io is not None:
+                    for d_binds in target_io.values():
+                        if isinstance(d_binds, dict):
+                            for pk, pv in list(d_binds.items()):
+                                if pv == gen_sig:
+                                    d_binds[pk] = cand_orig
+                for d_spec in (st_up.get("devices") or {}).values():
+                    if isinstance(d_spec, dict) and isinstance(d_spec.get("io"), dict):
+                        for pk, pv in list(d_spec["io"].items()):
+                            if pv == gen_sig:
+                                d_spec["io"][pk] = cand_orig
         # Restore preserved ToolId addresses/manual_only metadata
         for sname, sspec in preserved_signals.items():
             if sname.startswith(f"{iid}_ToolId_") and sname in up_sigs:
@@ -968,6 +1172,12 @@ def auto_apply_recommended_flow_templates(
     applied: list[dict[str, Any]] = []
     for op in recommendations:
         try:
+            if op["template_id"] == "std.general_work_station":
+                ws_cur = Workspace.from_files(current)
+                st_path = ws_cur.station_files.get(str(op.get("station") or ""))
+                st_doc = yaml.safe_load(current[st_path]) if st_path and st_path in current else {}
+                if _has_real_working_steps(st_doc or {}):
+                    continue
             if op["template_id"] == "std.tool_rest_station":
                 current = _upgrade_synthesized_tool_rest_station(current, project_name, op)
             else:

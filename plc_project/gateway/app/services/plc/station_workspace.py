@@ -25,6 +25,7 @@ from plc_engine.af.station.spec import SpecError, Workspace
 ROOT = Path(__file__).resolve().parents[5] / "af-workspace"
 DEFAULT_ROOT = ROOT
 MAX_FILE_BYTES = 512_000
+MAX_FILES = 256
 _STATION_FILE = re.compile(r"^stations/[A-Za-z0-9_-]+\.yaml$")
 _lock = threading.RLock()
 _native_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="af-native")
@@ -38,8 +39,12 @@ def _now() -> str:
 def _write_record(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    with _lock:
+        try:
+            temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _version(files: dict[str, str], spec_hash: str, parent: str = "", label: str = "当前工程") -> None:
@@ -69,12 +74,18 @@ def load_version(spec_hash: str) -> dict[str, Any]:
 
 
 def _allowed(name: str) -> bool:
-    return name in {"cell.yaml", "af-driver-registry.yaml"} or bool(_STATION_FILE.fullmatch(name))
+    return (
+        name in {"cell.yaml", "af-driver-registry.yaml"}
+        or bool(_STATION_FILE.fullmatch(name))
+        or bool(re.fullmatch(r"bindings/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.yaml", name))
+    )
 
 
 def _validate_files(files: dict[str, str]) -> None:
     if not isinstance(files, dict) or not {"cell.yaml", "af-driver-registry.yaml"} <= files.keys():
         raise SpecError("请提供 cell.yaml、af-driver-registry.yaml 和工站 YAML")
+    if len(files) > MAX_FILES:
+        raise SpecError(f"工作区文件数不能超过 {MAX_FILES} 个")
     if not any(_STATION_FILE.fullmatch(name) for name in files):
         raise SpecError("至少需要一个 stations/*.yaml 文件")
     for name, content in files.items():
@@ -223,7 +234,8 @@ def _run_native(files: dict[str, str], record: dict[str, Any]) -> dict[str, Any]
     except Exception as exc:  # noqa: BLE001 - persist failed jobs for refresh recovery
         record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
     record["finished_at"] = _now()
-    _write_record(ROOT / ".studio" / "jobs" / record["job_id"] / "job.json", record)
+    with _lock:
+        _write_record(ROOT / ".studio" / "jobs" / record["job_id"] / "job.json", record)
     return record
 
 
@@ -308,6 +320,8 @@ def archive_path(job_id: str) -> Path:
     expected_root = (ROOT / ".studio" / "jobs" / job_id).resolve()
     if not path.is_relative_to(expected_root) or not path.is_file():
         raise SpecError("归档文件不存在，请重新构建")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != receipt.get("archive_sha256"):
+    with path.open("rb") as fh:
+        digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    if digest != receipt.get("archive_sha256"):
         raise SpecError("归档校验失败，请重新构建")
     return path

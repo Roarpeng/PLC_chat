@@ -71,6 +71,67 @@ uv run python tools/devctl.py down --all
 
 网关默认监听 `127.0.0.1:8000`，前端工作台默认监听 `127.0.0.1:5173`。
 
+### 1. CLI 工具（`opencontrol-cli` / `plc-cli`）
+
+`opencontrol-cli`（别名 `plc-cli`）提供与 Web 工作台同源的自动化命令行接口，通过 `AutoBridgeClient` 自动探测运行中的网关（`http://127.0.0.1:8000`），网关未启动时自动回退到进程内直接执行模式：
+
+```powershell
+cd plc_project
+uv run opencontrol-cli --help
+uv run opencontrol-cli --json project list
+uv run opencontrol-cli --json spec craft --project <PROJECT_ID> --prompt "上料气缸伸出后缩回"
+uv run opencontrol-cli --json verify preflight --project <PROJECT_ID>
+uv run opencontrol-cli --json export bundle --project <PROJECT_ID>
+uv run opencontrol-cli --json llm status
+```
+
+常用全局参数：
+- `--json` / `-j`（或环境变量 `OPENCONTROL_OUTPUT=json`）：输出结构化 JSON（`{ok, command, data}` / `{ok: false, error}`）。
+- `--mode auto|http|direct`（或 `OPENCONTROL_MODE`）：指定走 HTTP 网关或进程内直连。
+- `--gateway-url`（或 `OPENCONTROL_GATEWAY_URL`）、`--api-key`（或 `OPENCONTROL_API_KEY`）。
+- 支持 `@payload.json`（兼容 UTF-8 BOM）与 `-`（stdin）传入复杂 JSON 载荷；退出码遵循 `0` 成功、`2` 规格/门禁校验失败、`3` 需确认 `SAFETY_CRITICAL` 变更、`4` 传输或环境异常。
+
+### 2. MCP Server（`opencontrol-mcp` stdio 与 Streamable HTTP）
+
+openControl 原生暴露 **4 个只读 MCP Resource** 与 **13 个高内聚 MCP Tool**，供 AI 编程助手 / Agent 直接协同工程（严禁绕过确定性编译器直接生成 SCL/ST/XML 代码，且永不返回明文 LLM 密钥）：
+
+- **stdio 模式**（本地客户端拉起子进程）：
+  ```powershell
+  cd plc_project
+  uv run opencontrol-mcp
+  ```
+- **Streamable HTTP 模式**（随网关自动挂载于 `/mcp`）：
+  启动网关后访问 `http://127.0.0.1:8000/mcp`。
+
+MCP 客户端配置示例（stdio）：
+
+```json
+{
+  "mcpServers": {
+    "opencontrol": {
+      "command": "uv",
+      "args": ["run", "--project", "plc_project", "opencontrol-mcp"]
+    }
+  }
+}
+```
+
+- **4 个只读 Resource**：`opencontrol://catalog`、`opencontrol://llm/status`、`opencontrol://projects/{project_id}/spec`、`opencontrol://projects/{project_id}/evidence`。
+- **13 个 Tool**：`oc_project_manage`、`oc_project_import`、`oc_catalog_lookup`、`oc_craft_draft`、`oc_spec_read`、`oc_spec_patch`、`oc_template_manage`、`oc_io_and_db_bind`、`oc_hardware_binding`、`oc_simulate_replay`、`oc_engineering_audit`、`oc_export_artifact`、`oc_llm_status`。
+
+### 3. 多提供商 LLM 配置（Web 弹窗与 `~/.opencontrol`）
+
+支持 9 个预置模型提供商（`DeepSeek`、`OpenAI`、`Anthropic Claude`、`Google Gemini`、`Qwen`、`SiliconFlow`、`Ollama (keyless)`、`vLLM/LM Studio`、`Custom OpenAI Compatible`）与 4 种协议适配器（`openai_compatible`、`anthropic`、`gemini`、`ollama`）：
+
+- **Web 工作台配置**：点击顶部状态栏的 **LLM 状态胶囊** 打开模型配置弹窗，支持预置模板一键填充、模型发现（Discover Models）、连通性与 JSON 模式测试、角色绑定（`default` / `fast` / `reasoning`）及可选的内网直连开关（`allow_lan`，默认关闭并内置 SSRF 防护）。
+- **CLI 配置管理**：
+  ```powershell
+  uv run opencontrol-cli llm presets
+  uv run opencontrol-cli llm list
+  uv run opencontrol-cli llm status
+  ```
+- **凭据隔离存储**：提供商元数据保存在 `~/.opencontrol/llm_providers.json`（可通过 `OPENCONTROL_CONFIG_DIR` 覆盖）；API Key 优先写入系统凭据库（Windows Credential Manager，回退为 `0600` 权限的 `~/.opencontrol/secrets.json`）或通过 `env_var` 引用环境变量，绝不写入项目工作区或仓库目录，所有 HTTP / CLI / MCP 响应仅返回脱敏掩码（如 `sk-****xxxx`）。
+
 ## 测试
 
 在 `plc_project` 目录运行全量后端与前端测试：

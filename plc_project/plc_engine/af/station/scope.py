@@ -123,8 +123,16 @@ class Names:
         return f"02_Units/{self.unit}"
 
     @property
+    def unit_folder(self) -> str:
+        return self.group_unit
+
+    @property
     def group_em(self) -> str:
         return f"02_Units/{self.unit}/{self.em}"
+
+    @property
+    def em_folder(self) -> str:
+        return self.group_em
 
     @property
     def unit_config(self) -> str:
@@ -385,7 +393,9 @@ def relation_member(ws: Workspace, sid: str, port: str) -> str:
     """Member of the Relations block an input port reads: the output port linked to it."""
     if ws.stations[sid].reserved:
         return f"Reserved_{sid}_{port}"
-    source = next(link.source for link in ws.cell.links.values() if link.target == f"{sid}.{port}")
+    source = next((link.source for link in ws.cell.links.values() if link.target == f"{sid}.{port}"), None)
+    if source is None:
+        return f"Unlinked_{sid}_{port}"
     source_sid, source_port = source.split(".")
     return f"{source_sid}_{source_port}"
 

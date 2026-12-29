@@ -55,9 +55,20 @@ def test_codesys_preserves_af_hierarchy_and_startup_order(kuka_bundle) -> None:
 
     main = files["generated/codesys/pou/01_CentralFunctions/PRG_AF_Main.st"]
     assert "PRG_AF_Startup();" in main
+    assert "PRG_IoRead();" in main
     assert "CentralFunctions_DB();" in main
     assert "U1_ST60_CallUnit_DB();" in main
     assert "U1Em1_ST60_CallEquipment_DB();" in main
+    assert "PRG_IoWrite();" in main
+    assert (
+        main.index("PRG_IoRead()")
+        < main.index("CentralFunctions_DB()")
+        < main.index("U1_ST60_CallUnit_DB()")
+        < main.index("U1Em1_ST60_CallEquipment_DB()")
+        < main.index("PRG_IoWrite()")
+    )
+    assert bundle["manifest"]["verification"]["ironplc"]["scope"] == "helpers_only"
+    assert bundle["manifest"]["verification"]["full_st_static"]["passed"] is True
 
 
 def test_codesys_strips_all_siemens_constructs(kuka_bundle) -> None:
@@ -102,7 +113,7 @@ def test_codesys_tc6_xml_is_valid_with_af_structure(kuka_bundle) -> None:
     }
     assert "UDT_AF_Alarm" in duts
     assert "ST_U1Em1_ST60_HmiInterface_Dock" in duts
-    assert {"PRG_AF_Main", "PRG_AF_Startup", "IoMapping", "U1Em1_ST60_Sequence"} <= pous
+    assert {"PRG_AF_Main", "PRG_AF_Startup", "PRG_IoRead", "PRG_IoWrite", "U1Em1_ST60_Sequence"} <= pous
     assert {"GVL_IO", "GVL_AF_Instances", "IoImage", "Units", "DB_Host"} <= gvls
     assert "projectstructure" in xml_text
     assert "qualified_only" in xml_text
@@ -142,11 +153,14 @@ def test_io_address_normalization_and_isolation() -> None:
     ws = Workspace.from_files(files)
     bundle = codesys.compile_workspace(ws)
     gvl_io = bundle["files"]["generated/codesys/gvl/00_Global/GVL_IO.st"]
-    io_map = bundle["files"]["generated/codesys/pou/00_Global/IoMapping.st"]
+    io_read = bundle["files"]["generated/codesys/pou/00_Global/PRG_IoRead.st"]
+    io_write = bundle["files"]["generated/codesys/pou/00_Global/PRG_IoWrite.st"]
     assert "AT %IX0.0 : BOOL;" in gvl_io
     assert "AT %QX0.0 : BOOL;" in gvl_io
-    assert "IoImage.In." in io_map
-    assert "GVL_IO." in io_map
+    assert "IoImage.In." in io_read and "GVL_IO." in io_read
+    assert "IoImage.Out." not in io_read
+    assert "GVL_IO." in io_write and "IoImage.Out." in io_write
+    assert "IoImage.In." not in io_write
 
 
 @pytest.mark.parametrize("alias", ["codesys", "codesys_v3", "codesys_v35"])

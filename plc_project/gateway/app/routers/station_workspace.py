@@ -1,16 +1,18 @@
 """AF workspace editor, deterministic preview, and native V19 build jobs."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from gateway.app.config import get_settings
 from gateway.app.services.plc import blueprint_docs, blueprint_evidence, method_cases, resource_review,coordination
 from gateway.app.services.plc import blueprint_nl
 from gateway.app.services.plc import blueprint_projects as bp
 from gateway.app.services.plc import flow_template_service
+from gateway.app.services.plc import semantic_diff
 from gateway.app.services.plc import station_workspace as svc
 from plc_engine.af.methods.library import Case
 from plc_engine.af.station.spec import SpecError
@@ -25,6 +27,9 @@ class FilesIn(BaseModel):
 class SaveIn(FilesIn):
     expected_hash: str
     label: str = "保存工艺修改"
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
 
 
 class NativeIn(BaseModel):
@@ -38,6 +43,12 @@ class ProposalIn(FilesIn):
     step: int
     prompt: str = Field(default="", max_length=4000)
     changes: dict[str, Any] | None = None
+
+
+class ApplyProposalIn(BaseModel):
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
 
 
 class ReplayIn(FilesIn):
@@ -71,8 +82,39 @@ def preview(body: FilesIn) -> dict[str, Any]:
 
 @router.post("/save")
 def save(body: SaveIn) -> dict[str, Any]:
+    import json
+
     try:
-        return _response(svc.save(body.files, body.expected_hash, body.label))
+        old_files = svc.read_workspace().get("files") or {}
+        safety_risk: dict[str, Any] | None = None
+        if old_files and "cell.yaml" in old_files:
+            preview_res = svc.preview(body.files)
+            graph_diff = bp._compute_graph_diff(old_files, body.files, preview_res)
+            risk = semantic_diff.classify_graph_diff(old_files, body.files, graph_diff)
+            if risk.get("requires_second_confirmation"):
+                if not body.confirm_safety:
+                    raise SpecError(
+                        "该变更属于 SAFETY_CRITICAL 安全关键变更，需人工显式二次确认（confirm_safety=true）后方可保存。",
+                        code="safety_confirmation_required",
+                    )
+                safety_risk = risk
+        res = svc.save(body.files, body.expected_hash, body.label)
+        if safety_risk is not None:
+            ticket = semantic_diff.build_safety_audit_ticket(
+                "af-workspace",
+                "direct_save",
+                body.expected_hash,
+                str(res.get("spec_hash") or ""),
+                safety_risk,
+                confirmed_by=body.confirmed_by,
+                reason=body.safety_ack_reason,
+            )
+            audit_path = svc.ROOT / "audit" / "safety_confirmations.jsonl"
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            with audit_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(ticket, ensure_ascii=False) + "\n")
+            res = {**res, "safety_audit_ticket": ticket}
+        return _response(res)
     except (SpecError, ValueError) as exc:
         status = 409 if "其他修改" in str(exc) else 422
         raise HTTPException(status_code=status, detail=str(exc)) from exc
@@ -81,6 +123,13 @@ def save(body: SaveIn) -> dict[str, Any]:
 @router.post("/native")
 def native(body: NativeIn) -> dict[str, Any]:
     try:
+        current = svc.read_workspace()
+        preview_info = svc.preview(current["files"])
+        blockers = bp._release_blockers(preview_info)
+        if blockers:
+            raise SpecError("、".join(blockers), code="release_blocked")
+        if body.expected_source and body.expected_source != preview_info.get("source_sha256"):
+            raise SpecError("驱动或生成源码在审查后发生变化，请重新核对版本。", code="source_mismatch")
         return _response(svc.start_native(body.expected_hash))
     except (SpecError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -318,6 +367,42 @@ def importable_blueprint_projects() -> dict[str, Any]:
     return _response({"projects": bp.importable_projects()})
 
 
+@router.get("/projects/trash")
+def list_trashed_blueprint_projects() -> dict[str, Any]:
+    return _response({"projects": bp.list_trashed_projects()})
+
+
+class ConvertStationIn(BaseModel):
+    station_name: str = Field(default="", max_length=60)
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
+
+
+@router.post("/projects/{project_id}/imported-objects/{block_name}/convert-station")
+def convert_imported_object_to_station(
+    project_id: str,
+    block_name: str,
+    body: ConvertStationIn | None = None,
+) -> dict[str, Any]:
+    try:
+        return _response(
+            bp.convert_imported_object_to_station(
+                project_id,
+                block_name,
+                station_name=body.station_name if body else "",
+                confirm_safety=bool(body.confirm_safety) if body else False,
+                safety_ack_reason=body.safety_ack_reason if body else "",
+                confirmed_by=body.confirmed_by if body else "",
+            )
+        )
+    except SpecError as exc:
+        code = getattr(exc, "code", "")
+        if not code and exc.diagnostics:
+            code = str(exc.diagnostics[0].get("code") or "")
+        raise _blueprint_error(exc, 404 if code in {"not_found", "missing_project"} else 422) from exc
+
+
 @router.post("/projects")
 def create_blueprint_project(body: ProjectIn) -> dict[str, Any]:
     try:
@@ -499,9 +584,21 @@ def get_blueprint_proposal(project_id: str, conversation_id: str, proposal_id: s
 
 
 @router.post("/projects/{project_id}/proposals/{conversation_id}/{proposal_id}/apply")
-def apply_blueprint_proposal(project_id: str, conversation_id: str, proposal_id: str) -> dict[str, Any]:
+def apply_blueprint_proposal(
+    project_id: str,
+    conversation_id: str,
+    proposal_id: str,
+    body: ApplyProposalIn | None = None,
+) -> dict[str, Any]:
     try:
-        result = bp.apply(project_id, conversation_id, proposal_id)
+        result = bp.apply(
+            project_id,
+            conversation_id,
+            proposal_id,
+            confirm_safety=bool(body.confirm_safety) if body else False,
+            safety_ack_reason=body.safety_ack_reason if body else "",
+            confirmed_by=body.confirmed_by if body else "",
+        )
         if result["state"] == "conflict":
             raise HTTPException(status_code=409, detail=result)
         return _response(result)
@@ -555,7 +652,33 @@ class TargetProbeIn(BaseModel):
     kind: str
     station: str = ""
     step: int = 0
+    station_pair: list[str] | None = None
     samples: list[dict[str, Any]] = Field(default_factory=list, max_length=64)
+
+
+@router.get("/projects/{project_id}/targets/probe/status")
+def target_probe_status(project_id: str, spec_hash: str = "") -> dict[str, Any]:
+    from plc_engine.targets import iron, projection
+
+    try:
+        status = iron.iron_status()
+        files = bp.version(project_id, spec_hash)["files"] if spec_hash else (bp.read_project(project_id).get("files") or {})
+        targets: list[dict[str, Any]] = []
+        if files and files.get("cell.yaml"):
+            model = projection.project(files)
+            targets = iron.list_probe_targets(model)
+        return _response({
+            **status,
+            "iron_available": status["available"],
+            "iron": status,
+            "probe_targets": targets,
+            "targets": targets,
+        })
+    except (ValueError, TypeError, KeyError, SpecError) as exc:
+        code = getattr(exc, "code", "")
+        if not code and isinstance(exc, SpecError) and exc.diagnostics:
+            code = str(exc.diagnostics[0].get("code") or "")
+        raise _blueprint_error(exc, 404 if code == "missing_project" else 422) from exc
 
 
 @router.post("/projects/{project_id}/targets/probe")
@@ -576,7 +699,8 @@ def run_target(project_id: str, body: TargetProbeIn) -> dict:
             starts = (
                 [s["start"] for s in body.samples] if body.samples else ([True] * 14 + [False]) * 2
             )
-            result = iron.handshake(model, starts)
+            pair = tuple(body.station_pair) if body.station_pair and len(body.station_pair) == 2 else None
+            result = iron.handshake(model, starts, station_pair=pair)
             result["protocol_checks"] = traces.scenarios(model)
         else:
             raise SpecError("未支持此离线试验")
@@ -679,6 +803,17 @@ def review_methods(project_id: str, body: MethodReviewIn) -> dict[str, Any]:
         raise _blueprint_error(exc, 422) from exc
 
 
+@router.delete("/projects/{project_id}/methods/{method_id}")
+def archive_project_method(project_id: str, method_id: str, version: int | None = None) -> dict[str, Any]:
+    try:
+        return _response(method_cases.archive_method(project_id, method_id, version=version))
+    except SpecError as exc:
+        code = getattr(exc, "code", "")
+        if not code and exc.diagnostics:
+            code = str(exc.diagnostics[0].get("code") or "")
+        raise _blueprint_error(exc, 404 if code in {"not_found", "missing_project"} else 422) from exc
+
+
 @router.post("/projects/{project_id}/replay")
 def replay_blueprint(project_id: str, body: BlueprintReplayIn) -> dict[str, Any]:
     try:
@@ -776,11 +911,17 @@ class IoBindingsApplyIn(BaseModel):
     bindings: list[dict[str, Any]] = Field(default_factory=list)
     allow_manual: bool = False
     label: str = "应用实体 IO 绑定"
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
 
 
 class HostCommApplyIn(BaseModel):
     items: list[dict[str, Any]] = Field(default_factory=list)
     label: str = "同步上位机通信表"
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
 
 
 @router.get("/projects/{project_id}/documents")
@@ -798,7 +939,22 @@ def upload_blueprint_document(
     doc_kind: str = Form("auto"),
 ) -> dict[str, Any]:
     try:
-        data = file.file.read()
+        max_mb = max(1, int(get_settings().plc_upload_max_mb))
+        max_bytes = max_mb * 1024 * 1024
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = file.file.read(min(1024 * 1024, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"上传文件超过大小上限（{max_mb} MB）",
+                )
+            chunks.append(chunk)
+        data = b"".join(chunks)
         result = blueprint_docs.upload_document(project_id, file.filename or "upload", data, doc_kind=doc_kind)
         # IO 表解析完就自动绑定，不用人再去点推荐和采纳。绑定出问题不影响已经上传的资料，把原因带回页面。
         if (result.get("parsed") or {}).get("io_entries"):
@@ -836,6 +992,9 @@ def apply_blueprint_io_bindings(project_id: str, body: IoBindingsApplyIn) -> dic
                 body.bindings,
                 allow_manual=body.allow_manual,
                 label=body.label,
+                confirm_safety=body.confirm_safety,
+                safety_ack_reason=body.safety_ack_reason,
+                confirmed_by=body.confirmed_by,
             )
         )
     except SpecError as exc:
@@ -859,7 +1018,44 @@ def auto_bind_blueprint_io_bindings(project_id: str, body: IoBindingsAutoIn | No
 @router.post("/projects/{project_id}/host-comm/apply")
 def apply_blueprint_host_comm(project_id: str, body: HostCommApplyIn) -> dict[str, Any]:
     try:
-        return _response(bp.apply_host_comm_to_project(project_id, body.items, label=body.label))
+        return _response(
+            bp.apply_host_comm_to_project(
+                project_id,
+                body.items,
+                label=body.label,
+                confirm_safety=body.confirm_safety,
+                safety_ack_reason=body.safety_ack_reason,
+                confirmed_by=body.confirmed_by,
+            )
+        )
+    except SpecError as exc:
+        raise _blueprint_error(exc, 422) from exc
+
+
+class DbBlocksBindIn(BaseModel):
+    db_blocks: list[dict[str, Any]] = Field(default_factory=list)
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    label: str = "绑定外部数据块"
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
+
+
+@router.post("/projects/{project_id}/db-blocks/bind")
+def bind_blueprint_db_blocks(project_id: str, body: DbBlocksBindIn | None = None) -> dict[str, Any]:
+    try:
+        payload = body or DbBlocksBindIn()
+        blocks = payload.db_blocks or payload.items
+        return _response(
+            bp.bind_db_blocks_to_project(
+                project_id,
+                blocks,
+                label=payload.label,
+                confirm_safety=payload.confirm_safety,
+                safety_ack_reason=payload.safety_ack_reason,
+                confirmed_by=payload.confirmed_by,
+            )
+        )
     except SpecError as exc:
         raise _blueprint_error(exc, 422) from exc
 
@@ -882,6 +1078,9 @@ class BlueprintGenerateIn(BaseModel):
     allow_partial_intake: bool = False
     assumptions: list[dict[str, Any]] | None = None
     label: str = "自然语言生成蓝图"
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
 
 
 class IntakeDraftPatchIn(BaseModel):
@@ -901,10 +1100,32 @@ class SuggestNodesIn(BaseModel):
 class IntakeTurnIn(BaseModel):
     message: str = Field(default="", max_length=6000)
     selected_options: dict[str, str] = Field(default_factory=dict)
+    use_llm: bool = True
+    require_llm: bool = True
+
+
+class AssumptionUpdateItem(BaseModel):
+    id: str
+    status: Literal["confirmed", "rejected"] = "confirmed"
+    value: Any = None
 
 
 class AssumptionsAckIn(BaseModel):
     ids: list[str] = Field(default_factory=list)
+    status: Literal["confirmed", "rejected"] = "confirmed"
+    updates: dict[str, Any] = Field(default_factory=dict)
+    items: list[AssumptionUpdateItem] = Field(default_factory=list)
+    value: Any = None
+
+
+class CommitCraftDraftIn(BaseModel):
+    label: str = "白板确定生成蓝图"
+    auto_bind_io: bool = True
+    use_llm: bool = False
+    assumptions: list[dict[str, Any]] | None = None
+    confirm_safety: bool = False
+    safety_ack_reason: str = Field(default="", max_length=500)
+    confirmed_by: str = Field(default="", max_length=120)
 
 
 @router.get("/projects/{project_id}/blueprint/intake")
@@ -918,7 +1139,15 @@ def get_blueprint_intake(project_id: str) -> dict[str, Any]:
 @router.post("/projects/{project_id}/blueprint/intake/turn")
 def turn_blueprint_intake(project_id: str, body: IntakeTurnIn) -> dict[str, Any]:
     try:
-        return _response(bp.intake_turn(project_id, body.message, selected_options=body.selected_options))
+        return _response(
+            bp.intake_turn(
+                project_id,
+                body.message,
+                selected_options=body.selected_options,
+                use_llm=body.use_llm,
+                require_llm=body.require_llm,
+            )
+        )
     except SpecError as exc:
         raise _blueprint_error(exc, 422) from exc
 
@@ -956,9 +1185,24 @@ def suggest_blueprint_intake_nodes(project_id: str, body: SuggestNodesIn) -> dic
 
 
 @router.post("/projects/{project_id}/blueprint/intake/commit-draft")
-def commit_blueprint_intake_draft(project_id: str) -> dict[str, Any]:
+def commit_blueprint_intake_draft(
+    project_id: str,
+    body: CommitCraftDraftIn | None = None,
+) -> dict[str, Any]:
     try:
-        return _response(bp.commit_craft_draft(project_id))
+        opts = body or CommitCraftDraftIn()
+        return _response(
+            bp.commit_craft_draft(
+                project_id,
+                label=opts.label,
+                auto_bind_io=opts.auto_bind_io,
+                use_llm=opts.use_llm,
+                assumptions=opts.assumptions,
+                confirm_safety=opts.confirm_safety,
+                safety_ack_reason=opts.safety_ack_reason,
+                confirmed_by=opts.confirmed_by,
+            )
+        )
     except SpecError as exc:
         raise _blueprint_error(exc, 422) from exc
 
@@ -989,9 +1233,21 @@ def download_blueprint_codesys(project_id: str):
 @router.post("/projects/{project_id}/assumptions/ack")
 def ack_blueprint_assumptions(project_id: str, body: AssumptionsAckIn) -> dict[str, Any]:
     try:
-        return _response(bp.acknowledge_assumptions(project_id, body.ids))
+        return _response(
+            bp.acknowledge_assumptions(
+                project_id,
+                body.ids,
+                status=body.status,
+                updates=body.updates,
+                items=[item.model_dump() for item in body.items],
+                value=body.value,
+            )
+        )
     except SpecError as exc:
-        raise _blueprint_error(exc, 404) from exc
+        code = getattr(exc, "code", "")
+        if not code and exc.diagnostics:
+            code = str(exc.diagnostics[0].get("code") or "")
+        raise _blueprint_error(exc, 404 if code == "missing_project" else 422) from exc
 
 
 @router.post("/projects/{project_id}/blueprint/analyze")
@@ -1026,6 +1282,9 @@ def generate_blueprint_craft(project_id: str, body: BlueprintGenerateIn) -> dict
                 allow_partial_intake=body.allow_partial_intake,
                 assumptions=body.assumptions,
                 label=body.label,
+                confirm_safety=body.confirm_safety,
+                safety_ack_reason=body.safety_ack_reason,
+                confirmed_by=body.confirmed_by,
             )
         )
     except SpecError as exc:

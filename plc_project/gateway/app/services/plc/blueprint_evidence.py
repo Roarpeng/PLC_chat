@@ -21,6 +21,31 @@ class Decision(BaseModel):
     save: bool = False
 
 
+def _station_capability_warning(ws: Workspace, events: list[service.Event]) -> str | None:
+    """Warn when a station referenced by pause/resume events lacks explicit hold/suspend step support."""
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for ev in events:
+        sid = ev.instance
+        if sid in seen:
+            continue
+        seen.add(sid)
+        st = ws.stations.get(sid)
+        if st is None:
+            continue
+        has_hook = st.hold_step is not None or st.suspend_step is not None
+        has_resume_logic = any(
+            any(tok in (s.name or "") for tok in ("暂停", "保持", "挂起", "续作", "断点"))
+            or any(tok in (s.wait or "") for tok in ("Hold", "Suspend", "SwapDone"))
+            for s in st.steps
+        ) or any("SWAP_NOW" in seq_name for seq_name in st.sequences)
+        if not has_hook and not has_resume_logic:
+            warnings.append(
+                f"工站 {st.name or sid}（{sid}）未声明 hold_step / suspend_step 暂停续作步序支持，请确认控制器是否允许在此工站中断续作"
+            )
+    return "；".join(warnings) if warnings else None
+
+
 def review(pid, body: Decision):
     with bp._project_lock(pid):
         root = bp._root(pid)
@@ -39,11 +64,13 @@ def review(pid, body: Decision):
                 str(s.step) for s in station.steps
             }:
                 raise SpecError(f"事件 {i} 的恢复点必须填写 {station.name} 的实际步号")
+        capability_warning = _station_capability_warning(ws, body.events)
         result = {
             **body.model_dump(exclude={"save"}),
             "project_id": pid,
             "method": rule["ref"],
             "locked": refs is not None,
+            "station_capability_warning": capability_warning,
             **service.evaluate(body.events),
         }
         if body.save:
@@ -118,6 +145,57 @@ def _step_objects(ws):
     return refs
 
 
+def _requirement_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for part in re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}", text or ""):
+        low = part.lower()
+        tokens.add(low)
+        if re.fullmatch(r"[\u4e00-\u9fff]+", part) and len(part) > 2:
+            # Split longer CJK phrases into 2-char bigrams for robust matching
+            for idx in range(len(part) - 1):
+                tokens.add(part[idx : idx + 2])
+    return tokens
+
+
+def _match_requirement_refs(sentence: str, refs: list[dict]) -> list[dict]:
+    s_clean = sentence.strip()
+    s_tokens = _requirement_tokens(s_clean)
+    matched: list[dict] = []
+    for r in refs:
+        quote = str(r.get("quote") or "").strip()
+        if quote and (quote in s_clean or s_clean in quote):
+            matched.append({**r, "match_basis": "exact_quote", "match_score": 1.0})
+            continue
+        clauses = [c.strip() for c in re.split(r"[|｜,，、/]+", quote) if len(c.strip()) >= 2]
+        if any(c in s_clean for c in clauses):
+            matched.append({**r, "match_basis": "clause", "match_score": 0.85})
+            continue
+        ref_parts = [
+            quote,
+            str(r.get("caption") or ""),
+            str(r.get("name") or ""),
+            str(r.get("station") or ""),
+        ]
+        for obj in r.get("objects") or []:
+            ref_parts.append(str(obj.get("ref") or ""))
+            ref_parts.append(str(obj.get("provider") or ""))
+        r_tokens = _requirement_tokens(" ".join(ref_parts))
+        overlap = s_tokens & r_tokens
+        station_hit = bool(
+            (r.get("station") and r["station"].lower() in s_clean.lower())
+            or (r.get("name") and len(r["name"]) >= 2 and r["name"] in s_clean)
+        )
+        if len(overlap) >= 2 or (station_hit and len(overlap) >= 1):
+            score = round(min(0.8, 0.35 + 0.15 * len(overlap) + (0.15 if station_hit else 0.0)), 3)
+            matched.append({
+                **r,
+                "match_basis": "keyword_station_device",
+                "match_score": score,
+                "matched_tokens": sorted(overlap)[:6],
+            })
+    return matched
+
+
 def evidence(pid, spec):
     root = bp._root(pid)
     ver = bp.version(pid, spec)
@@ -164,7 +242,8 @@ def evidence(pid, spec):
     ]
     rows = []
     for turn in (origin or {}).get("turns", []):
-        for sentence in re.split(r"[。！？；\n]+", turn["content"]):
+        content = str(turn.get("content") or "")
+        for sentence in re.split(r"[。！？；\n]+", content):
             if not sentence.strip():
                 continue
             rows.append(
@@ -172,9 +251,7 @@ def evidence(pid, spec):
                     "text": sentence,
                     "choices": turn.get("selected_options", {}),
                     "questions": turn.get("questions", {}),
-                    "matches": [
-                        r for r in refs if r["quote"] in sentence or sentence in r["quote"]
-                    ],
+                    "matches": _match_requirement_refs(sentence, refs),
                 }
             )
     from .resource_review import records as resource_records
@@ -244,10 +321,44 @@ def evidence(pid, spec):
                         },
                     }
                 )
+    unbound_signals = [k for k, s in ws.cell.signals.items() if not s.address]
+    res_reviews = resource_records(root, spec)
+    critical_trials = [t for t in trials if t.get("critical_omission")]
+    trial_warnings = [
+        {
+            "trial_id": t.get("id"),
+            "phase": t.get("phase"),
+            "observer": t.get("observer"),
+            "finding": t.get("finding"),
+            "severity": "blocker",
+            "message": f"试运行（{t.get('phase')}）记录严重遗漏：{t.get('finding')}，必须复核并重测",
+        }
+        for t in critical_trials
+    ]
+    dynamic_pending: list[str] = []
+    if critical_trials:
+        dynamic_pending.append(f"存在 {len(critical_trials)} 条严重遗漏试运行记录，需复核重测")
+    if not any(t.get("phase") == "handover" and not t.get("critical_omission") for t in trials):
+        dynamic_pending.append("独立交接")
+    if unbound_signals:
+        dynamic_pending.append(f"待绑定 {len(unbound_signals)} 个物理 IO 点位")
+    if not any(b.get("state") == "done" and (b.get("receipt") or {}).get("ok") for b in builds):
+        dynamic_pending.append("PLC 现场验证")
+    if not replay_index:
+        dynamic_pending.append("整机回放轨迹核验")
+    if not decisions:
+        dynamic_pending.append("中断与续作归属核对")
+    if ws.coordination and not res_reviews:
+        dynamic_pending.append("共享资源冲突与断点复核")
+    if not any(r.get("candidate_spec_hash") for r in replay_index) and not builds:
+        dynamic_pending.append("西门子与第二目标的运行轨迹对照")
+
     return {
         "project_id": pid,
         "trials": trials,
-        "resource_reviews":resource_records(root,spec),
+        "trial_warnings": trial_warnings,
+        "has_critical_omission": bool(critical_trials),
+        "resource_reviews": res_reviews,
         "replays": replay_index,
         "changes": changes,
         "spec_hash": spec,
@@ -260,8 +371,8 @@ def evidence(pid, spec):
         "quotes": refs,
         "origin": (origin or {}).get("spec_hash"),
         "builds": builds,
-        "unbound": [k for k, s in ws.cell.signals.items() if not s.address],
-        "pending": ["独立交接", "PLC 现场验证", "西门子与第二目标的运行轨迹对照"],
+        "unbound": unbound_signals,
+        "pending": dynamic_pending,
     }
 
 

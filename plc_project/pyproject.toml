@@ -16,6 +16,7 @@ dependencies = [
   "defusedxml>=0.7.1",
   "PyYAML>=6.0.2",
   "openpyxl>=3.1.5",
+  "mcp>=2.0.0",
 ]
 
 [project.optional-dependencies]
@@ -47,6 +48,7 @@ pdf = [
 
 [project.scripts]
 opencontrol-cli = "agents.plc.tia_cli:main"
+opencontrol-mcp = "agents.plc.mcp_server:main"
 opencontrol-gateway = "gateway.app.main:run"
 plc-cli = "agents.plc.tia_cli:main"
 plc-gateway = "gateway.app.main:run"

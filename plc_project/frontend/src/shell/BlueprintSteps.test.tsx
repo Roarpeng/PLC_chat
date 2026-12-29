@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { BlueprintStepBinding } from "./BlueprintStepBinding";
+import { BlueprintStepBinding, saveBindingDrafts } from "./BlueprintStepBinding";
 import { BlueprintStepDelivery } from "./BlueprintStepDelivery";
 import { BlueprintStepIntake } from "./BlueprintStepIntake";
 import type {
@@ -423,7 +423,23 @@ describe("4-Step Workbench Components (Step 1 Intake, Step 3 Binding, Step 4 Del
     expect(html.match(/4\/4 已绑定/g)).toHaveLength(2);
     expect(html).not.toContain("逻辑 IO 待绑定");
     expect(html).toContain("生成博途 V19 工程 (.zap19)");
+    expect(html).toContain("导出 CODESYS V3.5 (L1)");
+    expect(html).toContain("硬件与平台绑定");
+    expect(html).toContain("硬件 Fit Gate");
     expect(html).toContain("资源与恢复");
     expect(html).toContain("设备能力");
+  });
+
+  it("preserves unsaved IO binding drafts when onApplyBindings returns false (H-G4)", async () => {
+    const clearDrafts = vi.fn();
+    const pending = [{ signal: "ST01_Sig", address: "%I0.0", tag_name: "SigA" }];
+
+    const failed = await saveBindingDrafts(pending, false, vi.fn(async () => false), clearDrafts);
+    expect(failed).toBe(false);
+    expect(clearDrafts).not.toHaveBeenCalled();
+
+    const succeeded = await saveBindingDrafts(pending, false, vi.fn(async () => true), clearDrafts);
+    expect(succeeded).toBe(true);
+    expect(clearDrafts).toHaveBeenCalledTimes(1);
   });
 });

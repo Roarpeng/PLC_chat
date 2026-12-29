@@ -116,6 +116,20 @@ def test_receipt_bound_to_the_reviewed_source(catalog, monkeypatch):
 
     p = bp.create_project("校验交付", source="kuka")
     pid = p["project_id"]
+    bp.save_hardware_profile(
+        pid,
+        {
+            "controller_model_id": "siemens_s7_1511",
+            "profile_name": "S7-1511",
+            "safety_channels": [
+                {
+                    "logical_signal": "Safety.EStopOk",
+                    "channel_type": "HARDWIRED_SAFETY_RELAY",
+                    "physical_address": "%I0.0",
+                }
+            ],
+        },
+    )
     monkeypatch.setattr(
         native,
         "build",
@@ -194,6 +208,6 @@ def test_missing_negated_feedback_cannot_release_a_wait(missing):
     for _ in range(7):
         scan = runner.scan(status=missing, dt_ms=100)
         assert scan.step == 205 and scan.condition["observed"] is None
-    for _ in range(3):
+    for _ in range(4):
         scan = runner.scan(status={"Dock[2].ToolPresent": False}, dt_ms=100)
     assert runner.step == 206

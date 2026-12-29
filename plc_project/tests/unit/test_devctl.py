@@ -47,3 +47,53 @@ def test_stopping_a_stale_record_drops_it_without_killing(monkeypatch, tmp_path)
     assert devctl.cmd_down("web") == 0
     assert killed == [5676]
     assert "web" not in devctl.load_state()
+
+
+def test_tcp_health_probe_enforces_loopback_and_allows_local_socket():
+    import socket
+
+    ok, detail = devctl.probe_health("tcp:192.168.1.50:80")
+    assert ok is False
+    assert "loopback" in detail
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        ok_local, detail_local = devctl.probe_health(f"tcp:{port}")
+        assert ok_local is True
+        assert "TCP" in detail_local
+
+
+def test_down_all_exit_code_and_posix_start_new_session(monkeypatch, tmp_path):
+    monkeypatch.setattr(devctl, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(devctl, "STATE_FILE", tmp_path / "state.json")
+    devctl.save_state({"a": {"pid": 1}, "b": {"pid": 2}})
+
+    stopped = []
+
+    def fake_down(name: str) -> int:
+        stopped.append(name)
+        return 1 if name == "a" else 0
+
+    monkeypatch.setattr(devctl, "cmd_down", fake_down)
+    assert devctl.main(["devctl.py", "down", "--all"]) == 1
+    assert stopped == ["a", "b"]
+
+    # When all succeed, exit code is 0
+    monkeypatch.setattr(devctl, "cmd_down", lambda _n: 0)
+    assert devctl.main(["devctl.py", "down", "--all"]) == 0
+
+    # On POSIX, cmd_up passes start_new_session=True
+    popen_calls = []
+
+    class _FakeProc:
+        pid = 12345
+
+    monkeypatch.setattr(devctl.sys, "platform", "linux")
+    monkeypatch.setattr(devctl, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(devctl, "load_services", lambda: {"svc": {"start": "python -V", "cwd": "."}})
+    monkeypatch.setattr(devctl, "alive", lambda *_a, **_kw: False)
+    monkeypatch.setattr(devctl.subprocess, "Popen", lambda argv, **kw: popen_calls.append(kw) or _FakeProc())
+    assert devctl.cmd_up("svc") == 0
+    assert popen_calls[0]["start_new_session"] is True

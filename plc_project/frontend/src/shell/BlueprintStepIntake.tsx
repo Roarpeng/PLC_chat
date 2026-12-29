@@ -113,6 +113,11 @@ export interface BlueprintStepIntakeProps {
   onGoStep: (step: "blueprint" | "binding") => void;
   onSkipToBuilder?: () => void;
   onDraftCommitted?: (specHash: string) => Promise<void> | void;
+  onIntakeSessionChange?: (session: IntakeSession) => void;
+  onError?: (message: string) => void;
+  error?: string;
+  confirmedRule?: string;
+  onConfirmRule?: (rule: string) => void;
   /** 工作台模式下对话由右侧 Chat 栏承载，左侧仅保留结构预览、生成按钮与资料池。 */
   chatDocked?: boolean;
   autoApplyFlowTemplates?: boolean;
@@ -142,6 +147,11 @@ export function BlueprintStepIntake({
   onGoStep,
   onSkipToBuilder,
   onDraftCommitted,
+  onIntakeSessionChange,
+  onError,
+  error: externalError,
+  confirmedRule: controlledConfirmedRule,
+  onConfirmRule,
   chatDocked = false,
   autoApplyFlowTemplates = true,
   onAutoApplyFlowTemplatesChange,
@@ -149,6 +159,7 @@ export function BlueprintStepIntake({
   const [docKind, setDocKind] = useState<DocKind>("auto");
   const [dragOver, setDragOver] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [inlineError, setInlineError] = useState("");
   const [localDraftSession, setLocalDraftSession] = useState<IntakeSession | null>(null);
   const effectiveSession = localDraftSession && localDraftSession.session_id === intakeSession?.session_id
     ? localDraftSession
@@ -168,11 +179,14 @@ export function BlueprintStepIntake({
   const interviewMode = Boolean(onIntakeTurn || intakeSession);
   const blockingGaps = intakeSession?.blocking_gaps ?? [];
   const assumptions = intakeSession?.assumptions ?? [];
-  const [confirmedRule,confirmRule]=useState("");
-  const activeRule=analysis?.coordination?JSON.stringify(analysis.coordination):"";
+  const [localConfirmedRule, setLocalConfirmedRule] = useState("");
+  const confirmedRule = controlledConfirmedRule ?? localConfirmedRule;
+  const confirmRule = onConfirmRule ?? setLocalConfirmedRule;
+  const activeRule = analysis?.coordination ? JSON.stringify(analysis.coordination) : "";
+  const shownError = inlineError || externalError || "";
   const canGenerate = interviewMode
-    ? !llmUnconfigured && !prompt.trim() && Boolean(intakeSession?.ready_to_generate) && blockingGaps.length === 0
-    : !llmUnconfigured && Boolean(prompt.trim());
+    ? !prompt.trim() && Boolean(intakeSession?.ready_to_generate) && blockingGaps.length === 0
+    : Boolean(prompt.trim());
 
   const ioCount = facts?.io_entries?.length ?? 0;
   const hostCount = facts?.host_comm?.length ?? 0;
@@ -227,18 +241,21 @@ export function BlueprintStepIntake({
           </div>
         )}
 
-        {!chatDocked && llmUnconfigured && (
-          <div className="bp-llm-guide" role="alert" style={{ margin: "0 0 10px" }}>
+        {llmUnconfigured && (
+          <div className="bp-llm-guide" role="status" style={{ margin: "0 0 10px" }}>
             <div className="bp-llm-guide__head">
-              <strong>连接模型后即可分析工艺</strong>
+              <strong>
+                <span className="bp-pill bp-pill--accent" style={{ marginRight: 8 }}>离线规则模式</span>
+                已启用本地确定性工艺引擎（连接模型后即可分析工艺语义增强，离线也可直接梳理并生成蓝图）
+              </strong>
               {onRefreshLlm && (
                 <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => void onRefreshLlm()}>
                   重新检测
                 </button>
               )}
             </div>
-            <details className="bp-muted"><summary>查看模型配置</summary>
-              {llmStatus?.reason || "请设置环境变量 DEEPSEEK_API_KEY 或 PLC_LLM_BASE_URL / PLC_LLM_API_KEY / PLC_LLM_MODEL。"}
+            <details className="bp-muted"><summary>可选：配置外部 LLM</summary>
+              {llmStatus?.reason || "设置环境变量 DEEPSEEK_API_KEY 或 PLC_LLM_BASE_URL / PLC_LLM_API_KEY / PLC_LLM_MODEL 后可启用 AI 语义增强。"}
             </details>
           </div>
         )}
@@ -259,13 +276,32 @@ export function BlueprintStepIntake({
           </div>
         )}
 
+        {shownError && (
+          <div className="bp-error" role="alert" style={{ marginBottom: 10 }}>
+            <div className="bp-error__main">
+              <span>{shownError}</span>
+              <button type="button" onClick={() => setInlineError("")} aria-label="关闭错误">
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
         {effectiveSession?.craft_draft && (
           <CraftDraftBoard
             projectId={effectiveSession.project_id}
             draft={effectiveSession.craft_draft}
             busy={busy}
-            onSessionChange={(next) => setLocalDraftSession(next)}
+            onSessionChange={(next) => {
+              setInlineError("");
+              setLocalDraftSession(next);
+              onIntakeSessionChange?.(next);
+            }}
             onDraftCommitted={onDraftCommitted}
+            onError={(msg) => {
+              setInlineError(msg);
+              onError?.(msg);
+            }}
           />
         )}
 
@@ -337,7 +373,7 @@ export function BlueprintStepIntake({
               placeholder="例如，上料站检测到工件后夹紧，收到加工站的就绪信号后再移交。"
               onKeyDown={e => {
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing &&
-                    onIntakeTurn && prompt.trim() && !llmUnconfigured && !busy) {
+                    onIntakeTurn && prompt.trim() && !busy) {
                   e.preventDefault();
                   void onIntakeTurn(prompt);
                 }
@@ -363,7 +399,7 @@ export function BlueprintStepIntake({
           <p>例如「上料站发出就绪请求后，加工站接收并回执」。启动上升沿发起请求，收到应答后撤销，双方复位后再接单。包含设备动作或异常分支时请使用工艺分析。</p>
           <button type="button" disabled={busy||!prompt.trim()} onClick={onTransfer}>预览双站交接</button>
         </details>}
-        {interviewMode && !llmUnconfigured && <div className="bp-progress-note" role="status">
+        {interviewMode && <div className="bp-progress-note" role="status">
           {prompt.trim() ? (chatDocked ? "请先在右侧发送当前描述，再生成蓝图。" : "Ctrl + Enter 发送描述，分析后再生成蓝图。") :
             canGenerate ? "关键条件已明确，可以生成蓝图。" :
             blockingGaps.length ? `还有 ${blockingGaps.length} 项需要确认。${chatDocked ? "请在右侧选择或补充说明。" : "请选择上方选项或补充说明。"}` :
@@ -385,7 +421,7 @@ export function BlueprintStepIntake({
             <>
               <button
                 type="button"
-                disabled={busy || llmUnconfigured || !prompt.trim()}
+                disabled={busy || !prompt.trim()}
                 onClick={() => void onIntakeTurn(prompt)}
               >
                 {busy
@@ -414,13 +450,11 @@ export function BlueprintStepIntake({
             className="bp-primary"
             disabled={busy || !canGenerate || !!activeRule&&activeRule!==confirmedRule}
             title={
-              llmUnconfigured
-                ? "请先配置 LLM"
-                : blockingGaps.length > 0
-                  ? "请先完成上述关键工艺逻辑确认"
-                  : !intakeSession?.ready_to_generate && interviewMode
-                    ? "请先通过 LLM 引导确认必要工艺细节"
-                    : undefined
+              blockingGaps.length > 0
+                ? "请先完成上述关键工艺逻辑确认"
+                : !intakeSession?.ready_to_generate && interviewMode
+                  ? "请先确认必要工艺细节"
+                  : undefined
             }
             onClick={() => void onGenerate()}
           >

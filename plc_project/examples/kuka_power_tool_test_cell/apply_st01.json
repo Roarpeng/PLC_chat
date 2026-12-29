@@ -1,0 +1,30 @@
+{
+  "kind": "instantiate_flow_node",
+  "template_id": "std.tool_rest_station",
+  "station": "ST01",
+  "name": "1号专属工具休息工位",
+  "mode": "station_only",
+  "wire_to_scheduler": false,
+  "profile": {
+    "has_dock": true,
+    "part_sensor": "dual",
+    "has_tool_id": true,
+    "exclusive_slot": true
+  },
+  "params": {
+    "bound_tool_id": 1,
+    "init_tool_id": 1,
+    "debounce_ms": 100,
+    "t_dock_ms": 3000,
+    "t_handover_ms": 15000,
+    "t_settle_ms": 150
+  },
+  "hooks": {
+    "on_pick_custom": {
+      "note": "KUKA快换盘到位锁紧后垂直低速拔出1号工具"
+    },
+    "on_place_custom": {
+      "note": "KUKA将1号工具落入定位销并松开快换后垂直撤离"
+    }
+  }
+}

@@ -18,6 +18,18 @@ class Inspect(Strict):
     restart: bool = False
 
 
+def _stmts_match_call(stmts: tuple, raw_call: str, expected_index: int | None) -> bool:
+    for x in stmts:
+        if x.call == raw_call:
+            if expected_index is None:
+                return True
+            if x.index == expected_index or (isinstance(x.index, str) and x.index.strip() == str(expected_index)):
+                return True
+        if x.do and _stmts_match_call(x.do, raw_call, expected_index):
+            return True
+    return False
+
+
 def commands(ws):
     result = {}
     for sid, s in ws.stations.items():
@@ -28,20 +40,23 @@ def commands(ws):
                 continue
             for i, device in enumerate(plan.device_ids):
                 ref = f"{name}[{i + 1}]" if plan.is_array else name
+                expected_index = (i + 1) if plan.is_array else None
                 for method, action in plan.driver.actions.items():
                     if not (action.cmd or action.oneshot or action.params):
                         continue
+                    raw_call = f"{name}.{method}"
                     call = f"{ref}.{method}"
                     key = f"{sid}/{call}"
                     matches = [
                         step
                         for step in s.steps
-                        if any(x.call == call for x in (*step.do, *step.then))
+                        if _stmts_match_call((*step.do, *step.then), raw_call, expected_index)
                     ]
                     title = matches[0].name if matches else method
                     result[key] = {
                         "station": sid,
                         "device": device,
+                        "device_ref": ref,
                         "key": key,
                         "label": f"{s.name} · {s.devices[name].label or ref} · {title} ({call})",
                         "steps": [x.step for x in matches],
@@ -76,14 +91,17 @@ def analyze(ws, frame, actions):
             )
         if any(
             other != key
-            and selected[other]["device"] == item["device"]
             and selected[other]["station"] == sid
+            and (
+                (item["device"] and selected[other]["device"] == item["device"])
+                or selected[other].get("device_ref") == item.get("device_ref")
+            )
             for other in actions
         ):
             rows.append(
                 {
                     "key": key,
-                    "zone": item["device"],
+                    "zone": item["device"] or item.get("device_ref") or "",
                     "reason": "同一元件收到多个动作",
                     "type": "conflict",
                     "station": sid,

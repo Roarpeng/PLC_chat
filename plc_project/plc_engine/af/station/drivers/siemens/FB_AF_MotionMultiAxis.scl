@@ -1,0 +1,70 @@
+FUNCTION_BLOCK "FB_AF_MotionMultiAxis"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 1.0
+   VAR_INPUT
+      i_bPower : Bool;                  // MC_Power 使能
+      i_bHome : Bool;                   // MC_Home 回零
+      i_bMoveAbs : Bool;                // MC_MoveAbsolute 绝对定位
+      i_bSyncEnable : Bool;             // MC_GearIn/CamIn 主从同步使能
+      i_bStop : Bool;                   // MC_Stop 急停/停止
+      i_bReset : Bool;                  // MC_Reset 故障复位
+      i_rTargetPos : Real := 0.0;       // 目标位置
+      i_rVelocity : Real := 100.0;      // 目标速度
+      i_rMasterPos : Real := 0.0;       // 主轴实际位置 (电子齿轮/凸轮)
+      i_rGearRatio : Real := 1.0;       // 齿轮比
+      i_iMode : Int := 0;               // 0 定位, 1 速度, 2 齿轮从轴, 3 凸轮从轴
+   END_VAR
+   VAR_OUTPUT
+      o_bPowered : Bool;                // 伺服上电完成
+      o_bHomed : Bool;                  // 回零完成
+      o_bInPosition : Bool;             // 定位到位
+      o_bInSync : Bool;                 // 主从同步啮合完成
+      o_bBusy : Bool;                   // 执行中
+      o_bError : Bool;                  // 故障标志
+      o_rActPos : Real;                 // 当前实际位置
+   END_VAR
+   VAR
+      stat_rPos : Real := 0.0;
+      stat_bHomed : Bool := FALSE;
+      stat_bError : Bool := FALSE;
+   END_VAR
+   BEGIN
+      IF #i_bReset THEN
+         #stat_bError := FALSE;
+      END_IF;
+      IF #i_bStop OR (NOT #i_bPower) OR #stat_bError THEN
+         #o_bPowered := FALSE;
+         #o_bBusy := FALSE;
+         #o_bInSync := FALSE;
+         #o_bInPosition := FALSE;
+         #o_bHomed := #stat_bHomed;
+         #o_bError := #stat_bError;
+         #o_rActPos := #stat_rPos;
+         RETURN;
+      END_IF;
+
+      #o_bPowered := TRUE;
+      #o_bError := #stat_bError;
+      IF #i_bHome THEN
+         #stat_rPos := 0.0;
+         #stat_bHomed := TRUE;
+         #o_bInPosition := TRUE;
+         #o_bInSync := FALSE;
+         #o_bBusy := FALSE;
+      ELSIF (#i_iMode >= 2) AND #i_bSyncEnable THEN
+         #stat_rPos := #i_rMasterPos * #i_rGearRatio;
+         #o_bInSync := TRUE;
+         #o_bInPosition := TRUE;
+         #o_bBusy := TRUE;
+      ELSIF #i_bMoveAbs THEN
+         #stat_rPos := #i_rTargetPos;
+         #o_bInPosition := TRUE;
+         #o_bInSync := FALSE;
+         #o_bBusy := FALSE;
+      ELSE
+         #o_bInSync := FALSE;
+         #o_bBusy := FALSE;
+      END_IF;
+      #o_bHomed := #stat_bHomed;
+      #o_rActPos := #stat_rPos;
+END_FUNCTION_BLOCK

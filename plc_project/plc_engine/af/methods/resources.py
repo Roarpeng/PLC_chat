@@ -78,17 +78,24 @@ def catalog(ws):
                 continue
             for i, pins in enumerate(plan.io):
                 ref = f"{name}[{i + 1}]" if plan.is_array else name
-                wiring = [
-                    {
-                        "key": v,
-                        "pin": k,
-                        "address": ws.cell.signals[v].address,
-                        "source": ws.cell.signals[v].source_file,
-                        "row": ws.cell.signals[v].source_row,
-                    }
-                    for k, v in pins.items()
-                    if v in ws.cell.signals and ws.cell.signals[v].dir == "I"
-                ]
+                wiring = []
+                for k, v in pins.items():
+                    if v in ws.cell.signals and ws.cell.signals[v].dir == "I":
+                        wiring.append({
+                            "key": v,
+                            "pin": k,
+                            "address": ws.cell.signals[v].address,
+                            "source": ws.cell.signals[v].source_file,
+                            "row": ws.cell.signals[v].source_row,
+                        })
+                    elif k in plan.driver.pins_in and str(v).startswith("@"):
+                        wiring.append({
+                            "key": v,
+                            "pin": k,
+                            "address": v,
+                            "source": "telegram",
+                            "row": None,
+                        })
                 for alias, pin in plan.driver.status.items():
                     field = plan.driver.pins_out.get(pin)
                     if not field or field.type != "Bool":
@@ -339,8 +346,16 @@ def recover(ws, scenario: Scenario, frames, report, checkpoint: Checkpoint):
     ):
         raise SpecError("中断帧必须位于该实例的申请或占用步骤")
     task = origin["host"]["cmd"].get("TaskNo")
+    has_task_no = (
+        "TaskNo" in origin["host"]["cmd"]
+        or any(
+            isinstance(row.get("host", {}).get("cmd", {}).get("TaskNo"), int)
+            for row in frames
+        )
+        or any(st.task_var for st in ws.stations.values())
+    )
     reasons = []
-    if type(task) is not int or task <= 0:
+    if has_task_no and (type(task) is not int or task <= 0):
         reasons.append("缺少可核对的任务号")
     if c.point != step:
         reasons.append("恢复点与中断记录不一致")
@@ -359,31 +374,65 @@ def recover(ws, scenario: Scenario, frames, report, checkpoint: Checkpoint):
         "reset_scan": None,
         "request": None,
     }
-    if len(matches) != 1:
-        reasons.append("中断时没有唯一活动的请求与回执对")
-    else:
-        key, h = matches[0]
-        start = c.pause
-        while start > 1 and frames[start - 2].get("links", {}).get(h.request) is True:
-            start -= 1
-        evidence["request"] = f"{key}@{start}"
-        if start == 1 or any(
-            frames[start - 2]["links"].get(k) is not False for k in (h.request, h.ack)
-        ):
-            reasons.append("缺少请求与回执已同时复位的起始证据")
-        for row in frames[start - 1 : c.inspect]:
-            n = row["scan"]
-            req = row["links"].get(h.request)
-            ack = row["links"].get(h.ack)
-            if type(req) is not bool or type(ack) is not bool:
-                reasons.append("请求或回执缺测")
-                break
-            if (
-                type(row["host"]["cmd"].get("TaskNo")) is not int
-                or row["host"]["cmd"].get("TaskNo") != task
+    if ws.cell.handshakes:
+        if len(matches) != 1:
+            reasons.append("中断时没有唯一活动的请求与回执对")
+        else:
+            key, h = matches[0]
+            start = c.pause
+            while start > 1 and frames[start - 2].get("links", {}).get(h.request) is True:
+                start -= 1
+            evidence["request"] = f"{key}@{start}"
+            if start == 1 or any(
+                frames[start - 2]["links"].get(k) is not False for k in (h.request, h.ack)
             ):
-                reasons.append("任务已变化或任务号缺测")
-                break
+                reasons.append("缺少请求与回执已同时复位的起始证据")
+            for row in frames[start - 1 : c.inspect]:
+                n = row["scan"]
+                req = row["links"].get(h.request)
+                ack = row["links"].get(h.ack)
+                if type(req) is not bool or type(ack) is not bool:
+                    reasons.append("请求或回执缺测")
+                    break
+                if has_task_no and (
+                    type(row["host"]["cmd"].get("TaskNo")) is not int
+                    or row["host"]["cmd"].get("TaskNo") != task
+                ):
+                    reasons.append("任务已变化或任务号缺测")
+                    break
+                if row["host"]["cmd"].get("Cancel") or row["host"]["status"].get("Finished"):
+                    reasons.append("任务已取消或已结束")
+                if any(
+                    row["host"]["cmd"].get(field) != origin["host"]["cmd"].get(field)
+                    for field in ("ToolNo", "JobNo")
+                    if field in origin["host"]["cmd"]
+                ):
+                    reasons.append("任务参数已变化，原断点需重新确认")
+                if row.get("handshakes", {}).get(key, {}).get("violations"):
+                    reasons.append("握手协议有违规记录")
+                if evidence["reset_scan"] and (req or ack):
+                    reasons.append("存在新一轮请求，旧断点已失效")
+                if ack and req and not evidence["ack_scan"]:
+                    evidence["ack_scan"] = n
+                if not req and not evidence["ack_scan"]:
+                    reasons.append("匹配回执前请求已撤销")
+                if not req and not ack and not evidence["reset_scan"]:
+                    evidence["reset_scan"] = n
+            if not evidence["ack_scan"]:
+                reasons.append("未观察到匹配回执")
+            if not evidence["reset_scan"]:
+                reasons.append("请求与回执尚未复位")
+    if not has_task_no:
+        claim_steps = {
+            s
+            for z in scenario.resources
+            for m in z.members
+            if m.station == sid
+            for s in (m.request + m.hold)
+        }
+        initial_step = ws.stations[sid].initial_step
+        returned_scan = None
+        for row in frames[c.pause - 1 : c.inspect]:
             if row["host"]["cmd"].get("Cancel") or row["host"]["status"].get("Finished"):
                 reasons.append("任务已取消或已结束")
             if any(
@@ -392,20 +441,18 @@ def recover(ws, scenario: Scenario, frames, report, checkpoint: Checkpoint):
                 if field in origin["host"]["cmd"]
             ):
                 reasons.append("任务参数已变化，原断点需重新确认")
-            if row.get("handshakes", {}).get(key, {}).get("violations"):
-                reasons.append("握手协议有违规记录")
-            if evidence["reset_scan"] and (req or ack):
-                reasons.append("存在新一轮请求，旧断点已失效")
-            if ack and req and not evidence["ack_scan"]:
-                evidence["ack_scan"] = n
-            if not req and not evidence["ack_scan"]:
-                reasons.append("匹配回执前请求已撤销")
-            if not req and not ack and not evidence["reset_scan"]:
-                evidence["reset_scan"] = n
-        if not evidence["ack_scan"]:
-            reasons.append("未观察到匹配回执")
-        if not evidence["reset_scan"]:
-            reasons.append("请求与回执尚未复位")
+            cur_step = row["stations"].get(sid, {}).get("step")
+            if returned_scan is None:
+                if cur_step == initial_step or (
+                    cur_step is not None and cur_step not in claim_steps and cur_step != step
+                ):
+                    returned_scan = row["scan"]
+            elif cur_step in claim_steps:
+                reasons.append("存在新一轮占用，旧断点已失效")
+                break
+        if returned_scan is None:
+            reasons.append("工站尚未完成周期并退出占用步骤")
+        evidence["step_completed_scan"] = returned_scan
     statuses = report["history"][c.pause - 1 : c.inspect]
     # A quiet endpoint is not proof of a completed transfer: the selected participant
     # must have held and released each resource involved at its declared breakpoint.
@@ -436,8 +483,10 @@ def recover(ws, scenario: Scenario, frames, report, checkpoint: Checkpoint):
     if evidence["ack_scan"] and evidence["ack_scan"] < c.pause:
         reasons.append("回执早于中断，缺少新的确认")
     events = []
-    if evidence["request"] and task is not None:
-        base = {"task": str(task), "instance": sid, "request": evidence["request"]}
+    req_token = evidence["request"] or (f"step@{c.pause}" if not ws.cell.handshakes else None)
+    task_token = str(task) if task is not None else (f"cycle@{c.pause}" if not has_task_no else None)
+    if req_token and task_token is not None:
+        base = {"task": task_token, "instance": sid, "request": req_token}
         events = [Event(**base, kind="pause", point=str(step))]
         if c.event in ("late", "cancel"):
             events.append(Event(**base, kind="cancel"))

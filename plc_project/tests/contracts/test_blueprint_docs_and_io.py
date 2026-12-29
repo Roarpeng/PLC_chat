@@ -475,10 +475,10 @@ def test_upload_auto_binds_confident_matches_only_and_never_overwrites(monkeypat
     base = "/api/v1/plc/af-workspace/projects"
     pid = client.post("/api/v1/plc/af-workspace/projects", json={"name": "自动绑定", "source": "kuka"}).json()["data"]["project_id"]
 
-    # 先人工把 Batt_Voltage 绑到 %IW0：后面的自动绑定不能改它
+    # 先人工把 Batt_Voltage 绑到 %IW2：后面的自动绑定不能改它
     manual = client.post(
         f"{base}/{pid}/io-bindings/apply",
-        json={"bindings": [{"signal": "Batt_Voltage", "address": "%IW0", "manual": True}], "allow_manual": True},
+        json={"bindings": [{"signal": "Batt_Voltage", "address": "%IW2", "manual": True}], "allow_manual": True},
     )
     assert manual.status_code == 200, manual.text
     hash_before_manual = client.get(f"{base}/{pid}").json()["data"]["spec_hash"]
@@ -521,7 +521,7 @@ def test_upload_auto_binds_confident_matches_only_and_never_overwrites(monkeypat
     assert by_signal["EE_Trigger"]["status"] == "bound" and by_signal["EE_Trigger"]["auto_binding"]["method"] == "rule"
     assert by_signal["Dock1_ProtExt"]["status"] == "bound"
     assert by_signal["Dock1_ProtExt"]["auto_binding"]["reason"] == "AI 语义推荐匹配"
-    assert by_signal["Batt_Voltage"]["address"] == "%IW0" and by_signal["Batt_Voltage"]["auto_binding"] is None
+    assert by_signal["Batt_Voltage"]["address"] == "%IW2" and by_signal["Batt_Voltage"]["auto_binding"] is None
     assert by_signal["BattSt_SwapDone"]["address"] == ""
     assert by_signal["Dock1_ToolPosA"]["status"] == "suggested" and by_signal["Dock1_ToolPosA"]["address"] == ""
     assert view["summary"]["bound"] == 3
@@ -657,3 +657,99 @@ def test_signal_io_data_type_needs_an_address_and_a_known_type() -> None:
 
     assert code("Struct", "%Q5.7") == "invalid_io_data_type"
     assert code("Int", "") == "invalid_io_data_type"
+
+
+def test_blueprint_docs_hardening_arrays_io_headers_filename_and_single_parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from plc_engine.af.station.spec import SpecError
+
+    # 1. Packed Array[a..b] of Bool bit size & negative bounds, plus non-overlapping host_comm
+    assert blueprint_docs._bit_size("Array[0..7] of Bool") == 8
+    assert blueprint_docs._bit_size("Array[-5..5] of Bool") == 11
+    csv_bytes = (
+        "DB,方向,字段名,类型,偏移\n"
+        "DB_Host,status,Flags,Array[0..7] of Bool,0.0\n"
+        "DB_Host,status,NextByte,Byte,1.0\n"
+    ).encode("utf-8")
+    parsed_hc = blueprint_docs.parse_host_comm_bytes(csv_bytes, "packed.csv")
+    assert len(parsed_hc["host_comm"]) == 2
+
+    # 2. _normalize_io_address accepts %IX/%QX and rejects bit > 7
+    assert blueprint_docs._normalize_io_address("%IX0.0") == ("%I0.0", "I", "")
+    assert blueprint_docs._normalize_io_address("%QX2.7") == ("%Q2.7", "Q", "")
+    assert blueprint_docs._normalize_io_address("%I0.8") is None
+    assert blueprint_docs._normalize_io_address("%IX0.8") is None
+
+    # 3. _find_header scans up to 25 rows, and upload_document sanitizes filename & parses workbook once
+    padded_rows = [["note"] for _ in range(18)] + [
+        ["Name", "Logical Address", "Data Type", "Comment"],
+        ["DI_LateHeader", "%IX1.0", "Bool", "Row 20"],
+    ]
+    xlsx = _make_xlsx({"Sheet1": padded_rows})
+    client = TestClient(app)
+    pid = client.post("/api/v1/plc/af-workspace/projects", json={"name": "上传加固", "source": "blank"}).json()["data"]["project_id"]
+
+    orig_read = blueprint_docs._read_tabular_sheets
+    read_calls = {"count": 0}
+
+    def counted_read(data: bytes, filename: str):
+        read_calls["count"] += 1
+        return orig_read(data, filename)
+
+    monkeypatch.setattr(blueprint_docs, "_read_tabular_sheets", counted_read)
+    res = blueprint_docs.upload_document(pid, 'bad<name>:?*.xlsx', xlsx, doc_kind="auto")
+    assert read_calls["count"] == 1
+    assert res["document"]["stats"]["io_count"] == 1
+    assert res["parsed"]["io_entries"][0]["logical_address"] == "%I1.0"
+    assert all(ch not in res["document"]["filename"] for ch in '<>:"/\\|?*')
+
+    # 4. Upload max MB enforcement
+    from gateway.app import config
+
+    monkeypatch.setattr(config, "get_settings", lambda: type("S", (), {"plc_upload_max_mb": 1})())
+    with pytest.raises(SpecError) as exc_big:
+        blueprint_docs.upload_document(pid, "huge.csv", b"a" * (1024 * 1024 + 10))
+    assert exc_big.value.diagnostics[0]["code"] == "file_too_large"
+
+
+def test_db_import_and_pdf_import_hardening() -> None:
+    from gateway.app.services.plc import db_import, pdf_import
+
+    scl = """
+(* Multiline header comment
+DATA_BLOCK "FakeIgnored"
+END_DATA_BLOCK
+*)
+DATA_BLOCK "DB_Complex"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+   STRUCT
+      "Quoted Flag" { ExternalAccessible := 'False' } : Bool := FALSE; // 'http://example.com'
+      Items : Array[0..2] of Struct
+         Id : Int;
+      END_STRUCT;
+      Url : String := 'http://not-a-comment'; // real comment
+      AfterArray : Int := 42;
+   END_STRUCT;
+BEGIN
+   "Quoted Flag" := TRUE;
+END_DATA_BLOCK
+"""
+    unit = db_import.parse_db_scl(scl)
+    assert unit["name"] == "DB_Complex"
+    assert unit["optimized_access"] == "FALSE"
+    by_name = {m["name"]: m for m in unit["interface"]}
+    assert "Quoted Flag" in by_name
+    assert by_name["Quoted Flag"]["comment"] == "'http://example.com'"
+    assert by_name["Url"]["initial_value"] == "'http://not-a-comment'"
+    assert by_name["Url"]["comment"] == "real comment"
+    assert "Items" in by_name
+    assert by_name["AfterArray"]["initial_value"] == "42"
+
+    # Page cap in pdf_import
+    doc = pymupdf.open()
+    for _ in range(301):
+        doc.new_page(width=200, height=200)
+    big_pdf = doc.tobytes()
+    doc.close()
+    _, _, errs, _ = pdf_import.parse_pdf_bytes_detailed(big_pdf, "too_many.pdf")
+    assert errs and errs[0].code == "GF_UPLOAD_PDF_TOO_MANY_PAGES"

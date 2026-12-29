@@ -11,9 +11,9 @@ RULES: dict[str, str] = {
     "CDS-01": "零西门子方言残留（S7_Optimized_Access / TON_TIME / B#16# / RD_SYS_T / T_DIFF / DTL / DATA_BLOCK / .%X）",
     "CDS-02": "零 # 局部变量前缀与双引号块名泄漏",
     "CDS-03": "ST 语法块结构配对平衡（IF/CASE/FOR/WHILE/FUNCTION_BLOCK/PROGRAM/FUNCTION/STRUCT/TYPE）",
-    "CDS-04": "物理地址 %I/%Q 仅允许出现在 GVL_IO 与 IoMapping 中（AF-11 等价）",
+    "CDS-04": "物理地址 %I/%Q 仅允许出现在 GVL_IO、PRG_IoRead 与 PRG_IoWrite 中（AF-11 等价）",
     "CDS-05": "AF 分层目录齐全（00_Global / 01_CentralFunctions / 02_Units / 99_Library）",
-    "CDS-06": "Task_Main / PRG_AF_Main / PRG_AF_Startup 齐全且调用全部 Init 初始化程序",
+    "CDS-06": "Task_Main / PRG_AF_Main / PRG_AF_Startup / PRG_IoRead / PRG_IoWrite 齐全且遵循首读尾写扫描契约",
     "CDS-07": "Sequence 块纯净：禁止引用 IoImage / GVL_IO / %I / %Q 或现场设备驱动实例（AF-02 等价）",
     "CDS-08": "安全边界隔离：标准程序禁止写入 DataFromSafety（AF-16 等价）",
     "CDS-09": "PLCopen TC6 XML 2.01 合法且包含 coordinateInfo / dataTypes / pous / configurations / ProjectStructure",
@@ -22,7 +22,7 @@ RULES: dict[str, str] = {
 
 _SIEMENS_LEAK_RE = re.compile(
     r"\b(S7_Optimized_Access|TON_TIME|TOF_TIME|TP_TIME|CTU_INT|RD_SYS_T|T_DIFF|DTL|DATA_BLOCK|ORGANIZATION_BLOCK|END_DATA_BLOCK|END_ORGANIZATION_BLOCK)\b"
-    r"|B#16#|\.%X[0-7]\b"
+    r"|B#16#|\.%X\d+\b"
 )
 _IO_ADDR_RE = re.compile(r"%[IQ][XBWD]?\d+(?:\.\d+)?", re.IGNORECASE)
 _SAFETY_WRITE_RE = re.compile(r"\bDataFromSafety\.[A-Za-z0-9_.]+\s*:=")
@@ -152,8 +152,8 @@ def lint_codesys(
 
         # CDS-04: Physical IO isolation
         base = path.rsplit("/", 1)[-1]
-        if base not in {"GVL_IO.st", "IoMapping.st"} and _IO_ADDR_RE.search(clean):
-            add("CDS-04", path, "非 GVL_IO / IoMapping 块禁止出现 %I/%Q 物理地址")
+        if base not in {"GVL_IO.st", "PRG_IoRead.st", "PRG_IoWrite.st"} and _IO_ADDR_RE.search(clean):
+            add("CDS-04", path, "非 GVL_IO / PRG_IoRead / PRG_IoWrite 块禁止出现 %I/%Q 物理地址")
 
         # CDS-07: Sequence purity
         if base.endswith("_Sequence.st"):
@@ -175,9 +175,15 @@ def lint_codesys(
     if not any(f == "02_Units" or f.startswith("02_Units/") for f in folders):
         add("CDS-05", "block-groups.json", "缺少 AF 标准目录: 02_Units/*")
 
-    # CDS-06: Startup & Main scheduler
+    # CDS-06: Startup & Main scheduler + scan-boundary IO read/write
     startup_key = next((k for k in st_files if k.endswith("/PRG_AF_Startup.st")), "")
     main_key = next((k for k in st_files if k.endswith("/PRG_AF_Main.st")), "")
+    io_read_key = next((k for k in st_files if k.endswith("/PRG_IoRead.st")), "")
+    io_write_key = next((k for k in st_files if k.endswith("/PRG_IoWrite.st")), "")
+    if not io_read_key:
+        add("CDS-06", "PRG_IoRead.st", "缺少 PRG_IoRead")
+    if not io_write_key:
+        add("CDS-06", "PRG_IoWrite.st", "缺少 PRG_IoWrite")
     if not startup_key:
         add("CDS-06", "PRG_AF_Startup.st", "缺少 PRG_AF_Startup")
     else:
@@ -191,6 +197,25 @@ def lint_codesys(
         main_clean = _strip_comments_and_strings(st_files[main_key])
         if "PRG_AF_Startup()" not in main_clean:
             add("CDS-06", main_key, "PRG_AF_Main 未调用 PRG_AF_Startup()")
+        if "PRG_IoRead()" not in main_clean:
+            add("CDS-06", main_key, "PRG_AF_Main 未在周期首调用 PRG_IoRead()")
+        if "PRG_IoWrite()" not in main_clean:
+            add("CDS-06", main_key, "PRG_AF_Main 未在周期尾调用 PRG_IoWrite()")
+        if "PRG_IoRead()" in main_clean and "PRG_IoWrite()" in main_clean:
+            read_pos = main_clean.index("PRG_IoRead()")
+            write_pos = main_clean.index("PRG_IoWrite()")
+            if read_pos >= write_pos:
+                add("CDS-06", main_key, "PRG_IoRead() 必须早于 PRG_IoWrite() 执行")
+            for call_m in re.finditer(
+                r"\b(CentralFunctions_DB|[A-Za-z_]\w*_(?:CallUnit|CallEquipment)_DB)\s*\(\s*\)",
+                main_clean,
+            ):
+                if call_m.start() < read_pos or call_m.start() > write_pos:
+                    add(
+                        "CDS-06",
+                        main_key,
+                        f"扫描周期顺序违例：{call_m.group(1)} 必须位于 PRG_IoRead() 与 PRG_IoWrite() 之间",
+                    )
 
     # CDS-09: PLCopen TC6 XML validation
     xml_key = "generated/codesys/project.xml"

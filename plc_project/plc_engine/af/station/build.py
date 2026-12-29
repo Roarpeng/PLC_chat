@@ -211,16 +211,101 @@ def _prune_stale(generated: Path, produced: set[Path]) -> None:
         path.unlink()
 
 
+def _write_bundle(target_root: Path, files: dict[str, str], *, prune_generated: bool = False) -> None:
+    target = target_root.resolve()
+    if prune_generated:
+        _prune_stale(target / "generated", {target / name for name in files})
+    for name, text in files.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="plc_engine.af.station", description="工站工作区确定性编译器")
     parser.add_argument("workspace", type=Path, help="工作区目录，含 af-driver-registry.yaml、cell.yaml、stations/")
     parser.add_argument("--check", action="store_true", help="只校验和编译，不写文件")
+    parser.add_argument("--binding", default=None, help="指定 bindings/<binding_id>.yaml 进行确定性编译")
+    parser.add_argument("--target", default=None, help="显式指定目标后端（siemens | codesys）")
+    parser.add_argument("--all-bindings", action="store_true", help="对工作区所有 bindings/*.yaml 分别编译")
+    parser.add_argument("--out", type=Path, default=None, help="可选输出根目录（默认写入工作区目录）")
     options = parser.parse_args(argv)
+    if options.all_bindings and (options.binding is not None or options.target is not None):
+        print("参数冲突: --all-bindings 不能与 --binding 或 --target 同时使用", file=sys.stderr)
+        return 2
     try:
+        ws = Workspace(options.workspace)
+        if options.all_bindings:
+            from plc_engine.targets import compile_all_bindings
+
+            if not ws.bindings:
+                raise SpecError("工作区缺少 bindings/*.yaml 绑定文件", code="missing_binding")
+            all_compiled = compile_all_bindings(ws)
+            if not options.check:
+                out_base = (
+                    Path(options.out)
+                    if options.out is not None
+                    else Path(options.workspace) / "generated" / "bindings"
+                ).resolve()
+                for bid, item in all_compiled.items():
+                    _write_bundle(out_base / bid, item["bundle"]["files"])
+            print(
+                json.dumps(
+                    {
+                        "cell": ws.cell.name,
+                        "spec_hash": ws.spec_hash(),
+                        "bindings": {
+                            bid: {
+                                "target": item["target"],
+                                "cell": item["bundle"]["manifest"]["cell"],
+                                "spec_hash": item["bundle"]["manifest"]["spec_hash"],
+                                "files": len(item["bundle"]["files"]),
+                                "blocks": item["bundle"]["manifest"].get(
+                                    "blocks",
+                                    item["bundle"]["manifest"].get("pous", []),
+                                ),
+                            }
+                            for bid, item in sorted(all_compiled.items())
+                        },
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0
+
+        if options.binding is not None or options.target is not None:
+            from plc_engine.targets import compile_af
+
+            resolved_target, compiled = compile_af(
+                ws,
+                binding_id=options.binding,
+                target=options.target,
+            )
+            if not options.check:
+                out_root = Path(options.out) if options.out is not None else Path(options.workspace)
+                _write_bundle(
+                    out_root,
+                    compiled["files"],
+                    prune_generated=(resolved_target == "siemens" and options.binding is None),
+                )
+            manifest = compiled["manifest"]
+            payload: dict[str, Any] = {
+                "cell": manifest["cell"],
+                "spec_hash": manifest["spec_hash"],
+                "target": resolved_target,
+                "blocks": manifest.get("blocks", manifest.get("pous", [])),
+                "files": len(compiled["files"]),
+            }
+            if options.binding is not None:
+                payload["binding_id"] = options.binding
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+
         if options.check:
-            manifest = compile_workspace(Workspace(options.workspace))["manifest"]
+            manifest = compile_workspace(ws)["manifest"]
         else:
-            manifest = build(options.workspace)
+            manifest = build(options.workspace, out=options.out)
     except SpecError as exc:
         print(f"规格错误: {exc}", file=sys.stderr)
         return 2

@@ -445,9 +445,14 @@ export function DeviceAnalysis(props: Props) {
     fail("");
     busy(false);
     if (!candidate && hash && !live)
-      blueprintApi<Summary[]>(pid, "/analysis/replays?spec_hash=" + hash)
+      blueprintApi<Summary[] | { replays?: Summary[]; records?: Summary[] }>(
+        pid,
+        "/analysis/replays?spec_hash=" + hash,
+      )
         .then((data) => {
-          if (active) setRecords(data);
+          if (!active) return;
+          const list = Array.isArray(data) ? data : (data?.replays ?? data?.records ?? []);
+          setRecords(Array.isArray(list) ? list : []);
         })
         .catch((e) => {
           if (active) fail(e.message);
@@ -594,7 +599,8 @@ export function DeviceAnalysis(props: Props) {
     actual && actual.expression === step.wait ? actual.observed : analyzed == null ? null : Boolean(analyzed);
   const origin = replay?.after as { summary?: Summary; replay_id?: string } | undefined;
   const replayId = origin?.summary?.replay_id || origin?.replay_id;
-  const localIds = records.some((r) => r.replay_id === replayId);
+  const safeRecords = Array.isArray(records) ? records : [];
+  const localIds = safeRecords.some((r) => r.replay_id === replayId);
   const jump = (station: string, n: number) => {
     setFollow(false);
     setSelected("");
@@ -748,10 +754,16 @@ export function DeviceAnalysis(props: Props) {
               </strong>
               {p.key ? (
                 <>
-                  <div>
-                    {p.signal?.dir === "Q" ? "输出" : "输入"}　<b>{p.signal?.address || "待绑"}</b> ·
-                    {p.signal?.tag_name || p.key}
-                  </div>
+                  {p.contract || p.key.startsWith("@") ? (
+                    <div>
+                      {p.contract || "报文块契约"}　<b>{p.key}</b>
+                    </div>
+                  ) : (
+                    <div>
+                      {p.signal?.dir === "Q" ? "输出" : "输入"}　<b>{p.signal?.address || "待绑"}</b> ·
+                      {p.signal?.tag_name || p.key}
+                    </div>
+                  )}
                   <code>
                     {p.pin} · {p.key}
                   </code>
@@ -1004,7 +1016,7 @@ export function DeviceAnalysis(props: Props) {
         <button onClick={() => expand(!allSignals)}>{allSignals ? "仅相关信号" : "展开全部信号"}</button>
         <small>波形显示扫描结束的输出值，判断条件使用本步输入。</small>
       </div>
-      {!live && !candidate && records.length > 0 && (
+      {!live && !candidate && safeRecords.length > 0 && (
         <div className="da-compare-row">
           <label>
             同版本对照　
@@ -1015,7 +1027,7 @@ export function DeviceAnalysis(props: Props) {
               onChange={(e) => void selectReference(e.target.value)}
             >
               <option value="">{comparing ? "读取中…" : "选择另一份扫描记录"}</option>
-              {records
+              {safeRecords
                 .filter((r) => r.replay_id !== replayId)
                 .map((r) => (
                   <option key={r.replay_id} value={r.replay_id}>
@@ -1230,7 +1242,7 @@ export function DeviceAnalysis(props: Props) {
             >
               <option value="">{candidate ? "草案 · 静态分析" : "设计规格"}</option>
               {valid && !localIds && <option value="loaded">{replay?.scenario_name || "当前回放"}</option>}
-              {records.map((r) => (
+              {safeRecords.map((r) => (
                 <option key={r.replay_id} value={r.replay_id}>
                   {historyLabel(r, project)}
                 </option>
@@ -1376,7 +1388,7 @@ export function DeviceAnalysis(props: Props) {
               </strong>
               {contact.length === 1 && (
                 <span>
-                  {contact[0].id}　{contact[0].signal?.address}
+                  {contact[0].id}　{contact[0].contract ? `${contact[0].contract} (${contact[0].key})` : contact[0].signal?.address}
                 </span>
               )}
               <small>
@@ -1586,7 +1598,7 @@ export function DeviceAnalysis(props: Props) {
                 {source}
                 {points.length === 1 && (
                   <div className="da-point">
-                    {points[0].id}　{points[0].signal?.address || points[0].location}
+                    {points[0].id}　{points[0].contract ? `${points[0].contract} (${points[0].key})` : points[0].signal?.address || points[0].location}
                   </div>
                 )}
                 {connected}

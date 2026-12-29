@@ -154,6 +154,20 @@ def offline(tmp_path, monkeypatch):
     files["cell.yaml"] = yaml.safe_dump(cell)
     proj = bp.create_project("虚拟交付", source="yaml", files=files)
     pid, h = proj["project_id"], proj["spec_hash"]
+    bp.save_hardware_profile(
+        pid,
+        {
+            "controller_model_id": "siemens_s7_1511",
+            "profile_name": "S7-1511",
+            "safety_channels": [
+                {
+                    "logical_signal": "Safety.EStopOk",
+                    "channel_type": "HARDWIRED_SAFETY_RELAY",
+                    "physical_address": "%I0.0",
+                }
+            ],
+        },
+    )
     scope = bp.release_scope(pid, h)
 
     def fake_build(workspace, output, name):

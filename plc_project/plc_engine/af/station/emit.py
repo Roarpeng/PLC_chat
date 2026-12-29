@@ -134,14 +134,14 @@ def compile_workspace(ws: Workspace) -> CompileResult:
     # 设备调用和上报里的表达式也会引用输入信号，CallEquipment 要赶在 ControlNodes 之前生成
     equipment = {em.st.station: frame.call_equipment_fb(em) for em in ems}
 
-    put("00_UDT", (ws.drivers_dir / UDT_FILE).read_text(encoding="utf-8"), *UDT_BLOCKS)
+    put("00_UDT", ws.driver_source_path(UDT_FILE, "siemens").read_text(encoding="utf-8"), *UDT_BLOCKS)
     types_text, types = frame.types_file(ws, ems)
     put("01_AF_Types", types_text, *types)
 
-    sources = {block: (ws.drivers_dir / driver.source).read_text(encoding="utf-8") for block, driver in sorted(used.items())}
+    sources = {block: ws.driver_source_path(driver.source, "siemens").read_text(encoding="utf-8") for block, driver in sorted(used.items())}
     if MANAGER_BLOCK in sources:
         raise SpecError(f"驱动块不能叫 {MANAGER_BLOCK}，这是模式状态管理块的名字", code="name_conflict", file="af-driver-registry.yaml")
-    sources[MANAGER_BLOCK] = (ws.drivers_dir / MANAGER_FILE).read_text(encoding="utf-8")
+    sources[MANAGER_BLOCK] = ws.driver_source_path(MANAGER_FILE, "siemens").read_text(encoding="utf-8")
     for number, block in enumerate(_library_order(sources)):
         # 文件名带依赖序号，顺序不依赖字母序
         put(f"02_lib_{number:02d}_{block}", sources[block], block)
@@ -166,7 +166,8 @@ def compile_workspace(ws: Workspace) -> CompileResult:
     put(f"10_Global_{IO_FC}", frame.io_mapping_fc(ws), IO_FC)
     for root, members in sorted(frame.telegram_dbs(ems).items()):
         put(f"10_Global_{root}", global_db(root, members), root)
-    endpoint = ws.cell.profile.get("monitor_endpoint", "")
+    profile = ws.effective_profile()
+    endpoint = profile.get("monitor_endpoint", "")
     put(f"10_Global_{DIAG_DB}", frame.diag_db(ems, bool(endpoint)), DIAG_DB)
 
     alarms: list[dict[str, Any]] = []
@@ -240,7 +241,7 @@ def compile_workspace(ws: Workspace) -> CompileResult:
     if duplicated:
         raise SpecError(f"生成的块重名: {duplicated}。请改工站、设备或数据块的名字", code="name_conflict")
 
-    tia_version = ws.cell.profile.get("tia_version", "V19")
+    tia_version = profile.get("tia_version", "V19")
     obs = frame.ob_plan(unit_groups)
     for ob in obs:
         ob["file"] = f"{OB_DIR}/{ob['name']}.xml"
@@ -260,10 +261,18 @@ def compile_workspace(ws: Workspace) -> CompileResult:
         central = f"{SCL_DIR}/90_CentralFunctions.scl"
         files[central] = files[central].replace(f"'{marker}'", f"'{digest}'", 1)
         key, beat = f'"{DIAG_DB}".sBuildIdentity', f'"{DIAG_DB}".diHeartbeat'
-        table["identity"] = dict(key=key, heartbeat=beat, expected=digest, endpoint=endpoint)
-        for path, typ in ((key,"String"),(beat,"DInt")):
+        table["identity"] = {"key": key, "heartbeat": beat, "expected": digest, "endpoint": endpoint}
+        for path, typ in ((key, "String"), (beat, "DInt")):
             db, _, member = path.partition(".")
-            table["variables"][path] = dict(node=path, db=db.strip('"'), path=member, type=typ, kind="identity", label="运行核验", station="")
+            table["variables"][path] = {
+                "node": path,
+                "db": db.strip('"'),
+                "path": member,
+                "type": typ,
+                "kind": "identity",
+                "label": "运行核验",
+                "station": "",
+            }
     block_groups = frame.block_group_map(unit_groups, blocks, [*UDT_BLOCKS, *types], obs, sorted(used))
     return CompileResult(files, blocks, alarms, [*UDT_BLOCKS, *types], obs, units, sorted(used), block_groups, tag_table_file,
                          table)

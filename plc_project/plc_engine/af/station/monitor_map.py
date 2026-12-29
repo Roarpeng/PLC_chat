@@ -14,6 +14,8 @@ PLC 代码，只做“哪个元素 → 哪个变量 → 哪个节点”的确定
 """
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from typing import Any
 
 from . import expr, frame, graph
@@ -55,9 +57,18 @@ from .scope import (
 )
 from .spec import AlarmRef, DevUse, Statement, Workspace, alarm_reaction
 
-__all__ = ["SCHEMA", "MonitorScope", "build"]
+__all__ = ["SCHEMA", "MonitorScope", "block_hashes", "build"]
 
 SCHEMA = "af.monitor-map/1"
+
+
+def block_hashes(files: Mapping[str, str]) -> dict[str, str]:
+    """Deterministic SHA-256 digests of emitted program blocks (``.scl`` / ``.st``)."""
+    return {
+        str(name): hashlib.sha256(text.encode("utf-8")).hexdigest()
+        for name, text in sorted(files.items())
+        if str(name).endswith((".scl", ".st")) and isinstance(text, str)
+    }
 
 MODE_NAMES = {MODE_PRODUCTION: "Production", MODE_MAINTENANCE: "Maintenance", MODE_MANUAL: "Manual"}
 

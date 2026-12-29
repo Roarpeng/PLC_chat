@@ -78,6 +78,39 @@ describe("WorkspaceNavTree", () => {
     expect(html).toContain("⑤ 调试运行");
   });
 
+  it("includes codesys and hardware sub-items under delivery in the nav tree (H-G3)", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceNavTree
+        open={true}
+        onToggleOpen={vi.fn()}
+        activeStep="delivery"
+        view={{ level: "project" }}
+        stations={stations}
+        stationText={stationText}
+        hasBlueprint={true}
+        documentsCount={0}
+        intakePct={100}
+        ioSummary={null}
+        afChecked={true}
+        afViolationsCount={0}
+        jobsCount={0}
+        runtimeConnected={false}
+        bindingSubTab="io"
+        deliverySubTab="codesys"
+        onSelectOverview={vi.fn()}
+        onSelectIntake={vi.fn()}
+        onSelectBlueprintOverview={vi.fn()}
+        onSelectBlueprintStation={vi.fn()}
+        onSelectBinding={vi.fn()}
+        onSelectDelivery={vi.fn()}
+        onSelectRuntimeOverview={vi.fn()}
+        onSelectRuntimeStation={vi.fn()}
+      />,
+    );
+    expect(html).toContain("导出 CODESYS (L1)");
+    expect(html).toContain("硬件与平台绑定");
+  });
+
   it("renders 48px icon rail when collapsed", () => {
     const html = renderToStaticMarkup(
       <WorkspaceNavTree

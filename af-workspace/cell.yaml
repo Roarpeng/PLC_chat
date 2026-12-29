@@ -4,9 +4,6 @@ schema: cell/1
 af_version: "3.0"
 name: KUKA_ToolCell
 title: KUKA 多工具作业单元
-profile:
-  tia_version: V19
-  cpu_type_id: "OrderNumber:6ES7 511-1AK01-0AB0/V2.5"
 
 stations:
   0: 单元级

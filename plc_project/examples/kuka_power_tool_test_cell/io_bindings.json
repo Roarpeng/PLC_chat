@@ -1,0 +1,162 @@
+[
+  {
+    "signal": "ST01_PartPresent_In",
+    "address": "%I0.0",
+    "tag_name": "IO_ST01_PartPresent_In"
+  },
+  {
+    "signal": "ST01_PartEmpty_In",
+    "address": "%I0.1",
+    "tag_name": "IO_ST01_PartEmpty_In"
+  },
+  {
+    "signal": "ST01_Dock_AtOpen",
+    "address": "%I0.2",
+    "tag_name": "IO_ST01_Dock_AtOpen"
+  },
+  {
+    "signal": "ST01_Dock_AtClose",
+    "address": "%I0.3",
+    "tag_name": "IO_ST01_Dock_AtClose"
+  },
+  {
+    "signal": "ST01_ToolId_Pin1",
+    "address": "%I0.4",
+    "tag_name": "IO_ST01_ToolId_Pin1"
+  },
+  {
+    "signal": "ST01_ToolId_Pin2",
+    "address": "%I0.5",
+    "tag_name": "IO_ST01_ToolId_Pin2"
+  },
+  {
+    "signal": "ST01_ToolId_Clamped",
+    "address": "%I0.6",
+    "tag_name": "IO_ST01_ToolId_Clamped"
+  },
+  {
+    "signal": "ST01_Dock_CmdOpen",
+    "address": "%Q0.0",
+    "tag_name": "IO_ST01_Dock_CmdOpen"
+  },
+  {
+    "signal": "ST01_Dock_CmdClose",
+    "address": "%Q0.1",
+    "tag_name": "IO_ST01_Dock_CmdClose"
+  },
+  {
+    "signal": "ST02_PartPresent_In",
+    "address": "%I1.0",
+    "tag_name": "IO_ST02_PartPresent_In"
+  },
+  {
+    "signal": "ST02_PartEmpty_In",
+    "address": "%I1.1",
+    "tag_name": "IO_ST02_PartEmpty_In"
+  },
+  {
+    "signal": "ST02_Dock_AtOpen",
+    "address": "%I1.2",
+    "tag_name": "IO_ST02_Dock_AtOpen"
+  },
+  {
+    "signal": "ST02_Dock_AtClose",
+    "address": "%I1.3",
+    "tag_name": "IO_ST02_Dock_AtClose"
+  },
+  {
+    "signal": "ST02_ToolId_Pin1",
+    "address": "%I1.4",
+    "tag_name": "IO_ST02_ToolId_Pin1"
+  },
+  {
+    "signal": "ST02_ToolId_Pin2",
+    "address": "%I1.5",
+    "tag_name": "IO_ST02_ToolId_Pin2"
+  },
+  {
+    "signal": "ST02_ToolId_Clamped",
+    "address": "%I1.6",
+    "tag_name": "IO_ST02_ToolId_Clamped"
+  },
+  {
+    "signal": "ST02_Dock_CmdOpen",
+    "address": "%Q1.0",
+    "tag_name": "IO_ST02_Dock_CmdOpen"
+  },
+  {
+    "signal": "ST02_Dock_CmdClose",
+    "address": "%Q1.1",
+    "tag_name": "IO_ST02_Dock_CmdClose"
+  },
+  {
+    "signal": "EE_Locked",
+    "address": "%I2.0",
+    "tag_name": "IO_EE_Locked"
+  },
+  {
+    "signal": "EE_Unlocked",
+    "address": "%I2.1",
+    "tag_name": "IO_EE_Unlocked"
+  },
+  {
+    "signal": "EE_ToolPin1",
+    "address": "%I2.2",
+    "tag_name": "IO_EE_ToolPin1"
+  },
+  {
+    "signal": "EE_ToolPin2",
+    "address": "%I2.3",
+    "tag_name": "IO_EE_ToolPin2"
+  },
+  {
+    "signal": "EE_TriggerAtWork",
+    "address": "%I2.4",
+    "tag_name": "IO_EE_TriggerAtWork"
+  },
+  {
+    "signal": "EE_TriggerAtHome",
+    "address": "%I2.5",
+    "tag_name": "IO_EE_TriggerAtHome"
+  },
+  {
+    "signal": "EE_Clamp",
+    "address": "%Q2.0",
+    "tag_name": "IO_EE_Clamp"
+  },
+  {
+    "signal": "EE_Unclamp",
+    "address": "%Q2.1",
+    "tag_name": "IO_EE_Unclamp"
+  },
+  {
+    "signal": "EE_TriggerWork",
+    "address": "%Q2.2",
+    "tag_name": "IO_EE_TriggerWork"
+  },
+  {
+    "signal": "Cell_HoldReq",
+    "address": "%I2.6",
+    "tag_name": "IO_Cell_HoldReq"
+  },
+  {
+    "signal": "Cell_ResumeReq",
+    "address": "%I2.7",
+    "tag_name": "IO_Cell_ResumeReq"
+  },
+  {
+    "signal": "Cell_AbortReq",
+    "address": "%I3.0",
+    "tag_name": "IO_Cell_AbortReq"
+  },
+  {
+    "signal": "Tool_Voltage",
+    "address": "%ID64",
+    "tag_name": "IO_Tool_Voltage"
+  },
+  {
+    "signal": "Tool_Current",
+    "address": "%ID68",
+    "tag_name": "IO_Tool_Current"
+  }
+]

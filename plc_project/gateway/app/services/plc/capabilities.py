@@ -17,6 +17,23 @@ _HOST_REF_TYPES: dict[str, tuple[str, str]] = {
 }
 
 
+def host_ref_types(ws=None) -> dict[str, tuple[str, str]]:
+    """Build parameter reference map including declared ws.cell.params and ws.cell.host.cmds."""
+    refs = dict(_HOST_REF_TYPES)
+    if ws is None or not getattr(ws, "cell", None):
+        return refs
+    for pname, pspec in (getattr(ws.cell, "params", None) or {}).items():
+        ptype = str(getattr(pspec, "type", None) or (pspec.get("type") if isinstance(pspec, dict) else "Int"))
+        refs[pname] = (f"Param.{pname}", ptype)
+        refs[f"Param.{pname}"] = (f"Param.{pname}", ptype)
+    host_spec = getattr(ws.cell, "host", None)
+    for cname, cspec in (getattr(host_spec, "cmds", None) or {}).items():
+        ctype = str(getattr(cspec, "type", None) or (cspec.get("type") if isinstance(cspec, dict) else "Int"))
+        refs[cname] = (f"Host.{cname}", ctype)
+        refs[f"Host.{cname}"] = (f"Host.{cname}", ctype)
+    return refs
+
+
 def declarations(spec):
     pins = spec.get("pins_in") or {}
     result = {}
@@ -43,7 +60,7 @@ def declarations(spec):
     }
 
 
-def validate(op, driver, cap):
+def validate(op, driver, cap, *, ws=None):
     if len(op.devices) != 1 or not op.command or not op.timeout_ms or not op.feedback:
         raise SpecError(f"{op.label} 需要单台元件、动作名、明确的完成反馈与超时")
     if driver in ("robot_job", "actuator_2pos"):
@@ -53,13 +70,18 @@ def validate(op, driver, cap):
         raise SpecError(f"{driver} 未声明动作 {op.command}")
     if set(action["params"]) != set(op.arguments):
         raise SpecError(f"{op.label} 参数必须为 {list(action['params'])}")
+    ref_types = host_ref_types(ws)
     resolved: dict[str, Any] = {}
     for key, typ in action["params"].items():
         v = op.arguments[key]
         integer = {"Int": (-32768, 32767), "DInt": (-2147483648, 2147483647), "UInt": (0, 65535)}
         if isinstance(v, str):
-            ref = _HOST_REF_TYPES.get(v.strip())
-            ok = ref is not None and (ref[1] == typ or (ref[1] == "Int" and typ in ("Int", "DInt")))
+            ref = ref_types.get(v.strip())
+            ok = ref is not None and (
+                ref[1] == typ
+                or (ref[1] == "Int" and typ in ("Int", "DInt"))
+                or (ref[1] == "Real" and typ in ("Real", "LReal"))
+            )
             if ok and ref is not None:
                 resolved[key] = ref[0]
         elif typ == "Bool":

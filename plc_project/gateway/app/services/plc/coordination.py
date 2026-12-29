@@ -20,6 +20,29 @@ INSTRUCTIONS = """
 """
 
 
+def _has_station_step_pairs(text: str, ws: Workspace | None = None) -> bool:
+    """Return True when the text explicitly names at least 2 distinct stations paired with steps."""
+    raw = text or ""
+    if ws is not None:
+        matched_sids: set[str] = set()
+        for sid, st in ws.stations.items():
+            if st.role == "process":
+                continue
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(sid)}(?![A-Za-z0-9_])", raw, re.IGNORECASE) or (
+                st.name and st.name in raw
+            ):
+                matched_sids.add(sid)
+        has_steps = bool(re.search(r"(?:步|步骤|step)\s*\d+|\d+\s*[-→>]+\s*\d+", raw, re.IGNORECASE))
+        if len(matched_sids) >= 2 and has_steps:
+            return True
+    pair_hits = re.findall(
+        r"\b(?:ST\d{1,4}|Bay\d+)\b[^；;\n]{0,30}?(?:步|步骤|step)\s*\d+",
+        raw,
+        re.IGNORECASE,
+    )
+    return len(pair_hits) >= 2
+
+
 def requested(text):
     return bool(
         re.search(
@@ -86,7 +109,7 @@ def attach(plan, raw, text):
                 "共享区域规则未完整识别。请补充参与方优先级、申请和占用步骤、释放反馈、超时及中止后的复位策略"
             )
         return plan
-    if not requested(text):
+    if not requested(text) and not _has_station_step_pairs(text):
         raise SpecError("需求中未找到互斥或资源约束，请明确适用区域")
     if not isinstance(policy, dict):
         raise SpecError("资源规则必须是结构化对象")
@@ -98,7 +121,150 @@ def attach(plan, raw, text):
 
 class Understand(BaseModel):
     spec_hash: str
-    prompt: str = Field(min_length=1, max_length=4000)
+    prompt: str = Field(default="", max_length=4000)
+    resources: list[dict] | None = None
+    timeout_ms: int = 2000
+    priority: str = "listed"
+    recovery: str = "review_reset"
+    restart: str | None = None
+    require_llm: bool = False
+
+
+def _deterministic_understand(ws: Workspace, devices: dict, body: Understand) -> dict:
+    """Build or clarify a shared-zone policy deterministically when LLM is unconfigured."""
+    text = (body.prompt or "").strip()
+    if body.resources:
+        policy: dict = {
+            "resources": body.resources,
+            "timeout_ms": int(body.timeout_ms or 2000),
+            "priority": body.priority or "listed",
+            "recovery": body.recovery or "review_reset",
+        }
+        if body.restart:
+            policy["restart"] = body.restart
+        return {"policy": policy, "questions": []}
+
+    if not text:
+        raise SpecError("请提供资源互斥描述或工站步骤配置")
+
+    # Find mentioned stations in prompt appearance order
+    station_hits: list[tuple[int, str]] = []
+    for sid in devices:
+        st = ws.stations[sid]
+        pos = -1
+        m_id = re.search(rf"(?<![A-Za-z0-9_]){re.escape(sid)}(?![A-Za-z0-9_])", text, re.IGNORECASE)
+        if m_id:
+            pos = m_id.start()
+        elif st.name and st.name in text:
+            pos = text.find(st.name)
+        if pos >= 0:
+            station_hits.append((pos, sid))
+    station_hits.sort(key=lambda item: item[0])
+    ordered_sids = [sid for _, sid in station_hits]
+
+    if len(ordered_sids) < 2:
+        return {
+            "policy": None,
+            "questions": [
+                "请明确至少两个参与共享区互斥的工站（例如 ST01 与 ST02），并说明各自的申请步、占用步与释放反馈。"
+            ],
+        }
+
+    # Split prompt into per-station slices based on station hit positions
+    members: list[dict] = []
+    missing_questions: list[str] = []
+    for idx, sid in enumerate(ordered_sids):
+        start = station_hits[idx][0]
+        end = station_hits[idx + 1][0] if idx + 1 < len(station_hits) else len(text)
+        clause = text[start:end]
+        st = ws.stations[sid]
+        contacts = list(devices[sid]["feedback"])
+
+        req_steps: list[int] = []
+        hold_steps: list[int] = []
+        m_req = re.search(r"申请(?:步|步骤)?[:：\s]*(\d+)", clause)
+        m_hold = re.search(r"(?:占用|保持|执行)(?:步|步骤)?[:：\s]*(\d+(?:\s*[,，、\s]+\s*\d+)*)", clause)
+        if m_req:
+            req_steps = [int(m_req.group(1))]
+        if m_hold:
+            hold_steps = [int(x) for x in re.findall(r"\d+", m_hold.group(1))]
+        if not req_steps and not hold_steps:
+            step_nums = [int(x) for x in re.findall(r"(?:步|步骤|step)\s*(\d+)", clause, re.IGNORECASE)]
+            if len(step_nums) >= 2:
+                req_steps = [step_nums[0]]
+                hold_steps = step_nums[1:]
+        if not req_steps:
+            # Match step names from this station
+            for sno, sname in devices[sid]["steps"].items():
+                if sname and sname in clause:
+                    if not req_steps:
+                        req_steps = [int(sno)]
+                    else:
+                        hold_steps.append(int(sno))
+
+        # Parse release contacts in clause or full text
+        release: dict[str, bool] = {}
+        search_scope = clause + "\n" + text
+        for ckey in contacts:
+            m_rel = re.search(
+                rf"(NOT\s+)?{re.escape(ckey)}(?:\s*=\s*(true|false|1|0))?",
+                clause,
+                re.IGNORECASE,
+            )
+            if not m_rel:
+                m_rel = re.search(
+                    rf"(NOT\s+)?{re.escape(ckey)}(?:\s*=\s*(true|false|1|0))?",
+                    search_scope,
+                    re.IGNORECASE,
+                )
+            if m_rel:
+                neg = bool(m_rel.group(1))
+                val_raw = (m_rel.group(2) or "").lower()
+                if val_raw in {"false", "0"}:
+                    want = False
+                elif val_raw in {"true", "1"}:
+                    want = True
+                else:
+                    want = not neg
+                release[ckey] = want
+
+        if not release and len(contacts) == 1:
+            # Single known contact with explicit release polarity phrase
+            if re.search(r"(?:释放|完成|复位|离开|为\s*0|FALSE)", clause, re.IGNORECASE):
+                release[contacts[0]] = not bool(re.search(r"(?:为\s*0|FALSE|复位|断开)", clause, re.IGNORECASE))
+
+        if not req_steps or not hold_steps:
+            missing_questions.append(f"请明确 {st.name}（{sid}）的申请步号与连续占用步号。")
+        if not release:
+            avail = ", ".join(contacts[:6]) if contacts else "（无可用布尔反馈）"
+            missing_questions.append(f"请明确 {st.name}（{sid}）的释放反馈信号及期望状态（可选：{avail}）。")
+
+        members.append({
+            "station": sid,
+            "request": req_steps,
+            "hold": hold_steps,
+            "release": release,
+        })
+
+    if missing_questions:
+        return {"policy": None, "questions": missing_questions[:8]}
+
+    m_zone = re.search(r"(?:共享区|干涉区|资源区|资源)[：:\s]*[“\"]?([\u4e00-\u9fffA-Za-z0-9_]{2,24})[”\"]?", text)
+    zone_name = m_zone.group(1) if m_zone else "共享区域"
+    m_to = re.search(r"(\d+(?:\.\d+)?)\s*(ms|毫秒|s|秒)", text, re.IGNORECASE)
+    timeout_ms = int(body.timeout_ms or 2000)
+    if m_to:
+        val = float(m_to.group(1))
+        timeout_ms = round(val * (1000 if m_to.group(2).lower() in {"s", "秒"} else 1))
+    policy = {
+        "resources": [{"name": zone_name, "members": members}],
+        "timeout_ms": timeout_ms,
+        "priority": body.priority or "listed",
+        "recovery": body.recovery or "review_reset",
+    }
+    if body.restart or re.search(r"掉电|断电恢复|重新上电", text):
+        policy["restart"] = body.restart or "review_idle"
+    return {"policy": policy, "questions": []}
 
 
 def understand(pid, body):
@@ -108,9 +274,6 @@ def understand(pid, body):
     files = bp.version(pid, body.spec_hash)["files"]
     if bp._read(bp._root(pid) / "head.json")["spec_hash"] != body.spec_hash:
         raise SpecError("当前版本已变化，请刷新")
-    settings = blueprint_nl.llm_settings()
-    if not settings:
-        raise SpecError("模型未配置，可在资源与恢复页选择设备与步骤后提交蓝图草案")
     ws = Workspace.from_files(files)
     devices = {
         sid: {
@@ -121,6 +284,25 @@ def understand(pid, body):
         for sid, dev in catalog(ws).items()
         if ws.stations[sid].role != "process"
     }
+    settings = blueprint_nl.llm_settings()
+    if not settings:
+        if body.require_llm:
+            raise SpecError("模型未配置，可在资源与恢复页选择设备与步骤后提交蓝图草案")
+        det = _deterministic_understand(ws, devices, body)
+        if det["questions"]:
+            return {"questions": det["questions"]}
+        policy = det["policy"]
+        source_text = body.prompt or "共享区域规则"
+        files = bind(files, policy, source_text)
+        parsed = Workspace.from_files(files)
+        return {
+            "questions": [],
+            "spec_hash": body.spec_hash,
+            "policy": parsed.coordination.model_dump(exclude_none=True),
+            "summary": describe(parsed),
+            "source": "deterministic",
+        }
+
     try:
         answer, _ = blueprint_nl.chat_completion_raw(
             [
@@ -154,7 +336,7 @@ def understand(pid, body):
             ][:8]
         }
     policy = result.get("coordination")
-    if not requested(body.prompt):
+    if not requested(body.prompt) and not _has_station_step_pairs(body.prompt, ws):
         raise SpecError("请明确互斥区或共享资源和参与设备，未生成任何规则")
     files = bind(files, policy, body.prompt)
     parsed = Workspace.from_files(files)

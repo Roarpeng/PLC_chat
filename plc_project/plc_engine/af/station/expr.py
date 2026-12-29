@@ -7,13 +7,13 @@
 from __future__ import annotations
 
 import re
-from functools import cache
+from functools import lru_cache
 from typing import Protocol
 
 _CMP = {"=", "==", "<>", "!=", "<", "<=", ">", ">="}
 _OP = {"&&": "AND", "||": "OR", "==": "=", "!=": "<>"}
 _TOKEN = re.compile(
-    r"\s*(?:(?P<time>T#[0-9A-Za-z_]+)|(?P<num>\d+(?:\.\d+)?)|(?P<id>[A-Za-z_]\w*)"
+    r"\s*(?:(?P<time>[Tt]#\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s)(?:_?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s))*(?![A-Za-z0-9_]))|(?P<num>\d+(?:\.\d+)?)|(?P<id>[A-Za-z_]\w*)"
     r"|(?P<op><>|<=|>=|==|!=|&&|\|\||[-+*/()<>=!,.\[\]]))"
 )
 
@@ -28,6 +28,7 @@ class Resolver(Protocol):
 
 class _Parser:
     def __init__(self, text: str) -> None:
+        text = text.strip()
         self.text = text
         self.toks: list[tuple[str, str]] = []
         pos = 0
@@ -121,8 +122,10 @@ class _Parser:
             self.i += 1
             return ("lit", value)
         if kind == "id":
-            self.i += 1
             upper = value.upper()
+            if upper in ("AND", "OR", "NOT"):
+                raise ExprError(f"关键字 {value} 不能作为变量名：{self.text}")
+            self.i += 1
             if upper in ("TRUE", "FALSE"):
                 return ("lit", upper)
             index = None
@@ -141,7 +144,7 @@ class _Parser:
         raise ExprError(f"表达式缺少操作数：{self.text}")
 
 
-@cache
+@lru_cache(maxsize=4096)
 def parse(text: str) -> tuple:
     """Parse expression text into a hashable AST tuple; results are cached."""
     return _Parser(text).parse()

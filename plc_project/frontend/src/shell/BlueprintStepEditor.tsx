@@ -359,7 +359,7 @@ function HandlerList({
                 onChange={(e) => patchRow(row.id, { alarmProblem: e.target.value })}
               />
             </Field>
-            <Field label="工位" hint={row.alarmReaction ? `报警反应：${row.alarmReaction}（在源码里维护）` : undefined}>
+            <Field label="工位">
               <input
                 aria-label="报警的工位"
                 title="执行元件属于工具休息工位这类多工位设备时才填；可以写变量名"
@@ -368,6 +368,19 @@ function HandlerList({
                 value={row.alarmStation}
                 onChange={(e) => patchRow(row.id, { alarmStation: e.target.value })}
               />
+            </Field>
+            <Field label="报警反应">
+              <select
+                aria-label="周期检查报警反应"
+                disabled={disabled}
+                value={row.alarmReaction ?? ""}
+                onChange={(e) => patchRow(row.id, { alarmReaction: e.target.value || null })}
+              >
+                <option value="">默认 (abort)</option>
+                <option value="abort">abort · 全单元中止</option>
+                <option value="stop">stop · 受控停止</option>
+                <option value="hold">hold · 原位保持</option>
+              </select>
             </Field>
             <Field label="附加">
               <input
@@ -575,6 +588,16 @@ export function BlueprintStepEditor({
         />
       </Field>
 
+      <Field label="需求依据 (requirement)" hint="追溯需求原句或条款编号，可编辑">
+        <input
+          aria-label="需求依据"
+          placeholder="例如：上料到位后夹紧气缸伸出"
+          disabled={busy}
+          value={draft.requirement}
+          onChange={(e) => update({ requirement: e.target.value })}
+        />
+      </Field>
+
       <fieldset className="bp-editor-group" disabled={busy}>
         <legend>等待</legend>
         <div className="bp-editor-radios">
@@ -634,11 +657,27 @@ export function BlueprintStepEditor({
             <input
               type="checkbox"
               checked={draft.timeoutOn}
-              onChange={(e) => update({ timeoutOn: e.target.checked })}
+              onChange={(e) =>
+                update({
+                  timeoutOn: e.target.checked,
+                  ...(e.target.checked ? {} : { timeoutMs: "" }),
+                })
+              }
             />
             <span>超时处理</span>
           </label>
         </legend>
+        {!draft.timeoutOn && draft.timeoutMs.trim() !== "" && (
+          <Field label="超时时间（ms）" hint="当前未启用超时报警，仅保留超时时间">
+            <input
+              aria-label="超时时间"
+              placeholder="60000"
+              inputMode="numeric"
+              value={draft.timeoutMs}
+              onChange={(e) => update({ timeoutMs: e.target.value })}
+            />
+          </Field>
+        )}
         {draft.timeoutOn && (
           <>
             <Field label="超时时间（ms）">
@@ -683,6 +722,18 @@ export function BlueprintStepEditor({
                   value={draft.timeoutAlarmExtra}
                   onChange={(e) => update({ timeoutAlarmExtra: e.target.value })}
                 />
+              </Field>
+              <Field label="报警反应">
+                <select
+                  aria-label="超时报警反应"
+                  value={draft.timeoutAlarmReaction}
+                  onChange={(e) => update({ timeoutAlarmReaction: e.target.value })}
+                >
+                  <option value="">默认 (abort)</option>
+                  <option value="abort">abort · 全单元中止</option>
+                  <option value="stop">stop · 受控停止</option>
+                  <option value="hold">hold · 原位保持</option>
+                </select>
               </Field>
               {deviceChoices.length > 0 && (
                 <Field label="关联设备">

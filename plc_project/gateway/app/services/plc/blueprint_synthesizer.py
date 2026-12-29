@@ -1,342 +1,82 @@
 """Two-stage AI + algorithm NL-to-Blueprint synthesizer for AF V3.0 workspaces."""
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 import yaml
 
-from gateway.app.services.plc import blueprint_io_binder
+from gateway.app.services.plc import blueprint_io_binder, patch_dsl
 from gateway.app.services.plc.llm_explain import chat_completion_raw, llm_settings
+from gateway.app.services.plc.synthesizer_catalog import (  # noqa: F401
+    _ASCII_IDENT_RE,
+    _CN_COUNTS,
+    _COUNT_BEFORE_RE,
+    _COUNT_IN_NAME_RE,
+    _COUNT_PREFIX_RE,
+    _DEFAULT_REGISTRY_PATH,
+    _DEVICE_PATTERNS,
+    _DRIVER_TAG_PREFIX,
+    _GENERIC_STATION_PREFIXES,
+    _HOME_ACTION,
+    _LABEL_HINTS,
+    _MEASURE_WORD_RE,
+    _NAME_PREFIX_LIMIT,
+    _NAME_REJECT_WORDS,
+    _PROBLEMS,
+    _PROCESS_COMPONENT,
+    _PROCESS_DEFAULT_ID,
+    _PROCESS_DEFAULT_NAME,
+    _PROCESS_NAME_RE,
+    _RESET_DRIVERS,
+    _STATION_HEADER_RE,
+    _STATION_ID_RE,
+    _STATION_NAME_RE,
+    _TRAILING_NUMBER_RE,
+    _TYPE_ID_PREFIX,
+    _WORKSTATION_NAME_RE,
+    _WORKSTATION_SUFFIX_RE,
+    _WORKSTATION_SUFFIXES,
+    _allocate_device_id,
+    _cell_identifier,
+    _collect_used_device_ids,
+    _count_value,
+    _counted_name,
+    _device_ascii_hint,
+    _plausible_station_name,
+    _safe_ident,
+    _safe_station_id,
+    _station_base_name,
+    _station_count,
+    default_registry_text,
+    load_driver_catalog,
+)
 from plc_engine.af.station import build as af_build
 from plc_engine.af.station import graph as af_graph
+from plc_engine.af.station.schema_models import SCL_RESERVED
 from plc_engine.af.station.spec import (
-    SCL_RESERVED,
+    _DEVICE_ID_RE,
+    _PHYSICAL_INPUT_DRIVERS,
     SCL_TYPES,
     SpecError,
     Workspace,
-    _DEVICE_ID_RE,
-    _PHYSICAL_INPUT_DRIVERS,
     check_identifier,
 )
 
-_DRIVER_TAG_PREFIX: dict[str, str] = {
-    "actuator_2pos": "YV",
-    "valve_1sol": "YV",
-    "motor_dol": "M",
-    "servo_axis": "SV",
-    "digital_sensor": "BG",
-    "analog_in": "BP",
-    "process_device": "PD",
-    "dock": "DK",
-    "robot_job": "RB",
-    "tool_id_pins": "ID",
-    "battery_mon": "BM",
-}
-
-
-def _allocate_device_id(station_id: str, driver: str, used_tag_ids: set[str]) -> str:
-    prefix = _DRIVER_TAG_PREFIX.get(driver, "DEV")
-    seq = 1
-    while True:
-        candidate = f"{station_id}-{prefix}{seq:02d}"
-        if candidate.lower() not in used_tag_ids:
-            used_tag_ids.add(candidate.lower())
-            return candidate
-        seq += 1
-
-
-def _collect_used_device_ids(ws: Workspace) -> set[str]:
-    used: set[str] = set()
-    for st_plan in ws.plans.values():
-        for dev in st_plan.values():
-            if dev.name == "Req":
-                continue
-            for raw in dev.device_ids:
-                if raw.strip():
-                    used.add(raw.strip().lower())
-    return used
-
-_DEFAULT_REGISTRY_PATH = (
-    Path(__file__).resolve().parents[4] / "plc_engine" / "af" / "station" / "drivers" / "af-driver-registry.yaml"
-)
-
-_ASCII_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
-_STATION_HEADER_RE = re.compile(r"(ST\d{1,4})\s*[:：]?\s*([^\n，,。；;]{1,24})?", re.IGNORECASE)
-_STATION_NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z0-9_]{2,12}(?:工位|工站|站|单元))")
-
 # Ordered from most specific phrases to generic fallbacks so compound terms match accurately.
-_DEVICE_PATTERNS: tuple[dict[str, Any], ...] = (
-    {
-        "driver": "analog_in",
-        "keywords": ("压力传感器", "温度传感器", "流量传感器", "称重传感器", "模拟量传感器", "压力检测", "温度检测", "称重", "模拟量", "pressure", "weight", "analog"),
-        "default_id": "AnalogIn",
-        "default_label": "模拟量检测",
-        "component": "模拟量传感器",
-        "signals": [
-            {"pin": "i_rRaw", "suffix": "Raw", "dir": "I", "type": "Real", "desc": "模拟量输入"},
-        ],
-        "action_step": {"kind": "analog_check"},
-        # 只监视、不动作：调度节点不调用它，物理工位把它放在常驻监视或步骤条件里
-        "services": [],
-    },
-    {
-        "driver": "valve_1sol",
-        "keywords": ("单电控气缸", "单电控阀", "单电控", "吹气阀", "真空阀", "真空吸盘", "吸盘阀", "电磁阀", "solenoid", "valve", "vacuum"),
-        "default_id": "Valve",
-        "default_label": "电磁阀",
-        "component": "电磁阀",
-        "signals": [
-            {"pin": "i_bAtWork", "suffix": "WorkPos", "dir": "I", "type": "Bool", "desc": "工作到位"},
-            {"pin": "i_bAtHome", "suffix": "HomePos", "dir": "I", "type": "Bool", "desc": "原位到位"},
-            {"pin": "o_qWork", "suffix": "Out", "dir": "Q", "type": "Bool", "desc": "工作电磁阀输出"},
-        ],
-        "action_step": {"kind": "valve"},
-        "services": [
-            {"name": "Work", "label": "工作", "action": "Work", "done": "AtWork", "phase": "forward", "timeout_ms": 4000},
-            {"name": "Home", "label": "复位", "action": "Home", "done": "AtHome", "phase": "return", "timeout_ms": 4000},
-        ],
-    },
-    {
-        "driver": "actuator_2pos",
-        "keywords": ("上料气缸", "夹紧气缸", "定位气缸", "阻挡气缸", "顶升气缸", "推料气缸", "压紧气缸", "双电控气缸", "气缸", "夹爪", "cylinder", "clamp", "actuator"),
-        "default_id": "Cyl",
-        "default_label": "气缸",
-        "component": "气缸执行器",
-        "signals": [
-            {"pin": "i_bAtA", "suffix": "AtA", "dir": "I", "type": "Bool", "desc": "伸出到位"},
-            {"pin": "i_bAtB", "suffix": "AtB", "dir": "I", "type": "Bool", "desc": "缩回到位"},
-            {"pin": "o_qA", "suffix": "CmdA", "dir": "Q", "type": "Bool", "desc": "伸出电磁阀"},
-            {"pin": "o_qB", "suffix": "CmdB", "dir": "Q", "type": "Bool", "desc": "缩回电磁阀"},
-        ],
-        "action_step": {"kind": "actuator_2pos"},
-        "services": [
-            {"name": "Extend", "label": "伸出", "action": "A", "done": "AtA", "phase": "forward", "timeout_ms": 5000},
-            {"name": "Retract", "label": "缩回", "action": "B", "done": "AtB", "phase": "return", "timeout_ms": 5000},
-        ],
-    },
-    {
-        "driver": "servo_axis",
-        "keywords": ("伺服轴", "伺服模组", "伺服滑台", "伺服电机", "定位轴", "伺服", "滑台", "模组", "servo", "axis", "gantry"),
-        "default_id": "Servo",
-        "default_label": "伺服轴",
-        "component": "伺服定位轴",
-        "signals": [
-            {"pin": "i_bHwReady", "suffix": "Ready", "dir": "I", "type": "Bool", "desc": "驱动器就绪"},
-            {"pin": "i_bHwHomed", "suffix": "Homed", "dir": "I", "type": "Bool", "desc": "回原点完成"},
-            {"pin": "i_bHwInPos", "suffix": "InPos", "dir": "I", "type": "Bool", "desc": "定位完成"},
-            {"pin": "o_qEnable", "suffix": "Enable", "dir": "Q", "type": "Bool", "desc": "伺服使能"},
-            {"pin": "o_qHome", "suffix": "Home", "dir": "Q", "type": "Bool", "desc": "回原点指令"},
-            {"pin": "o_qMoveAbs", "suffix": "MoveAbs", "dir": "Q", "type": "Bool", "desc": "绝对定位启动"},
-        ],
-        "action_step": {"kind": "servo"},
-        "services": [
-            {"name": "Move", "label": "定位", "action": "MoveAbs", "args": [100.0, 50.0], "done": "InPos", "phase": "forward", "timeout_ms": 15000},
-            {"name": "Stop", "label": "停止", "action": "Stop", "done": "NOT Busy", "phase": "return", "timeout_ms": 3000},
-        ],
-    },
-    {
-        "driver": "process_device",
-        "keywords": ("视觉拍照", "视觉检测", "视觉相机", "视觉", "相机", "拍照", "扫码枪", "扫码", "打标机", "打标", "拧紧机", "拧紧", "压装机", "压装", "检测仪", "vision", "camera", "scanner", "torque", "press"),
-        "default_id": "Proc",
-        "default_label": "工艺设备",
-        "component": "工艺检测设备",
-        "signals": [
-            {"pin": "i_bDevReady", "suffix": "Ready", "dir": "I", "type": "Bool", "desc": "设备就绪"},
-            {"pin": "i_bDevDone", "suffix": "Done", "dir": "I", "type": "Bool", "desc": "执行完成"},
-            {"pin": "i_bDevOk", "suffix": "Ok", "dir": "I", "type": "Bool", "desc": "结果合格"},
-            {"pin": "i_bDevNg", "suffix": "Ng", "dir": "I", "type": "Bool", "desc": "结果不合格"},
-            {"pin": "o_qStart", "suffix": "Start", "dir": "Q", "type": "Bool", "desc": "触发启动"},
-        ],
-        "action_step": {"kind": "process"},
-        "services": [
-            {"name": "Start", "label": "执行", "action": "Start", "args": [1], "done": "Done", "phase": "forward", "timeout_ms": 10000, "alarm_when": ("Ng", "识别不符")},
-            {"name": "Abort", "label": "中止", "action": "Abort", "done": "NOT Busy", "phase": "return", "timeout_ms": 3000},
-        ],
-    },
-    {
-        "driver": "motor_dol",
-        "keywords": ("传送带", "输送带", "皮带线", "皮带", "滚筒线", "滚筒", "变频电机", "电机", "马达", "风机", "水泵", "conveyor", "motor", "belt"),
-        "default_id": "Motor",
-        "default_label": "输送电机",
-        "component": "输送电机",
-        "signals": [
-            {"pin": "i_bRunning", "suffix": "RunFb", "dir": "I", "type": "Bool", "desc": "运行反馈"},
-            {"pin": "i_bOverload", "suffix": "Overload", "dir": "I", "type": "Bool", "desc": "过载报警"},
-            {"pin": "o_qFwd", "suffix": "RunCmd", "dir": "Q", "type": "Bool", "desc": "正转运行输出"},
-        ],
-        "action_step": {"kind": "motor"},
-        "services": [
-            {"name": "Run", "label": "运行", "action": "Fwd", "done": "Running", "phase": "forward", "timeout_ms": 3000},
-            {"name": "Stop", "label": "停止", "action": "Stop", "done": "NOT Running", "phase": "return", "timeout_ms": 3000},
-        ],
-    },
-    {
-        "driver": "digital_sensor",
-        "keywords": ("光电传感器", "接近传感器", "接近开关", "光电开关", "物料检测", "到位检测", "到位传感器", "光电", "传感器", "光栅", "sensor", "photo", "prox"),
-        "default_id": "Sensor",
-        "default_label": "光电传感器",
-        "component": "数字传感器",
-        "signals": [
-            {"pin": "i_bRaw", "suffix": "In", "dir": "I", "type": "Bool", "desc": "检测输入"},
-        ],
-        "action_step": {"kind": "sensor_wait"},
-        "services": [
-            {"name": "Wait", "label": "等待检测", "action": None, "done": "Active", "phase": "forward", "timeout_ms": 5000, "problem": "条件不满足"},
-        ],
-    },
-    {
-        "driver": "tool_id_pins",
-        "keywords": ("工具识别针", "工具ID识别", "tool_id_pins"),
-        "default_id": "ToolId",
-        "default_label": "工具识别",
-        "component": "工具识别",
-        "signals": [
-            {"pin": "i_bPin1", "suffix": "Pin1", "dir": "I", "type": "Bool", "desc": "编码位1"},
-            {"pin": "i_bPin2", "suffix": "Pin2", "dir": "I", "type": "Bool", "desc": "编码位2"},
-            {"pin": "i_bClamped", "suffix": "Clamped", "dir": "I", "type": "Bool", "desc": "夹紧确认"},
-        ],
-        "services": [],
-    },
-    {
-        "driver": "robot_job",
-        "keywords": ("机器人", "机械手", "机械臂", "kuka", "abb", "fanuc", "robot"),
-        "default_id": "Robot",
-        "default_label": "工业机器人",
-        "component": "工业机器人",
-        "signals": [],
-        "db_io": {"i_Sts": "@DB_Robot.Sts", "o_Cmd": "@DB_Robot.Cmd"},
-        "action_step": {"kind": "robot"},
-        "services": [
-            {"name": "RunJob", "label": "执行作业", "action": "RunJob", "args": [1, 1], "done": "Done", "phase": "forward", "timeout_ms": 20000},
-            {"name": "ToWait", "label": "回等待点", "action": "ToWait", "done": "Done", "phase": "return", "timeout_ms": 20000},
-        ],
-    },
-)
-
-_LABEL_HINTS = {
-    "上料": "Feed",
-    "下料": "Unload",
-    "出料": "Out",
-    "入料": "In",
-    "夹紧": "Clamp",
-    "定位": "Locate",
-    "阻挡": "Stop",
-    "顶升": "Lift",
-    "推料": "Push",
-    "压紧": "Press",
-    "旋转": "Rotate",
-    "视觉": "Vision",
-    "拍照": "Camera",
-    "扫码": "Scan",
-    "打标": "Mark",
-    "拧紧": "Torque",
-    "压装": "PressFit",
-    "传送带": "Conv",
-    "输送": "Conv",
-    "皮带": "Belt",
-    "光电": "Photo",
-    "物料": "Part",
-    "到位": "Present",
-    "压力": "Press",
-    "温度": "Temp",
-    "真空": "Vac",
-    "吹气": "Blow",
-}
-
-_PROBLEMS = {
-    "动作超时": 1,
-    "状态不一致": 2,
-    "识别不符": 3,
-    "条件不满足": 4,
-    "外部故障": 5,
-    "通信丢失": 6,
-    "数据非法": 7,
-    "命令被拒绝": 8,
-}
 
 
-def default_registry_text() -> str:
-    """Return built-in AF V3.0 driver registry YAML text."""
-    return _DEFAULT_REGISTRY_PATH.read_text(encoding="utf-8")
 
 
-def load_driver_catalog(registry_text: str = "") -> dict[str, Any]:
-    """Load driver definitions and summarize their pins/actions/statuses for synthesis."""
-    raw = registry_text.strip() or default_registry_text()
-    data = yaml.safe_load(raw) or {}
-    from .capabilities import declarations
-    drivers_out: dict[str, dict[str, Any]] = {}
-    for name, spec in (data.get("drivers") or {}).items():
-        if not isinstance(spec, dict):
-            continue
-        drivers_out[name] = {
-            "block": spec.get("block", ""),
-            "archetype": spec.get("archetype", ""),
-            "home_action": spec.get("home_action"),
-            "pins_in": {
-                pin: {
-                    "type": ps.get("type", "Bool"),
-                    "kind": ps.get("kind", "io"),
-                    "optional": bool(ps.get("optional", False)),
-                }
-                for pin, ps in (spec.get("pins_in") or {}).items()
-                if isinstance(ps, dict)
-            },
-            "pins_out": {
-                pin: {
-                    "type": ps.get("type", "Bool"),
-                    "kind": ps.get("kind", "status"),
-                    "optional": bool(ps.get("optional", False)),
-                }
-                for pin, ps in (spec.get("pins_out") or {}).items()
-                if isinstance(ps, dict)
-            },
-            "capabilities":declarations(spec),
-            "actions": list((spec.get("actions") or {}).keys()),
-            "status": list((spec.get("status") or {}).keys()),
-        }
-    return {"drivers": drivers_out, "raw": raw}
 
 
-def _cell_identifier(project_name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", project_name).strip("_")
-    if cleaned and cleaned[0].isalpha() and len(cleaned) <= 48:
-        return cleaned
-    return "AF_" + hashlib.sha256(project_name.encode("utf-8")).hexdigest()[:12]
 
 
-def _safe_ident(candidate: str, fallback: str, used: set[str]) -> str:
-    cleaned = _ASCII_IDENT_RE.sub("_", candidate).strip("_")
-    if not cleaned or not re.match(r"^[A-Za-z_]", cleaned):
-        cleaned = f"{fallback}_{cleaned}" if cleaned else fallback
-    if cleaned.lower() in {k.lower() for k in SCL_RESERVED}:
-        cleaned = f"{cleaned}_1"
-    base = cleaned[:28]
-    name = base
-    idx = 2
-    while name in used or name.lower() in {k.lower() for k in SCL_RESERVED}:
-        name = f"{base}_{idx}"
-        idx += 1
-    used.add(name)
-    return name
 
 
-def _device_ascii_hint(phrase: str, default_id: str) -> str:
-    parts: list[str] = []
-    for cn, en in _LABEL_HINTS.items():
-        if cn in phrase and en not in parts:
-            parts.append(en)
-    if parts:
-        base = "".join(parts[:2])
-        return base if default_id.lower() in base.lower() else f"{base}{default_id}"
-    ascii_tokens = re.findall(r"[A-Za-z][A-Za-z0-9]{1,12}", phrase)
-    if ascii_tokens:
-        return "".join(tok.capitalize() for tok in ascii_tokens[:2])
-    return default_id
+
+
 
 
 def _split_station_clauses(prompt: str) -> list[dict[str, str]]:
@@ -386,6 +126,112 @@ def _split_station_clauses(prompt: str) -> list[dict[str, str]]:
     return [{"id": "ST01", "name": single_name, "text": text}]
 
 
+_THRESHOLD_KEY_MAP: dict[str, str] = {
+    "hihi": "i_rHiHi",
+    "i_rhihi": "i_rHiHi",
+    "hi": "i_rHi",
+    "i_rhi": "i_rHi",
+    "lo": "i_rLo",
+    "i_rlo": "i_rLo",
+    "lolo": "i_rLoLo",
+    "i_rlolo": "i_rLoLo",
+    "scalemin": "i_rScaleMin",
+    "scale_min": "i_rScaleMin",
+    "i_rscalemin": "i_rScaleMin",
+    "scalemax": "i_rScaleMax",
+    "scale_max": "i_rScaleMax",
+    "i_rscalemax": "i_rScaleMax",
+}
+
+
+def _apply_analog_thresholds(params: dict[str, Any], raw_thresholds: Any, text: str = "") -> dict[str, Any]:
+    out = dict(params or {})
+    if isinstance(raw_thresholds, dict):
+        for k, v in raw_thresholds.items():
+            mapped = _THRESHOLD_KEY_MAP.get(str(k).strip().lower())
+            if mapped and isinstance(v, (int, float)) and not isinstance(v, bool):
+                out[mapped] = float(v)
+    if text:
+        m_hi = re.search(r"(?:高高报|上限|HiHi)\s*[:：=]?\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+        if m_hi and "i_rHiHi" not in out:
+            out["i_rHiHi"] = float(m_hi.group(1))
+        m_lo = re.search(r"(?:低低报|下限|LoLo)\s*[:：=]?\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+        if m_lo and "i_rLoLo" not in out:
+            out["i_rLoLo"] = float(m_lo.group(1))
+        m_range = re.search(r"范围\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)", text)
+        if m_range:
+            lo_val, hi_val = float(m_range.group(1)), float(m_range.group(2))
+            if lo_val < hi_val:
+                out.setdefault("i_rLoLo", lo_val)
+                out.setdefault("i_rHiHi", hi_val)
+    return out
+
+
+def _analog_threshold_guards(
+    devices: list[dict[str, Any]],
+    alarm_reaction: str = "abort",
+) -> list[dict[str, Any]]:
+    guards: list[dict[str, Any]] = []
+    reaction_doc = {"reaction": alarm_reaction} if alarm_reaction != "abort" else {}
+    for dev in devices:
+        if dev.get("driver") != "analog_in":
+            continue
+        p = dev.get("params") or {}
+        conds: list[str] = []
+        if "i_rHiHi" in p:
+            conds.append(f"{dev['id']}.HiHi")
+        if "i_rLoLo" in p:
+            conds.append(f"{dev['id']}.LoLo")
+        if not conds:
+            if "i_rHi" in p:
+                conds.append(f"{dev['id']}.Hi")
+            if "i_rLo" in p:
+                conds.append(f"{dev['id']}.Lo")
+        if conds:
+            guards.append({
+                "if": " OR ".join(conds),
+                "alarm": {
+                    "component": dev["component"],
+                    "problem": "数据非法",
+                    "device": dev["id"],
+                    **reaction_doc,
+                },
+            })
+    return guards
+
+
+def _extract_dwell_steps(text: str) -> list[dict[str, Any]]:
+    """Extract non-timeout duration literals (e.g. '2秒', '500ms', '1.5s') into dwell steps."""
+    dwells: list[dict[str, Any]] = []
+    if not text:
+        return dwells
+    for clause in re.split(r"[，,。；;\n]+", text):
+        c = clause.strip()
+        if not c:
+            continue
+        for m in re.finditer(
+            r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(毫秒|ms(?![A-Za-z])|秒|s(?![A-Za-z]))",
+            c,
+            re.IGNORECASE,
+        ):
+            prefix = c[max(0, m.start() - 8):m.start()]
+            if any(tok in prefix.lower() for tok in ("超时", "timeout", "周期", "防抖", "t#")):
+                continue
+            val = float(m.group(1))
+            unit = m.group(2).lower()
+            ms = max(100, round(val * (1 if unit in ("ms", "毫秒") else 1000)))
+            label_m = re.search(r"([\u4e00-\u9fff]{1,4})\s*$", prefix)
+            action_word = label_m.group(1) if label_m else "延时"
+            if action_word.endswith(("后", "再", "并")):
+                action_word = "延时保持"
+            dwells.append({
+                "name": f"{action_word}{m.group(0)}",
+                "after": f"T#{ms}ms",
+                "requirement": c[:120],
+            })
+    return dwells
+
+
 def _extract_devices_from_text(
     text: str,
     sid: str,
@@ -397,7 +243,10 @@ def _extract_devices_from_text(
     clauses = [
         c.strip()
         for c in re.split(
-            r"[，,。；;\n、]+|并且|然后|接着|随后|同时|配有|配备|带有|包含|采用|配合|搭配|加上|各有|都有|装有"
+            r"[，,。；;\n、]+|并且|然后|接着|随后|同时|配有|配备|带有|包含|采用|配合|搭配|加上|各有|都有|装有|之后|完成后|到位后"
+            r"|(?<=在位|到位|完成|检测|夹紧|伸出|缩回)后"
+            r"|(?<=.)后(?=(?:[^，,。；;\n]{0,8}(?:气缸|阀|电机|传送带|皮带|伺服|视觉|相机|扫码|拧紧|压装|机器人|推出|伸出|缩回|夹紧|定位)))"
+            r"|(?<=.)再(?=(?:[^，,。；;\n]{0,8}(?:气缸|阀|电机|伺服|视觉|机器人|推出|伸出|缩回|夹紧)))"
             r"|[和与及](?=[^传感器]*?(?:气缸|阀|电机|传送带|皮带|传感器|光电|伺服|视觉|相机|扫码|拧紧|压装|压力|温度|机器人))",
             text,
         )
@@ -427,14 +276,20 @@ def _extract_devices_from_text(
             # 设备名里的字不能再当另一台设备：「压装气缸」是一台气缸，不是「压装机 + 气缸」
             used_spans.append((min(span[0], label_m.start()), max(span[1], label_m.end())) if label_m else span)
             raw_label = (label_m.group(1) if label_m else matched_kw).strip("的与和及有加")
-            # 「两个在位传感器」里的数量词不属于设备名
+            # 「两个在位传感器」里的数量词不属于设备名；去掉动作前导词「检测」
             raw_label = _COUNT_PREFIX_RE.sub("", raw_label).strip("的与和及有加")
+            raw_label = re.sub(r"^(?:检测|检查|确认|等待)", "", raw_label) or raw_label
+            if matched_kw == "气缸" and raw_label.endswith(("推出", "伸出", "缩回")):
+                raw_label = raw_label[:-2] or "气缸"
             if len(raw_label) > 16:
                 raw_label = matched_kw
             if not raw_label or raw_label in seen_labels:
                 continue
             seen_labels.add(raw_label)
-            hint = _device_ascii_hint(raw_label, rule["default_id"])
+            if rule["driver"] == "digital_sensor" and ("工件" in raw_label or "物料" in raw_label) and "在位" in raw_label:
+                hint = "PartSen"
+            else:
+                hint = _device_ascii_hint(raw_label, rule["default_id"])
             dev_id = _safe_ident(hint, rule["default_id"], used_dev_ids)
 
             io_pins: dict[str, str] = {}
@@ -456,9 +311,11 @@ def _extract_devices_from_text(
                         "desc": sig_def["desc"],
                     })
 
-            params: dict[str, Any] = {}
+            params: dict[str, Any] = dict(rule.get("default_params") or {})
             if rule["driver"] == "actuator_2pos" and ("单感应" in text or "单反馈" in text):
                 params["i_bSingleFeedback"] = True
+            if rule["driver"] == "analog_in":
+                params = _apply_analog_thresholds(params, None, clause)
             devices.append({
                 "id": dev_id,
                 "driver": rule["driver"],
@@ -467,6 +324,7 @@ def _extract_devices_from_text(
                 "io_pins": io_pins,
                 "signals": signals,
                 "params": params,
+                "source_clause": clause[:120],
             })
 
     return devices
@@ -528,6 +386,8 @@ def _build_station_steps_from_devices(
     downstream_ack: str = "AckIn",
     use_stop_step: bool = False,
     alarm_reaction: str = "abort",
+    dwell_steps: list[dict[str, Any]] | None = None,
+    source_text: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     """Synthesize deterministic cyclic step sequence & ports for a station from its CM devices."""
     ports: dict[str, dict[str, str]] = {}
@@ -551,6 +411,7 @@ def _build_station_steps_from_devices(
         steps.append({
             "step": step_no,
             "name": "接收并回执",
+            "requirement": source_text[:120] if source_text else "上游交接",
             "do": [{"set": f"Port.{upstream_ack}", "value": True}],
             "wait": f"NOT Port.{upstream_req}",
             "then": [{"set": f"Port.{upstream_ack}", "value": False}],
@@ -558,13 +419,22 @@ def _build_station_steps_from_devices(
         })
         step_no += 10
 
-    # Wait on digital sensors / analog thresholds first if present
-    sensor_devs = [d for d in devices if d["driver"] == "digital_sensor"]
+    def _req_for(dev: dict[str, Any]) -> str:
+        return str(dev.get("source_clause") or source_text or dev.get("label") or dev["id"])[:120]
+
+    # Wait on digital sensors / tool_id_pins first if present
+    sensor_devs = [d for d in devices if d["driver"] in {"digital_sensor", "tool_id_pins"}]
     for sdev in sensor_devs:
+        wait_expr = (
+            f"{sdev['id']}.Valid"
+            if sdev["driver"] == "tool_id_pins"
+            else f"{sdev['id']}.Active"
+        )
         steps.append({
             "step": step_no,
             "name": f"等待{sdev['label']}",
-            "wait": f"{sdev['id']}.Active",
+            "requirement": _req_for(sdev),
+            "wait": wait_expr,
             "timeout_ms": 5000,
             "on_timeout": {
                 "alarm": {
@@ -578,14 +448,16 @@ def _build_station_steps_from_devices(
         })
         step_no += 10
 
-    # Forward / work actions for actuators, valves, motors, servos, process devices
-    work_devs = [d for d in devices if d["driver"] != "digital_sensor"]
+    # Forward / work actions for actuators, valves, motors, servos, process devices, dock, pid, multiaxis, battery
+    work_devs = [d for d in devices if d["driver"] not in {"digital_sensor", "tool_id_pins"}]
     for wdev in work_devs:
         drv = wdev["driver"]
+        req = _req_for(wdev)
         if drv == "actuator_2pos":
             steps.append({
                 "step": step_no,
                 "name": f"{wdev['label']}动作到位",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.A"}],
                 "wait": f"{wdev['id']}.AtA",
                 "timeout_ms": 5000,
@@ -603,9 +475,28 @@ def _build_station_steps_from_devices(
             steps.append({
                 "step": step_no,
                 "name": f"{wdev['label']}工作",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.Work"}],
                 "wait": f"{wdev['id']}.AtWork",
                 "timeout_ms": 4000,
+                "on_timeout": {
+                    "alarm": {
+                        "component": wdev["component"],
+                        "problem": "动作超时",
+                        "device": wdev["id"],
+                        **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
+                    }
+                },
+                "next": step_no + 10,
+            })
+        elif drv == "dock":
+            steps.append({
+                "step": step_no,
+                "name": f"打开{wdev['label']}",
+                "requirement": req,
+                "do": [{"call": f"{wdev['id']}.Open"}],
+                "wait": f"{wdev['id']}.Opened",
+                "timeout_ms": 5000,
                 "on_timeout": {
                     "alarm": {
                         "component": wdev["component"],
@@ -620,6 +511,7 @@ def _build_station_steps_from_devices(
             steps.append({
                 "step": step_no,
                 "name": f"启动{wdev['label']}",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.Fwd"}],
                 "wait": f"{wdev['id']}.Running",
                 "timeout_ms": 3000,
@@ -633,12 +525,14 @@ def _build_station_steps_from_devices(
                 },
                 "next": step_no + 10,
             })
-        elif drv == "servo_axis":
+        elif drv in {"servo_axis", "motion_multiaxis"}:
+            done_status = "InPosition" if drv == "motion_multiaxis" else "InPos"
             steps.append({
                 "step": step_no,
                 "name": f"{wdev['label']}定位",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.MoveAbs", "args": [100.0, 50.0]}],
-                "wait": f"{wdev['id']}.InPos",
+                "wait": f"{wdev['id']}.{done_status}",
                 "timeout_ms": 15000,
                 "on_timeout": {
                     "alarm": {
@@ -650,10 +544,29 @@ def _build_station_steps_from_devices(
                 },
                 "next": step_no + 10,
             })
+        elif drv == "pid_loop":
+            steps.append({
+                "step": step_no,
+                "name": f"启用{wdev['label']}",
+                "requirement": req,
+                "do": [{"call": f"{wdev['id']}.SetTarget", "args": [50.0]}],
+                "wait": f"NOT {wdev['id']}.Fault",
+                "timeout_ms": 3000,
+                "on_timeout": {
+                    "alarm": {
+                        "component": wdev["component"],
+                        "problem": "外部故障",
+                        "device": wdev["id"],
+                        **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
+                    }
+                },
+                "next": step_no + 10,
+            })
         elif drv == "process_device":
             steps.append({
                 "step": step_no,
                 "name": f"执行{wdev['label']}",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.Start", "args": [1]}],
                 "wait": f"{wdev['id']}.Done",
                 "when": [
@@ -682,6 +595,7 @@ def _build_station_steps_from_devices(
             steps.append({
                 "step": step_no,
                 "name": f"检查{wdev['label']}量程",
+                "requirement": req,
                 "wait": f"NOT {wdev['id']}.HiHi AND NOT {wdev['id']}.LoLo",
                 "timeout_ms": 3000,
                 "on_timeout": {
@@ -694,10 +608,28 @@ def _build_station_steps_from_devices(
                 },
                 "next": step_no + 10,
             })
+        elif drv == "battery_mon":
+            steps.append({
+                "step": step_no,
+                "name": f"检查{wdev['label']}",
+                "requirement": req,
+                "wait": f"NOT {wdev['id']}.ParamError AND NOT {wdev['id']}.LowBattery",
+                "timeout_ms": 3000,
+                "on_timeout": {
+                    "alarm": {
+                        "component": wdev["component"],
+                        "problem": "条件不满足",
+                        "device": wdev["id"],
+                        **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
+                    }
+                },
+                "next": step_no + 10,
+            })
         elif drv == "robot_job":
             steps.append({
                 "step": step_no,
                 "name": f"执行{wdev['label']}作业",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.RunJob", "args": [1, 1]}],
                 "wait": f"{wdev['id']}.Done",
                 "timeout_ms": 20000,
@@ -713,11 +645,22 @@ def _build_station_steps_from_devices(
             })
         step_no += 10
 
+    for dwell in dwell_steps or []:
+        steps.append({
+            "step": step_no,
+            "name": str(dwell.get("name") or "延时保持"),
+            "requirement": str(dwell.get("requirement") or source_text or "工艺延时")[:120],
+            "after": str(dwell["after"]),
+            "next": step_no + 10,
+        })
+        step_no += 10
+
     # If station had zero devices at all, insert a placeholder production step
-    if not sensor_devs and not work_devs:
+    if not sensor_devs and not work_devs and not dwell_steps:
         steps.append({
             "step": step_no,
             "name": "工站节拍执行",
+            "requirement": source_text[:120] if source_text else "工站节拍执行",
             "placeholder": True,
             "after": "T#500ms",
             "next": step_no + 10,
@@ -728,10 +671,12 @@ def _build_station_steps_from_devices(
     cleanup_calls: list[dict[str, Any]] = []
     for wdev in reversed(work_devs):
         drv = wdev["driver"]
+        req = _req_for(wdev)
         if drv == "actuator_2pos":
             steps.append({
                 "step": step_no,
                 "name": f"{wdev['label']}复位",
+                "requirement": req,
                 "do": [{"call": f"{wdev['id']}.B"}],
                 "wait": f"{wdev['id']}.AtB",
                 "timeout_ms": 5000,
@@ -749,17 +694,38 @@ def _build_station_steps_from_devices(
             step_no += 10
         elif drv == "valve_1sol":
             cleanup_calls.append({"call": f"{wdev['id']}.Home"})
-        elif drv == "motor_dol":
-            cleanup_calls.append({"call": f"{wdev['id']}.Stop"})
-        elif drv == "servo_axis":
+        elif drv == "dock":
+            steps.append({
+                "step": step_no,
+                "name": f"关闭{wdev['label']}",
+                "requirement": req,
+                "do": [{"call": f"{wdev['id']}.Close"}],
+                "wait": f"{wdev['id']}.Closed",
+                "timeout_ms": 5000,
+                "on_timeout": {
+                    "alarm": {
+                        "component": wdev["component"],
+                        "problem": "动作超时",
+                        "device": wdev["id"],
+                        **({"reaction": alarm_reaction} if alarm_reaction != "abort" else {}),
+                    }
+                },
+                "next": step_no + 10,
+            })
+            cleanup_calls.append({"call": f"{wdev['id']}.Close"})
+            step_no += 10
+        elif drv in {"motor_dol", "servo_axis", "motion_multiaxis"}:
             cleanup_calls.append({"call": f"{wdev['id']}.Stop"})
         elif drv == "process_device":
             cleanup_calls.append({"call": f"{wdev['id']}.Abort"})
+        elif drv == "pid_loop":
+            cleanup_calls.append({"call": f"{wdev['id']}.Disable"})
 
     if cleanup_calls and not has_downstream:
         steps.append({
             "step": step_no,
             "name": "输出归位",
+            "requirement": source_text[:120] if source_text else "输出归位",
             "do": cleanup_calls,
             "next": 0,
         })
@@ -767,6 +733,7 @@ def _build_station_steps_from_devices(
         steps.append({
             "step": step_no,
             "name": "发出完成交接",
+            "requirement": source_text[:120] if source_text else "下游交接",
             "do": [*cleanup_calls, {"set": f"Port.{downstream_req}", "value": True}],
             "wait": f"Port.{downstream_ack}",
             "next": step_no + 10,
@@ -774,6 +741,7 @@ def _build_station_steps_from_devices(
         steps.append({
             "step": step_no + 10,
             "name": "撤回完成请求",
+            "requirement": source_text[:120] if source_text else "下游交接",
             "do": [{"set": f"Port.{downstream_req}", "value": False}],
             "wait": f"NOT Port.{downstream_ack}",
             "next": 0,
@@ -784,7 +752,7 @@ def _build_station_steps_from_devices(
 
     reset_calls: list[dict[str, Any]] = []
     for wdev in devices:
-        if wdev["driver"] in {"actuator_2pos", "valve_1sol", "motor_dol", "analog_in", "servo_axis", "process_device"}:
+        if wdev["driver"] in _RESET_DRIVERS:
             reset_calls.append({"call": f"{wdev['id']}.Reset"})
 
     if use_stop_step:
@@ -802,7 +770,7 @@ def _build_station_steps_from_devices(
         "name": "故障停机与复位",
         "no_guard": True,
         **({"do": fault_do} if fault_do else {}),
-        "when": [{"if": "NOT Alarm.Active", "goto": 0}],
+        "when": [{"if": "Host.Reset AND NOT Alarm.Active", "goto": 0}],
     })
     return steps, ports
 
@@ -812,106 +780,22 @@ def _build_station_steps_from_devices(
 # 调度节点只发请求、等回执；物理工位各有自己的步序，对调度节点暴露“服务”（动作 + 完成状态）。
 # 同型的物理工位是一份步序（工位类型）的多个实例：步骤只写一次，实例各有工位号、名字和接线。
 
-_PROCESS_NAME_RE = re.compile(
-    r"process(?:\s*节点)?|单元调度(?:节点)?|调度(?:节点|工站|站)?|主控(?:节点)?|总控(?:节点)?",
-    re.IGNORECASE,
-)
-_STATION_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(ST\d{1,4})(?![A-Za-z0-9_])", re.IGNORECASE)
-_COUNT_PREFIX_RE = re.compile(r"^(?:总共|一共|共有|共|设有|配有|包括)?\s*([一二两三四五六七八九十]{1,3}|\d+)\s*[个台座套组条处]")
 # 「协调两个工具位」：数量夹在动词后面，数量之前的都不是工位名；「ST01 组装站」里的 01 是编号，不是数量
-_COUNT_IN_NAME_RE = re.compile(
-    r"(?:总共|一共|共有|共|设有|配有|包括)?(?<![A-Za-z0-9_])\s*(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*[个台座套组条处]"
-)
 # 「共有 4 个装配工位」：数量写在工位名前面，数字和量词之间还可能有空格
-_COUNT_BEFORE_RE = re.compile(
-    r"(?:总共|一共|共有|共|设有|配有|分为|分成|包括|有)?\s*(?<![A-Za-z0-9_])(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*$"
-)
-_MEASURE_WORD_RE = re.compile(r"^[个台座套组条处]")
-_TRAILING_NUMBER_RE = re.compile(r"[\s_\-]*(\d+)$")
-_CN_COUNTS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-_WORKSTATION_SUFFIXES = (
-    "工位|工站|站|单元|换电位|作业位|附件位|上料位|下料位|缓存位|暂存位|装配位|检测位|装夹位|取料位|放料位|待料位|过渡位|工具位"
-)
-_WORKSTATION_NAME_RE = re.compile(rf"[\u4e00-\u9fffA-Za-z0-9_]{{0,12}}(?:{_WORKSTATION_SUFFIXES})")
-_WORKSTATION_SUFFIX_RE = re.compile(rf"(?:{_WORKSTATION_SUFFIXES})$")
 # 这些“…工位 / …站”是在说类别，不是某个具体的工位
-_GENERIC_STATION_PREFIXES = (
-    "物理", "各", "每", "所有", "全部", "其它", "其他", "执行", "相邻", "上游", "下游", "同", "本", "该",
-    "下述", "以下", "对应", "整体", "整个", "一个", "单个", "多个", "这个", "那个", "新的", "各台", "各条",
-)
-_NAME_REJECT_WORDS = ("各", "每", "所有", "全部", "请求", "调度", "协调", "控制", "管理", "包括", "包含", "需要", "要求")
-_NAME_PREFIX_LIMIT = 6
-_PROCESS_DEFAULT_ID = "ST00"
-_PROCESS_DEFAULT_NAME = "单元调度"
-_PROCESS_COMPONENT = "工位响应"
-_TYPE_ID_PREFIX = "T"
 # 故障 / 停止时让设备回原位的动作，和传统流水线生成保持一致
-_HOME_ACTION = {
-    "actuator_2pos": "B",
-    "valve_1sol": "Home",
-    "motor_dol": "Stop",
-    "servo_axis": "Stop",
-    "process_device": "Abort",
-}
-_RESET_DRIVERS = {"actuator_2pos", "valve_1sol", "motor_dol", "analog_in", "servo_axis", "process_device"}
 
 
-def _count_value(token: str) -> int:
-    """「4」「四」「十二」「二十」→ 数量；认不出是 0。"""
-    if token.isdigit():
-        return int(token)
-    if "十" in token:
-        left, _, right = token.partition("十")
-        return (_CN_COUNTS.get(left, 1) if left else 1) * 10 + (_CN_COUNTS.get(right, 0) if right else 0)
-    return _CN_COUNTS.get(token, 0)
 
 
-def _station_count(name: str) -> tuple[int, str]:
-    """「三个工具位」→ (3, 工具位)；「工具位 2」→ (1, 工具位 2)；「有三个工具位」→ (3, 工具位)。"""
-    count = 1
-    base = re.sub(r"^[有为是]+", "", name.strip())
-    match = _COUNT_PREFIX_RE.match(base)
-    if match:
-        count = _count_value(match.group(1))
-        base = base[match.end():].strip()
-    return (count if count > 0 else 1), base
 
 
-def _counted_name(name: str) -> tuple[int, str]:
-    """「三个工具位」「协调两个工具位」→ (数量, 去掉数量的工位名)。"""
-    found = _COUNT_IN_NAME_RE.search(name)
-    if found and found.start() > 0:
-        name = name[found.start():]
-    return _station_count(name)
 
 
-def _plausible_station_name(name: str) -> bool:
-    """「上料工位」「换电位」是一个工位；「按任务依次请求各工位」只是在说工位这个类别。"""
-    prefix = _WORKSTATION_SUFFIX_RE.sub("", _counted_name(name)[1])
-    if not prefix:
-        # 光秃秃的「工位 / 站 / 单元」是类别词；「换电位」这种本身就是一个工位的名字
-        return _counted_name(name)[1] not in {"工位", "工站", "站", "单元"}
-    if len(prefix) > _NAME_PREFIX_LIMIT or prefix.startswith(_GENERIC_STATION_PREFIXES):
-        return False
-    return not any(word in prefix for word in _NAME_REJECT_WORDS)
 
 
-def _station_base_name(name: str) -> str:
-    """同类工位的名字只差结尾的编号：去掉编号就是工位类型的名字。"""
-    return _TRAILING_NUMBER_RE.sub("", name).strip() or name.strip()
 
 
-def _safe_station_id(candidate: Any, fallback: str, used: set[str]) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_]", "", str(candidate or "")).upper()
-    if not cleaned or not re.match(r"^[A-Z_]", cleaned) or cleaned in used:
-        cleaned = fallback
-    index = 2
-    base = cleaned
-    while cleaned in used:
-        cleaned = f"{base}{index}"
-        index += 1
-    used.add(cleaned)
-    return cleaned
 
 
 def _process_prompt_plan(text: str) -> dict[str, Any] | None:
@@ -1148,7 +1032,7 @@ def _build_service_station_steps(
         "name": "故障停机与复位",
         "no_guard": True,
         **({"do": fault_do} if fault_do else {}),
-        "when": [{"if": "NOT Alarm.Active", "goto": 0}],
+        "when": [{"if": "Host.Reset AND NOT Alarm.Active", "goto": 0}],
     })
     return steps
 
@@ -1190,7 +1074,7 @@ def _build_process_steps(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "name": "故障停机与复位",
         "no_guard": True,
         **({"do": drop_requests} if drop_requests else {}),
-        "when": [{"if": "NOT Alarm.Active", "goto": 0}],
+        "when": [{"if": "Host.Reset AND NOT Alarm.Active", "goto": 0}],
     })
     return steps
 
@@ -1368,6 +1252,8 @@ def _line_craft_plan(
             "stop_step": 900 if safety_reaction == "stop" else None,
             "fault_step": 999,
             "devices": devices,
+            "dwell_steps": _extract_dwell_steps(seg["text"]),
+            "source_text": seg["text"][:160],
         })
 
     # Handshakes between adjacent stations
@@ -1681,6 +1567,10 @@ def _normalize_devices(
                     "label": f"{label}{sig_def['desc']}",
                     "desc": sig_def["desc"],
                 })
+        params = dict(rule.get("default_params") or {})
+        params.update(dict(dev.get("params") or {}))
+        if drv == "analog_in":
+            params = _apply_analog_thresholds(params, dev.get("thresholds"))
         devices_out.append({
             "id": dev_id,
             "driver": drv,
@@ -1688,7 +1578,7 @@ def _normalize_devices(
             "component": rule["component"],
             "io_pins": io_pins,
             "signals": signals,
-            "params": dict(dev.get("params") or {}),
+            "params": params,
         })
     return devices_out
 
@@ -1863,6 +1753,15 @@ def _normalize_llm_plan(raw_plan: dict[str, Any], prompt: str, facts: dict[str, 
     return attach(_normalize_base_plan(raw_plan,prompt,facts,answers,project_name,registry_text),raw_plan,prompt)
 
 
+def _safe_int(val: Any, default: int) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def _normalize_base_plan(raw_plan, prompt, facts, answers, project_name, registry_text):
     if isinstance(raw_plan, dict) and raw_plan.get("workflow"):
         from .workflow import plan_for
@@ -1890,20 +1789,21 @@ def _normalize_base_plan(raw_plan, prompt, facts, answers, project_name, registr
 
     used_dev_ids: set[str] = set()
     used_sig_ids: set[str] = set()
+    used_station_ids: set[str] = set()
     norm_stations: list[dict[str, Any]] = []
     for idx, st in enumerate(raw_stations):
         if not isinstance(st, dict):
             continue
-        sid = _safe_ident(str(st.get("id") or f"ST{idx + 1:02d}").upper(), f"ST{idx + 1:02d}", set())
+        sid = _safe_ident(str(st.get("id") or f"ST{idx + 1:02d}").upper(), f"ST{idx + 1:02d}", used_station_ids)
         devices_out = _normalize_devices(st.get("devices"), catalog, sid, used_dev_ids, used_sig_ids)
         if not devices_out:
             return base
         norm_stations.append({
             "id": sid,
-            "number": int(st.get("number") or (idx + 1)),
+            "number": _safe_int(st.get("number"), idx + 1),
             "name": str(st.get("name") or sid),
             "unit": str(st.get("unit") or base["stations"][0]["unit"]),
-            "em_index": int(st.get("em_index")) if st.get("em_index") is not None else idx,
+            "em_index": _safe_int(st.get("em_index"), idx),
             "shared": bool(st.get("shared", False)),
             "stop_step": st.get("stop_step", base["safety"].get("stop_step")),
             "fault_step": 999,
@@ -1913,6 +1813,27 @@ def _normalize_base_plan(raw_plan, prompt, facts, answers, project_name, registr
         return base
 
     base["stations"] = norm_stations
+    handshakes: list[dict[str, Any]] = []
+    for idx in range(len(norm_stations) - 1):
+        up = norm_stations[idx]["id"]
+        dn = norm_stations[idx + 1]["id"]
+        handshakes.append({
+            "id": "Transfer" if len(norm_stations) == 2 else f"Transfer_{idx + 1}",
+            "relation": "工件交接",
+            "from": up,
+            "to": dn,
+            "request_port": "Ready" if idx == 0 else f"ReadyTo{dn}",
+            "target_req_port": "ReadyIn" if idx == 0 else f"ReadyFrom{up}",
+            "ack_port": "Ack" if idx == 0 else f"AckTo{up}",
+            "target_ack_port": "AckIn" if idx == 0 else f"AckFrom{dn}",
+        })
+    base["handshakes"] = handshakes
+    allocations: dict[str, list[str]] = {}
+    if len(norm_stations) > 1:
+        shared_st = next((s for s in norm_stations if s.get("shared")), None)
+        if shared_st is not None:
+            allocations[shared_st["id"]] = [s["id"] for s in norm_stations if s["id"] != shared_st["id"]]
+    base["allocations"] = allocations
     if isinstance(raw_plan.get("safety"), dict):
         s_in = raw_plan["safety"].get("inputs")
         s_out = raw_plan["safety"].get("outputs")
@@ -1989,7 +1910,10 @@ def _try_llm_analyze(
             max_tokens=2400,
             json_mode=True,
         )
-        return json.loads(raw)
+        patch_dsl.assert_no_plc_code(raw, field_path="llm_analyze_raw")
+        parsed = json.loads(raw)
+        patch_dsl.assert_no_plc_code(parsed, field_path="llm_analyze_json")
+        return parsed
     except Exception:
         return None
 
@@ -2199,6 +2123,14 @@ def _compile_process_plan_to_files(
             if not dev.get("signals") and len(instances) <= 1:
                 entry["io"] = dev["io_pins"]
             devices_yaml[dev["id"]] = entry
+        logic = (
+            workflow.station_logic(station_type, devices, instance_docs, alarm_reaction, plan["selector"], sample_status, registry)
+            if routed
+            else {"steps": _build_service_station_steps(services, devices, use_stop_step=stop_step is not None, alarm_reaction=alarm_reaction)}
+        )
+        analog_guards = _analog_threshold_guards(devices, alarm_reaction=alarm_reaction)
+        if analog_guards and not routed:
+            logic["guards"] = [*(logic.get("guards") or []), *analog_guards]
         station_doc: dict[str, Any] = {
             "schema": "station/1",
             "station": type_id,
@@ -2210,8 +2142,7 @@ def _compile_process_plan_to_files(
             "instances": instance_docs,
             **({"devices": devices_yaml} if devices_yaml else {}),
             **({"ports": ports} if ports else {}),
-            **(workflow.station_logic(station_type, devices, instance_docs, alarm_reaction, plan["selector"], sample_status,registry)
-               if routed else {"steps": _build_service_station_steps(services, devices, use_stop_step=stop_step is not None, alarm_reaction=alarm_reaction)}),
+            **logic,
         }
         station_files[f"stations/{type_id}.yaml"] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
 
@@ -2398,7 +2329,10 @@ def _compile_base_files(
             downstream_ack=dn_info.get("ack", "AckIn"),
             use_stop_step=stop_step is not None,
             alarm_reaction=alarm_reaction,
+            dwell_steps=st.get("dwell_steps"),
+            source_text=str(st.get("source_text") or plan.get("project_summary") or ""),
         )
+        analog_guards = _analog_threshold_guards(st.get("devices") or [], alarm_reaction=alarm_reaction)
         devices_yaml: dict[str, Any] = {}
         for dev in st.get("devices") or []:
             entry: dict[str, Any] = {
@@ -2425,6 +2359,7 @@ def _compile_base_files(
             **({"stop_step": int(stop_step)} if stop_step is not None else {}),
             **({"devices": devices_yaml} if devices_yaml else {}),
             **({"ports": ports} if ports else {}),
+            **({"guards": analog_guards} if analog_guards else {}),
             "steps": steps,
         }
         station_files[f"stations/{sid}.yaml"] = yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False)
@@ -2477,6 +2412,9 @@ def _verify_blueprint_files(files: dict[str, str]) -> tuple[Workspace, dict[str,
     return ws, compiled
 
 
+_REPAIR_PATH_RE = re.compile(r"^(?:cell|stations/[A-Za-z0-9_]+)\.yaml$")
+
+
 def _try_llm_repair(
     files: dict[str, str],
     error_message: str,
@@ -2504,13 +2442,42 @@ def _try_llm_repair(
             max_tokens=2400,
             json_mode=True,
         )
+        patch_dsl.assert_no_plc_code(raw, field_path="llm_repair_raw")
         patched = json.loads(raw)
         if not isinstance(patched, dict) or "cell.yaml" not in patched:
             return None
+        patch_dsl.assert_no_plc_code(patched, field_path="llm_repair_patched")
+
         merged = dict(files)
         for k, v in patched.items():
-            if isinstance(k, str) and isinstance(v, str) and (k == "cell.yaml" or k.startswith("stations/")):
+            if isinstance(k, str) and isinstance(v, str) and _REPAIR_PATH_RE.fullmatch(k):
                 merged[k] = v
+
+        # Reject any LLM repair that drops safety_inputs/safety_outputs/guards/stop_step/fault_step
+        old_cell = yaml.safe_load(files.get("cell.yaml", "")) or {}
+        new_cell = yaml.safe_load(merged.get("cell.yaml", "")) or {}
+        if isinstance(old_cell, dict) and isinstance(new_cell, dict):
+            for skey in ("safety_inputs", "safety_outputs"):
+                old_sec = old_cell.get(skey) or {}
+                new_sec = new_cell.get(skey) or {}
+                if old_sec and (not isinstance(new_sec, dict) or set(old_sec) - set(new_sec)):
+                    return None
+        for st_path, old_raw in files.items():
+            if not (st_path.startswith("stations/") and st_path.endswith(".yaml")):
+                continue
+            if st_path not in merged:
+                return None
+            old_st = yaml.safe_load(old_raw) or {}
+            new_st = yaml.safe_load(merged[st_path]) or {}
+            if isinstance(old_st, dict) and isinstance(new_st, dict):
+                old_guards = old_st.get("guards") or []
+                new_guards = new_st.get("guards") or []
+                if old_guards and len(new_guards) < len(old_guards):
+                    return None
+                if old_st.get("stop_step") is not None and new_st.get("stop_step") is None:
+                    return None
+                if old_st.get("fault_step") is not None and new_st.get("fault_step") is None:
+                    return None
         return merged
     except Exception:
         return None
@@ -2667,10 +2634,12 @@ def synthesize_blueprint(
 
 def add_device_to_workspace(
     files: dict[str, str],
-    *,
     station_id: str,
-    prompt: str,
+    prompt: str = "",
+    *,
+    driver: str = "",
     driver_override: str = "",
+    label: str = "",
     label_override: str = "",
     device_id: str = "",
     location: str = "",
@@ -2689,12 +2658,18 @@ def add_device_to_workspace(
     used_tag_ids = _collect_used_device_ids(ws)
     catalog = load_driver_catalog(files.get("af-driver-registry.yaml", ""))
 
-    parsed_devs = _extract_devices_from_text(prompt, station_id, catalog, used_dev_ids, used_sig_ids)
-    if not parsed_devs and driver_override:
-        rule = next((r for r in _DEVICE_PATTERNS if r["driver"] == driver_override), None)
+    eff_driver = (driver or driver_override).strip()
+    eff_label = (label or label_override).strip()
+    explicit_tag = device_id.strip()
+
+    parsed_devs: list[dict[str, Any]] = []
+    if eff_driver:
+        rule = next((r for r in _DEVICE_PATTERNS if r["driver"] == eff_driver), None)
         if rule is None:
-            raise SpecError(f"未知标准驱动类型 {driver_override}", code="dangling_ref")
-        dev_id = _safe_ident(rule["default_id"], rule["default_id"], used_dev_ids)
+            raise SpecError(f"未知标准驱动类型 {eff_driver}", code="dangling_ref")
+        cand_id = explicit_tag if (explicit_tag and re.fullmatch(r"[A-Za-z_]\w*", explicit_tag)) else rule["default_id"]
+        dev_id = _safe_ident(cand_id, rule["default_id"], used_dev_ids)
+        dev_label = eff_label or prompt.strip() or rule["default_label"]
         signals = [
             {
                 "name": _safe_ident(f"{station_id}_{dev_id}_{s['suffix']}", station_id, used_sig_ids),
@@ -2703,22 +2678,48 @@ def add_device_to_workspace(
                 "dir": s["dir"],
                 "type": s["type"],
                 "component": rule["component"],
-                "label": f"{label_override or rule['default_label']}{s['desc']}",
+                "label": f"{dev_label}{s['desc']}",
                 "desc": s["desc"],
             }
             for s in rule["signals"]
         ]
+        params = dict(rule.get("default_params") or {})
+        if eff_driver == "analog_in":
+            params = _apply_analog_thresholds(params, None, prompt)
         parsed_devs = [
             {
                 "id": dev_id,
-                "driver": driver_override,
-                "label": label_override or rule["default_label"],
+                "driver": eff_driver,
+                "label": dev_label,
                 "component": rule["component"],
                 "io_pins": dict(rule["db_io"]) if rule.get("db_io") else {s["pin"]: s["name"] for s in signals},
                 "signals": signals,
-                "params": {},
+                "params": params,
             }
         ]
+    else:
+        parsed_devs = _extract_devices_from_text(prompt, station_id, catalog, used_dev_ids, used_sig_ids)
+        if parsed_devs and explicit_tag and re.fullmatch(r"[A-Za-z_]\w*", explicit_tag):
+            first = parsed_devs[0]
+            if explicit_tag not in used_dev_ids and explicit_tag.upper() not in SCL_RESERVED:
+                old_id = first["id"]
+                used_dev_ids.discard(old_id)
+                used_dev_ids.add(explicit_tag)
+                first["id"] = explicit_tag
+                if first.get("signals"):
+                    new_io: dict[str, str] = {}
+                    for sig in first["signals"]:
+                        used_sig_ids.discard(sig["name"])
+                        new_sig = _safe_ident(
+                            f"{station_id}_{explicit_tag}_{sig['suffix']}",
+                            f"{station_id}_{sig['suffix']}",
+                            used_sig_ids,
+                        )
+                        sig["name"] = new_sig
+                        new_io[sig["pin"]] = new_sig
+                    first["io_pins"] = new_io
+        if parsed_devs and eff_label:
+            parsed_devs[0]["label"] = eff_label
     if not parsed_devs:
         raise SpecError("未能从描述中识别出可添加的标准执行元件（气缸/电磁阀/电机/视觉/伺服/传感器等）", code="invalid_request")
 
@@ -2762,8 +2763,8 @@ def add_device_to_workspace(
     for idx_dev, dev in enumerate(parsed_devs):
         comp_name = dev["component"]
         if comp_name in components:
-            eff_label = label_override or dev["label"]
-            candidate_comp = f"{eff_label}_{dev['id']}" if eff_label else f"{comp_name}_{dev['id']}"
+            eff_comp_label = eff_label or dev["label"]
+            candidate_comp = f"{eff_comp_label}_{dev['id']}" if eff_comp_label else f"{comp_name}_{dev['id']}"
             comp_name = candidate_comp if candidate_comp not in components else f"{station_id}_{dev['id']}"
         components[comp_name] = {"station": "self" if instance_io else st_num, "number": next_comp_no}
         next_comp_no += 1
@@ -2789,6 +2790,15 @@ def add_device_to_workspace(
                     signals_map[name] = entry
                 if pins:
                     own_io[dev["id"]] = pins
+                elif not dev.get("signals") and len(instance_io) > 1 and dev.get("io_pins"):
+                    own_io[dev["id"]] = {
+                        pin: re.sub(
+                            r"^@DB_([A-Za-z0-9_]+)\.",
+                            lambda match, n=inst_num: f"@DB_{match.group(1)}{n}.",
+                            str(ref),
+                        )
+                        for pin, ref in dev["io_pins"].items()
+                    }
                 if explicit_tag and idx_dev == 0:
                     inst_tag = f"{inst_id}-{explicit_tag}"
                     if inst_tag.lower() in used_tag_ids:
@@ -2804,7 +2814,7 @@ def add_device_to_workspace(
                 }
             st_devices[dev["id"]] = {
                 "driver": dev["driver"],
-                "label": label_override or dev["label"],
+                "label": eff_label or dev["label"],
                 "component": comp_name,
                 **({"params": dev["params"]} if dev.get("params") else {}),
                 **({"io": dev["io_pins"]} if not dev.get("signals") and len(instance_io) == 1 else {}),
@@ -2830,7 +2840,7 @@ def add_device_to_workspace(
         assigned_loc = location.strip() or str(st_doc.get("name") or station_id)
         st_devices[dev["id"]] = {
             "driver": dev["driver"],
-            "label": label_override or dev["label"],
+            "label": eff_label or dev["label"],
             "io": dev["io_pins"],
             "device_id": assigned_tag,
             "location": assigned_loc,
@@ -2845,6 +2855,142 @@ def add_device_to_workspace(
     }
     _verify_blueprint_files(updated)
     return updated
+
+
+def delete_device_from_workspace(
+    files: dict[str, str],
+    station_id: str,
+    device_key: str,
+) -> dict[str, str]:
+    """Delete a CM device from a station after verifying no steps, guards, or host rules reference it."""
+    ws = Workspace.from_files(files)
+    if station_id not in ws.stations:
+        raise SpecError(f"工站 {station_id} 不存在", code="dangling_ref", station=station_id)
+
+    st_rel = ws.station_files[station_id]
+    st_doc = yaml.safe_load(files[st_rel])
+    devices_map = st_doc.get("devices") or {}
+    if device_key not in devices_map:
+        raise SpecError(f"工站 {station_id} 不存在设备 {device_key}", code="dangling_ref", station=station_id)
+
+    dev_ref_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(device_key)}(?:\s*\[[^\]]+\])?\.")
+
+    def _has_dev_ref(val: Any) -> bool:
+        if val is None:
+            return False
+        if isinstance(val, str):
+            return bool(dev_ref_re.search(val))
+        if isinstance(val, list):
+            return any(_has_dev_ref(item) for item in val)
+        if isinstance(val, dict):
+            if str(val.get("device") or "").split("[", 1)[0].strip() == device_key:
+                return True
+            return any(_has_dev_ref(v) for v in val.values())
+        return False
+
+    for g in st_doc.get("guards") or []:
+        if _has_dev_ref(g):
+            raise SpecError(
+                f"设备 {device_key} 仍被常驻监视引用，请先移除相关守卫后再删除",
+                code="device_in_use",
+                station=station_id,
+            )
+    for step in st_doc.get("steps") or []:
+        if isinstance(step, dict) and _has_dev_ref({k: v for k, v in step.items() if k != "requirement"}):
+            raise SpecError(
+                f"设备 {device_key} 仍被步骤 {step.get('step')} 引用，请先移除相关步骤引用后再删除",
+                code="device_in_use",
+                station=station_id,
+                step=step.get("step"),
+            )
+
+    cell = yaml.safe_load(files["cell.yaml"])
+    host_status = ((cell.get("host") or {}).get("status") or {})
+    target_sids = {station_id}
+    for inst in st_doc.get("instances") or []:
+        if isinstance(inst, dict) and inst.get("id"):
+            target_sids.add(str(inst["id"]))
+    for fname, fspec in host_status.items():
+        if isinstance(fspec, dict):
+            owner = str(fspec.get("owner_station") or (cell.get("host") or {}).get("owner_station") or "")
+            if (not owner or owner in target_sids) and _has_dev_ref(fspec.get("value")):
+                raise SpecError(
+                    f"设备 {device_key} 仍被上位机状态 {fname} 引用，请先解除绑定后再删除",
+                    code="device_in_use",
+                    station=station_id,
+                )
+
+    dev_doc = devices_map.pop(device_key)
+    owned_signals: set[str] = set()
+
+    def _collect_io_sigs(io_obj: Any) -> None:
+        if isinstance(io_obj, dict):
+            for v in io_obj.values():
+                if isinstance(v, str) and not v.startswith("@"):
+                    owned_signals.add(v)
+        elif isinstance(io_obj, list):
+            for item in io_obj:
+                _collect_io_sigs(item)
+
+    if isinstance(dev_doc, dict):
+        _collect_io_sigs(dev_doc.get("io"))
+
+    for inst in st_doc.get("instances") or []:
+        if not isinstance(inst, dict):
+            continue
+        inst_io = inst.get("io")
+        if isinstance(inst_io, dict) and device_key in inst_io:
+            _collect_io_sigs(inst_io.pop(device_key))
+        inst_devs = inst.get("devices")
+        if isinstance(inst_devs, dict):
+            inst_devs.pop(device_key, None)
+
+    updated_files: dict[str, str] = {**files, st_rel: yaml.safe_dump(st_doc, allow_unicode=True, sort_keys=False)}
+
+    still_referenced_sigs: set[str] = set()
+    for path, content in updated_files.items():
+        if not (path.startswith("stations/") and path.endswith(".yaml")):
+            continue
+        doc = yaml.safe_load(content) or {}
+        for d in (doc.get("devices") or {}).values():
+            if isinstance(d, dict):
+                io_v = d.get("io")
+                if isinstance(io_v, dict):
+                    still_referenced_sigs.update(v for v in io_v.values() if isinstance(v, str))
+                elif isinstance(io_v, list):
+                    for item in io_v:
+                        if isinstance(item, dict):
+                            still_referenced_sigs.update(v for v in item.values() if isinstance(v, str))
+        for inst in doc.get("instances") or []:
+            if isinstance(inst, dict):
+                for io_v in (inst.get("io") or {}).values():
+                    if isinstance(io_v, dict):
+                        still_referenced_sigs.update(v for v in io_v.values() if isinstance(v, str))
+                    elif isinstance(io_v, list):
+                        for item in io_v:
+                            if isinstance(item, dict):
+                                still_referenced_sigs.update(v for v in item.values() if isinstance(v, str))
+        if isinstance(doc.get("tool"), dict) and doc["tool"].get("signal"):
+            still_referenced_sigs.add(str(doc["tool"]["signal"]))
+        text_dump = content
+        for sig in owned_signals:
+            if f"IO.{sig}" in text_dump:
+                still_referenced_sigs.add(sig)
+
+    for loop in (cell.get("pid_loops") or {}).values():
+        if isinstance(loop, dict):
+            for k in ("pv_signal", "cv_signal"):
+                if loop.get(k):
+                    still_referenced_sigs.add(str(loop[k]))
+
+    signals_map = cell.get("signals") or {}
+    for sig in owned_signals - still_referenced_sigs:
+        signals_map.pop(sig, None)
+    cell["signals"] = signals_map
+
+    updated_files["cell.yaml"] = yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)
+    _verify_blueprint_files(updated_files)
+    return updated_files
 
 
 def update_device_metadata(

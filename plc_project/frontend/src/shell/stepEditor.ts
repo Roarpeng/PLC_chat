@@ -55,6 +55,7 @@ export interface HandlerRow {
 
 export interface StepDraft {
   name: string;
+  requirement: string;
   /** none 不等待（动作步）；cond 等条件；time 等一段时间 */
   waitMode: "none" | "cond" | "time";
   wait: string;
@@ -74,11 +75,13 @@ export interface StepDraft {
   timeoutAlarmProblem: string;
   timeoutAlarmStation: string;
   timeoutAlarmExtra: string;
+  timeoutAlarmReaction: string;
   timeoutAlarmDevice: string;
   timeoutGoto: string;
   do: StatementRow[];
   then: StatementRow[];
   when: HandlerRow[];
+  extraFields?: Record<string, unknown>;
 }
 
 export interface StepEdit {
@@ -430,11 +433,38 @@ function parseStable(valueText: string, errors: string[]): { expression?: string
   return {};
 }
 
+const KNOWN_STEP_KEYS = new Set([
+  "requirement",
+  "step",
+  "name",
+  "do",
+  "then",
+  "wait",
+  "stable",
+  "stable_ms",
+  "after",
+  "next",
+  "call",
+  "return",
+  "tool_on",
+  "no_guard",
+  "timeout_ms",
+  "on_timeout",
+  "when",
+]);
+
 export function stepToDraft(step: StationStep): StepDraft {
   const wait = trim(step.wait);
   const after = trim(step.after);
+  const extraFields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(step as unknown as Record<string, unknown>)) {
+    if (!KNOWN_STEP_KEYS.has(k) && v !== undefined) {
+      extraFields[k] = v;
+    }
+  }
   return {
     name: text(step.name),
+    requirement: text(step.requirement),
     waitMode: wait ? "cond" : after ? "time" : "none",
     wait,
     stable: has(step.stable) ? trim(step.stable) : String(step.stable_ms ?? 0) === "0" ? "" : String(step.stable_ms),
@@ -450,11 +480,13 @@ export function stepToDraft(step: StationStep): StepDraft {
     timeoutAlarmProblem: text(step.on_timeout?.alarm?.problem),
     timeoutAlarmStation: text(step.on_timeout?.alarm?.station),
     timeoutAlarmExtra: text(step.on_timeout?.alarm?.extra),
+    timeoutAlarmReaction: trim(step.on_timeout?.alarm?.reaction),
     timeoutAlarmDevice: text(step.on_timeout?.alarm?.device),
     timeoutGoto: text(step.on_timeout?.goto),
     do: statementsToRows(step.do),
     then: statementsToRows(step.then),
     when: handlersToRows(step.when),
+    ...(Object.keys(extraFields).length ? { extraFields } : {}),
   };
 }
 
@@ -462,16 +494,19 @@ export function stepToDraft(step: StationStep): StepDraft {
 export function draftToStep(draft: StepDraft): StationStep {
   const errors: string[] = [];
   const stable = parseStable(draft.stable, errors);
-  const timeoutMs = draft.timeoutOn ? milliseconds(draft.timeoutMs, "超时时间", errors) : undefined;
+  const timeoutMs = draft.timeoutMs.trim() ? milliseconds(draft.timeoutMs, "超时时间", errors) : undefined;
   const timeoutAlarm = compactAlarm({
     component: draft.timeoutAlarmComponent,
     problem: draft.timeoutAlarmProblem,
     station: resolve(draft.timeoutAlarmStation, null),
     extra: resolve(draft.timeoutAlarmExtra, null),
+    reaction: draft.timeoutAlarmReaction || null,
     device: draft.timeoutAlarmDevice,
   });
   if (draft.timeoutOn && !timeoutAlarm) errors.push("超时处理要写报警的执行元件和问题");
   const step: StationStep = {
+    ...(draft.extraFields ? { ...draft.extraFields } : {}),
+    requirement: trim(draft.requirement) || undefined,
     step: 0,
     name: draft.name.trim(),
     do: rowsToStatements(draft.do, errors),
@@ -520,6 +555,7 @@ export function draftIssues(draft: StepDraft): string[] {
 
 const FIELD_LABEL: Record<string, string> = {
   name: "名称",
+  requirement: "需求依据",
   wait: "等待条件",
   stable: "稳定时间表达式",
   stable_ms: "连续确认时间",
@@ -554,7 +590,12 @@ export function stepEdit(before: StationStep, draft: StepDraft, stationId: strin
     // 没写的项发 null：网关把这一行从源码里摘掉，而不是写一个默认值进去
     changes[field] = field === "stable_ms" && value === 0 ? null : normalize(value);
   };
+  const effectiveTimeoutMs =
+    before.on_timeout != null && !draft.timeoutOn && trim(draft.timeoutMs) === trim(text(before.timeout_ms))
+      ? undefined
+      : after.timeout_ms;
   put("name", after.name, trim(before.name));
+  put("requirement", after.requirement, trim(before.requirement) || undefined);
   put("wait", after.wait, before.wait);
   put("stable", after.stable, before.stable);
   put("stable_ms", after.stable_ms ?? 0, before.stable_ms ?? 0);
@@ -562,13 +603,20 @@ export function stepEdit(before: StationStep, draft: StepDraft, stationId: strin
   put("next", after.next, before.next);
   put("call", after.call, before.call);
   put("return", after.return, before.return);
-  put("timeout_ms", after.timeout_ms, before.timeout_ms);
+  put("timeout_ms", effectiveTimeoutMs, before.timeout_ms);
   put("on_timeout", compactTimeout(after.on_timeout), compactTimeout(before.on_timeout));
   put("tool_on", after.tool_on, before.tool_on);
   put("no_guard", after.no_guard, before.no_guard);
   put("do", compactStatements(after.do), compactStatements(before.do));
   put("then", compactStatements(after.then), compactStatements(before.then));
   put("when", compactHandlers(after.when), compactHandlers(before.when));
+  const extraKeys = new Set([
+    ...Object.keys(before as unknown as Record<string, unknown>).filter((k) => !KNOWN_STEP_KEYS.has(k)),
+    ...Object.keys(draft.extraFields ?? {}),
+  ]);
+  for (const key of extraKeys) {
+    put(key, (after as unknown as Record<string, unknown>)[key], (before as unknown as Record<string, unknown>)[key]);
+  }
   const fields = Object.keys(changes);
   if (!fields.length) return null;
   const parts = fields.map((field) => {

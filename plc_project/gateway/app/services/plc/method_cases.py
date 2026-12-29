@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -174,3 +175,41 @@ def approve(pid, body: Approval):
         approved = rule.model_copy(update={"approval": "approved"})
         bp._write(dest, approved.model_dump())
         return {"available": library.lock(root), "id": rule.id, "version": rule.version}
+
+
+def archive_method(pid: str, method_id: str, *, version: int | None = None) -> dict:
+    """Archive a project-local approved method to `methods_archive/` so it leaves `methods/` cleanly."""
+    clean_id = (method_id or "").strip()
+    if not re.fullmatch(r"^[a-z][a-z0-9_]{0,63}$", clean_id):
+        raise SpecError("工程方法编号格式无效", code="invalid_method_id")
+    with bp._project_lock(pid):
+        root = bp._root(pid)
+        methods_dir = root / "methods"
+        archive_dir = root / "methods_archive"
+        matched_paths = []
+        if methods_dir.is_dir():
+            pattern = f"{clean_id}.v{version}.json" if version is not None else f"{clean_id}.v*.json"
+            for candidate in sorted(methods_dir.glob(pattern)):
+                if candidate.is_file() and candidate.resolve().is_relative_to(methods_dir.resolve()):
+                    matched_paths.append(candidate)
+        if not matched_paths:
+            if any((library.CATALOG / f"{clean_id}.v1.json").parent.glob(f"{clean_id}.v*.json")):
+                raise SpecError("内置公共工程方法不能从项目中归档移除", code="shared_method_readonly")
+            raise SpecError(f"未找到项目方法 {clean_id}", code="not_found")
+
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        archived_versions: list[int] = []
+        for src in matched_paths:
+            payload = bp._read(src) or {}
+            ver_num = int(payload.get("version") or 1)
+            payload["approval"] = "archived"
+            dest = archive_dir / src.name
+            bp._write(dest, payload)
+            src.unlink()
+            archived_versions.append(ver_num)
+
+        return {
+            "archived": clean_id,
+            "archived_versions": archived_versions,
+            "available": library.lock(root),
+        }

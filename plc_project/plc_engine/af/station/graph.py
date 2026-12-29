@@ -219,7 +219,7 @@ def check_graph(st: Station, file: str = "") -> None:
             )
 
     edges: dict[int, set[int]] = defaultdict(set)
-    calls: dict[int, str] = {}
+    calls: set[str] = set()
     guard_calls: set[str] = set()
     guard_targets: set[int] = set()
     for index, guard in enumerate(st.guards, 1):
@@ -254,7 +254,7 @@ def check_graph(st: Station, file: str = "") -> None:
             need(step.next, f"{label} 的返回步骤", step_no=step.step)
             edges[step.step].add(st.sequences[step.call])
             edges[step.step].add(step.next)  # 序列返回后控制流回到这里
-            calls[step.step] = step.call
+            calls.add(step.call)
             continue
         if step.return_:
             continue
@@ -268,7 +268,7 @@ def check_graph(st: Station, file: str = "") -> None:
                 need(ret, f"{label} 调用 {handler.call} 后的返回步骤", step_no=step.step)
                 edges[step.step].add(st.sequences[handler.call])
                 edges[step.step].add(ret)
-                calls[step.step] = handler.call
+                calls.add(handler.call)
             if handler.goto is not None:
                 edges[step.step].add(need(handler.goto, f"{label} 的 on 处理器", step_no=step.step))
             elif handler.call is None and handler.alarm is not None:
@@ -282,8 +282,20 @@ def check_graph(st: Station, file: str = "") -> None:
             if goto is not None:
                 edges[step.step].add(need(goto, f"{label} 的 on_timeout", step_no=step.step))
 
-    # Unit 的 Abort、Stop 命令会把步序带到故障步骤和停止步骤，所以这两个步骤即使没有报警指向也算走得到
-    forced = [n for n in (st.fault_step, st.stop_step) if n is not None and n in steps]
+    # Unit 的 Abort、Stop 及 PackML 状态钩子会把步序带到对应步骤，所以即使没有报警指向也算走得到
+    forced = [
+        n
+        for n in (
+            st.fault_step,
+            st.stop_step,
+            st.reset_step,
+            st.start_step,
+            st.hold_step,
+            st.suspend_step,
+            st.complete_step,
+        )
+        if n is not None and n in steps
+    ]
     reached: set[int] = set()
     frontier = [st.initial_step, *sorted(guard_targets), *forced]
     while frontier:
@@ -298,7 +310,7 @@ def check_graph(st: Station, file: str = "") -> None:
 
     # 每个返回步骤都必须在某个被调用的序列里，否则返回时栈是空的。
     returns_reachable: set[int] = set()
-    for name in set(calls.values()) | guard_calls:
+    for name in calls | guard_calls:
         seen: set[int] = set()
         todo = [st.sequences[name]]
         while todo:

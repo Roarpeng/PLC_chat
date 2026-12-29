@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "./runtimeDebug";
 import {
+  checkLiveDrift,
   describeAlarm,
+  downloadToPlc,
   filterWatchRows,
   formatRuntimeValue,
   instanceAddressed,
   providerOf,
   providersOf,
+  runtimePayload,
   scanStationBlocked,
   sclExcerpt,
   stepSourceLines,
@@ -17,7 +20,7 @@ import {
   type PlcSimStatus,
   type RuntimeSnapshot,
 } from "./runtimeDebug";
-import { downloadFailureText } from "./useRuntimeDebug";
+import { downloadFailureText, isDriftBlocker, nonDriftBlockers } from "./useRuntimeDebug";
 import type { BlueprintProject } from "./stationWorkspace";
 
 const project = {
@@ -403,5 +406,118 @@ describe("simulator and download summaries", () => {
     const rows = watchRows(enrichedMap, snapshot([station()], { [PART]: false, [READY]: true }));
     expect(filterWatchRows(rows, "st01-bg01").map((row) => row.node)).toEqual([READY]);
     expect(filterWatchRows(rows, "入口夹具").map((row) => row.node)).toEqual([READY]);
+  });
+});
+
+describe("runtimePayload HTTP 200 vs non-2xx propagation & drift API (H-G7 / C-1)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("unwraps HTTP 200 { ok: false } business failures but rethrows non-2xx GatewayErrors", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, error: { ok: false, stage: "compile", message: "编译失败" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "服务不可用", error: { message: "should not unwrap" } }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, error: { message: "bad request payload" } }), {
+          status: 422,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const bizFail = await runtimePayload<{ ok: boolean; stage: string; message: string }>("/api/v1/plc/af-runtime/test");
+    expect(bizFail).toEqual({ ok: false, stage: "compile", message: "编译失败" });
+
+    await expect(runtimePayload("/api/v1/plc/af-runtime/test")).rejects.toMatchObject({
+      name: "GatewayError",
+      status: 503,
+    });
+    await expect(runtimePayload("/api/v1/plc/af-runtime/test")).rejects.toMatchObject({
+      name: "GatewayError",
+      status: 422,
+    });
+  });
+
+  it("calls drift-check and sends acknowledge_drift & drift_endpoint on downloadToPlc", async () => {
+    const driftResp = {
+      status: "drifted",
+      reachable: true,
+      drifted: true,
+      requires_force_confirm: true,
+      identity_match: false,
+      expected_identity: "exp-1",
+      live_identity: "live-2",
+      changed_blocks: ["FB_ST01.scl"],
+      extra_live_blocks: [],
+      missing_live_blocks: [],
+      summary: "检测到漂移",
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, data: driftResp }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, data: { ok: true } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const drift = await checkLiveDrift("prj/1", { job_id: "j1", endpoint: "opc.tcp://10.0.0.5:4840" });
+    expect(drift.status).toBe("drifted");
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/projects/prj%2F1/drift-check");
+
+    await downloadToPlc("prj/1", {
+      job_id: "j1",
+      confirm: true,
+      target: "device",
+      target_address: "10.0.0.5",
+      acknowledge_drift: true,
+      drift_endpoint: "opc.tcp://10.0.0.5:4840",
+    });
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[1][1].body));
+    expect(sentBody).toMatchObject({
+      confirm: true,
+      target: "device",
+      acknowledge_drift: true,
+      drift_endpoint: "opc.tcp://10.0.0.5:4840",
+    });
+    expect(downloadFailureText({ ok: false, stage: "drift_check", message: "检测到漂移" })).toContain("现场程序漂移核对");
+    expect(isDriftBlocker("真机程序存在现场漂移（DIAG_DB.sBuildIdentity 或块哈希与基线不一致），请确认覆盖（acknowledge_drift=true）")).toBe(true);
+    expect(isDriftBlocker("无法连接真机核对程序漂移，请确认强行覆盖（acknowledge_drift=true）或恢复 OPC UA 连通后重试")).toBe(true);
+    expect(
+      nonDriftBlockers({
+        project_id: "p",
+        job_id: "j",
+        spec_hash: "h",
+        source: "s",
+        archive: "a",
+        digest: "d",
+        unbound: [],
+        blockers: [
+          "真机程序存在现场漂移（acknowledge_drift=true）",
+          "现场信号未绑定",
+        ],
+        notices: [],
+      }),
+    ).toEqual(["现场信号未绑定"]);
   });
 });

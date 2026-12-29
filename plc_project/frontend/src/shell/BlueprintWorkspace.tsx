@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CoordinationCard,CoordinationIntake } from "./Coordination";
 import { DeviceAnalysis, WaitingPaths } from "./DeviceAnalysis";
-import { MiniTimingBar } from "./CellTimingView";
+import { CellTimingView, MiniTimingBar } from "./CellTimingView";
 import { pickNextStepNumber } from "./cellWorkflowModel";
 import { groups, readable, type Frame } from "./deviceModel";
 import { type Connection } from "@xyflow/react";
@@ -15,7 +15,9 @@ import {
   applyHostComm,
   applyIoBindings,
   autoBindIo,
+  bindDbBlocks,
   blueprintApi,
+  convertImportedObject,
   deleteDocument,
   describeAutoBinding,
   documentParseSummary,
@@ -24,9 +26,11 @@ import {
   getIntakeSession,
   getIoBindings,
   listDocuments,
+  listTrashedProjects,
   parseGatewayDetail,
   postIntakeTurn,
   resetIntakeSession,
+  restoreProject,
   uploadDocument,
   type BlueprintAnalysis,
   type BlueprintConversation,
@@ -50,6 +54,8 @@ import {
   type LlmStatus,
   type ProjectDocument,
   type StationLink,
+  type StationStep,
+  type TrashedProjectItem,
   type Version,
 } from "../state/stationWorkspace";
 import {
@@ -75,7 +81,10 @@ import { FlowTemplateModal } from "./FlowTemplateModal";
 import type { ExitEdit } from "./stepEditor";
 import { appendExample, BlueprintStepIntake, CRAFT_PRESETS } from "./BlueprintStepIntake";
 import { useRuntimeDebug } from "../state/useRuntimeDebug";
+import { listLlmProviders, type LlmProvider } from "../state/llmProviders";
 import "./blueprint-workspace.css";
+import "../styles/blueprint.css";
+import { LlmProviderModal } from "./LlmProviderModal";
 import { ProjectIllustration } from "./BlueprintAssistant";
 import { explainStations, stationLookup } from "./stationLabels";
 import {
@@ -143,12 +152,223 @@ const LAST_PROJECT = "af-blueprint-last-project";
 const DOCK_PREF_KEY = "af-blueprint-dock-open";
 const NAV_PREF_KEY = "af-blueprint-nav-open";
 
+const EMPTY_BLUEPRINT_PROJECT: ExtendedBlueprintProject = {
+  name: "",
+  title: "",
+  profile: {},
+  signal_count: 0,
+  signals: {},
+  stations: [],
+};
+
+export function isSafetyCriticalProposal(
+  proposal: ExtendedBlueprintProposal | null | undefined,
+): boolean {
+  if (!proposal) return false;
+  return Boolean(
+    proposal.graph_diff?.requires_second_confirmation ||
+      proposal.graph_diff?.risk_level === "SAFETY_CRITICAL",
+  );
+}
+
+export interface CollapsedDraftBannerProps {
+  proposal: ExtendedBlueprintProposal | null;
+  activeConfirmPlan: ConfirmPlanPayload | null;
+  activeClarify: ClarifyPayload | null;
+  activeCandidates: ClarifyCandidate[];
+  busy: boolean;
+  conflict: ConflictState | null;
+  rebasedFrom: { proposal_id?: string; base_hash?: string; candidate_hash?: string; diff?: string } | null;
+  rebaseReviewed: boolean;
+  explain: (text: string) => string;
+  onOpenDock: () => void;
+  onApplyProposal: () => void;
+  onDiscardProposal: () => void;
+}
+
+export function CollapsedDraftBanner({
+  proposal,
+  activeConfirmPlan,
+  activeClarify,
+  activeCandidates,
+  busy,
+  conflict,
+  rebasedFrom,
+  rebaseReviewed,
+  explain,
+  onOpenDock,
+  onApplyProposal,
+  onDiscardProposal,
+}: CollapsedDraftBannerProps) {
+  if (!(proposal || activeConfirmPlan || activeClarify || activeCandidates.length > 0)) {
+    return null;
+  }
+  const safetyCritical = isSafetyCriticalProposal(proposal);
+  return (
+    <div className="bp-draft-banner" role="status" aria-label="待处理工程反馈">
+      {proposal ? (
+        <>
+          <span>
+            {safetyCritical && (
+              <span className="bp-pill bp-pill--danger" style={{ marginRight: 8 }}>
+                SAFETY_CRITICAL
+              </span>
+            )}
+            有 1 份待审查草案（<code>{short(proposal.base_hash)}</code> →{" "}
+            <code>{short(proposal.candidate_hash)}</code>）
+          </span>
+          <div className="bp-card__actions">
+            <button type="button" className="bp-primary" onClick={onOpenDock}>
+              {safetyCritical ? "展开进行安全二次确认" : "展开审查"}
+            </button>
+            {!safetyCritical && (
+              <button
+                type="button"
+                disabled={busy || Boolean(conflict) || (Boolean(rebasedFrom) && !rebaseReviewed)}
+                onClick={onApplyProposal}
+              >
+                确认应用
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={onDiscardProposal}>
+              丢弃
+            </button>
+          </div>
+        </>
+      ) : activeConfirmPlan ? (
+        <>
+          <span>有待确认的修改影响计划：{explain(activeConfirmPlan.understood_summary || "")}</span>
+          <button type="button" className="bp-primary" onClick={onOpenDock}>
+            展开确认
+          </button>
+        </>
+      ) : (
+        <>
+          <span>工艺助手需要你补充细节或选择目标步骤</span>
+          <button type="button" className="bp-primary" onClick={onOpenDock}>
+            展开查看
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** 删除项目没有撤销：第一次点只是记住要删哪个（按钮变成确认），再点一次才真删 */
 export function deleteClick(
   armed: string | null,
   projectId: string,
 ): { armed: string | null; remove: string | null } {
   return armed === projectId ? { armed: null, remove: projectId } : { armed: projectId, remove: null };
+}
+
+/** 13 个注册表可执行驱动类型，供 Step ② 快速添加元件时显式指定 */
+export const DRIVER_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "自动识别（按输入描述匹配）" },
+  { value: "actuator_2pos", label: "双电控气缸 (actuator_2pos)" },
+  { value: "valve_1sol", label: "单电控电磁阀 (valve_1sol)" },
+  { value: "motor_dol", label: "输送电机 (motor_dol)" },
+  { value: "digital_sensor", label: "数字传感器 (digital_sensor)" },
+  { value: "analog_in", label: "模拟量输入 (analog_in)" },
+  { value: "servo_axis", label: "伺服定位轴 (servo_axis)" },
+  { value: "process_device", label: "工艺检测设备 (process_device)" },
+  { value: "robot_job", label: "工业机器人 (robot_job)" },
+  { value: "dock", label: "工具停靠/快换座 (dock)" },
+  { value: "pid_loop", label: "PID 闭环控制 (pid_loop)" },
+  { value: "motion_multiaxis", label: "多轴同步运动 (motion_multiaxis)" },
+  { value: "tool_id_pins", label: "工具 ID 识别 (tool_id_pins)" },
+  { value: "battery_mon", label: "电池监测 (battery_mon)" },
+];
+
+/** 从当前工站挑出一个可安全插入后续步骤的锚点步（不在锁定骨架内且存在 next 出口）。 */
+export function pickInsertableAnchorStep(
+  station: BlueprintStation | undefined,
+  preferredStep?: number,
+  branchSteps?: StationStep[],
+): number | null {
+  if (!station || !station.steps.length) return null;
+  const locked = new Set<number>();
+  for (const fn of station.flow_nodes || []) {
+    if (fn.detached) continue;
+    for (const s of fn.locked_steps || []) locked.add(s);
+  }
+  const isValid = (s: StationStep | undefined): s is StationStep =>
+    Boolean(
+      s &&
+        s.next !== undefined &&
+        s.next !== null &&
+        !locked.has(s.step) &&
+        s.step !== station.fault_step &&
+        s.step !== station.stop_step,
+    );
+  if (preferredStep != null) {
+    const pref = station.steps.find((s) => s.step === preferredStep);
+    if (isValid(pref)) return pref.step;
+  }
+  if (branchSteps?.length) {
+    const branchMatch = [...branchSteps].reverse().find((s) => isValid(s));
+    if (branchMatch) return branchMatch.step;
+  }
+  const anyValid = station.steps.find((s) => isValid(s));
+  if (anyValid) return anyValid.step;
+  const anyWithNext = station.steps.find((s) => s.next !== undefined && s.next !== null);
+  return anyWithNext ? anyWithNext.step : null;
+}
+
+function isSafetyConfirmError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  const code = err instanceof GatewayError ? String(err.code || "") : "";
+  return (
+    code === "safety_confirmation_required" ||
+    /safety_confirmation_required|SAFETY_CRITICAL|confirm_safety|二次确认/i.test(msg)
+  );
+}
+
+function upsertCellYamlParam(
+  cellYaml: string,
+  name: string,
+  spec: { type: string; default: string; label?: string },
+): string {
+  const cleanName = name.trim();
+  if (!cleanName) return cellYaml;
+  const lines = cellYaml ? cellYaml.replace(/\r\n/g, "\n").split("\n") : [];
+  const blockLines = [
+    `  ${cleanName}:`,
+    `    type: ${spec.type || "Real"}`,
+    `    default: ${JSON.stringify(String(spec.default ?? "0"))}`,
+    ...(spec.label?.trim() ? [`    label: ${JSON.stringify(spec.label.trim())}`] : []),
+  ];
+  const paramsIdx = lines.findIndex((line) => /^params\s*:/.test(line));
+  if (paramsIdx === -1) {
+    return [...lines.filter((l, idx) => idx < lines.length - 1 || l !== ""), "params:", ...blockLines, ""].join("\n");
+  }
+  if (/^params\s*:\s*\{\s*\}\s*$/.test(lines[paramsIdx])) {
+    lines.splice(paramsIdx, 1, "params:", ...blockLines);
+    return lines.join("\n");
+  }
+  let paramsEnd = paramsIdx + 1;
+  while (paramsEnd < lines.length && (/^\s+/.test(lines[paramsEnd]) || lines[paramsEnd].trim() === "")) {
+    paramsEnd += 1;
+  }
+  let entryStart = -1;
+  let entryEnd = -1;
+  const entryRe = new RegExp(`^  ${cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:`);
+  for (let i = paramsIdx + 1; i < paramsEnd; i += 1) {
+    if (entryRe.test(lines[i])) {
+      entryStart = i;
+      entryEnd = i + 1;
+      while (entryEnd < paramsEnd && (/^\s{4,}/.test(lines[entryEnd]) || lines[entryEnd].trim() === "")) {
+        entryEnd += 1;
+      }
+      break;
+    }
+  }
+  if (entryStart >= 0) {
+    lines.splice(entryStart, entryEnd - entryStart, ...blockLines);
+  } else {
+    lines.splice(paramsEnd, 0, ...blockLines);
+  }
+  return lines.join("\n");
 }
 
 /** 计算“+ 添加元件”的目标物理工位、调度节点门禁与全局编号查重 */
@@ -440,6 +660,8 @@ function pendingBindingText(result: { binding_view?: { summary: { pending: numbe
 
 export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [projects, setProjects] = useState<ProjectListItem[]>([]);
+  const [trashedProjects, setTrashedProjects] = useState<TrashedProjectItem[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [importable, setImportable] = useState<ImportableProjectItem[]>([]);
   const [project, setProject] = useState<ExtendedBlueprintRecord | null>(null);
   const [conversations, setConversations] = useState<ExtendedBlueprintConversation[]>([]);
@@ -507,17 +729,101 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [intakeAnswers, setIntakeAnswers] = useState<Record<string, string>>({});
   const [intakeAnalysis, setIntakeAnalysis] = useState<BlueprintAnalysis | null>(null);
   const [intakeSession, setIntakeSession] = useState<IntakeSession | null>(null);
+  const [confirmedCoordinationRule, setConfirmedCoordinationRule] = useState("");
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null);
   const [llmGuideOpen, setLlmGuideOpen] = useState(false);
+  const [llmModalOpen, setLlmModalOpen] = useState(false);
+  const [llmProviders, setLlmProviders] = useState<LlmProvider[]>([]);
+  const activeLlmProvider = useMemo(
+    () =>
+      llmProviders.find((p) => p.is_active) ||
+      (llmStatus?.provider_id ? llmProviders.find((p) => p.id === llmStatus.provider_id) : undefined),
+    [llmProviders, llmStatus?.provider_id],
+  );
+  const llmPillLabel = useMemo(() => {
+    if (llmStatus?.configured) {
+      const providerName = llmStatus.provider_name || activeLlmProvider?.name || "";
+      const modelName = llmStatus.model || activeLlmProvider?.model || "";
+      if (providerName && modelName) return `AI · ${providerName} · ${modelName}`;
+      return `AI · ${modelName || providerName || "已连接"}`;
+    }
+    return "未配置 LLM (离线规则模式)";
+  }, [llmStatus, activeLlmProvider]);
   const [documents, setDocuments] = useState<ProjectDocument[]>([]);
   const [facts, setFacts] = useState<DocumentListPayload["facts"] | null>(null);
+  const [safetyGenerateModal, setSafetyGenerateModal] = useState<{
+    open: boolean;
+    message: string;
+    confirmedBy: string;
+    reason: string;
+    checked: boolean;
+  }>({ open: false, message: "", confirmedBy: "", reason: "", checked: false });
+  const [showConfirmedAssumptions, setShowConfirmedAssumptions] = useState(false);
 
-  // Step 2 NL refinement state
+  // Step 2 NL refinement, authoring & view tabs state
   const [prompt, setPrompt] = useState("");
   const [addDevPrompt, setAddDevPrompt] = useState("");
+  const [addDevDriver, setAddDevDriver] = useState("");
   const [addDevStation, setAddDevStation] = useState("");
   const [addDevId, setAddDevId] = useState("");
   const [addDevLocation, setAddDevLocation] = useState("");
+  const [blueprintViewTab, setBlueprintViewTab] = useState<"canvas" | "timing">("canvas");
+  const [offlineAnalysisOpen, setOfflineAnalysisOpen] = useState(false);
+  const [showGuardsVars, setShowGuardsVars] = useState(false);
+  const [showParamsEditor, setShowParamsEditor] = useState(false);
+  const [selectedParamKey, setSelectedParamKey] = useState("");
+  const [paramForm, setParamForm] = useState<{ name: string; type: string; default: string; label: string }>({
+    name: "",
+    type: "Real",
+    default: "0",
+    label: "",
+  });
+  const [portForm, setPortForm] = useState<{
+    station: string;
+    name: string;
+    direction: "in" | "out";
+    type: string;
+    label: string;
+  }>({ station: "", name: "", direction: "out", type: "Bool", label: "" });
+  const [linkForm, setLinkForm] = useState<{
+    id: string;
+    source: string;
+    target: string;
+    relation: string;
+    role: "data" | "request" | "ack" | "interlock";
+  }>({ id: "", source: "", target: "", relation: "工站协作", role: "data" });
+  const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
+  const [editingLinkPatch, setEditingLinkPatch] = useState<{ relation: string; role: string }>({
+    relation: "",
+    role: "data",
+  });
+  const [hsForm, setHsForm] = useState<{
+    id: string;
+    relation: string;
+    request: string;
+    ack: string;
+    request_hold: string;
+    request_reset: string;
+    ack_reset: string;
+    next_accept: string;
+  }>({
+    id: "",
+    relation: "工站协作",
+    request: "",
+    ack: "",
+    request_hold: "until_ack",
+    request_reset: "after_ack",
+    ack_reset: "after_request_low",
+    next_accept: "after_ack_low",
+  });
+  const [varForm, setVarForm] = useState<{ name: string; type: string }>({ name: "", type: "Bool" });
+  const [guardForm, setGuardForm] = useState<{ ifExpr: string; goto: string; problem: string }>({
+    ifExpr: "",
+    goto: "",
+    problem: "",
+  });
+  const [yamlEditText, setYamlEditText] = useState("");
+  const [yamlEditDirty, setYamlEditDirty] = useState(false);
 
   // Step 3 IO & Host Binding state
   const [bindingView, setBindingView] = useState<IoBindingView | null>(null);
@@ -556,19 +862,22 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const [selectedInterface, setSelectedInterface] = useState<string | null>(null);
   const [sourceFile, setSourceFile] = useState("");
   const initialized = useRef(false);
+  /** 防止并发 open() 旧响应覆盖新工程状态。 */
+  const openSeqRef = useRef(0);
+  /** 待刷新的视图持久化状态，用于卸载或切项目时立即 flush PUT /view。 */
+  const viewDirtyRef = useRef(false);
+  const latestViewRef = useRef<{ projectId: string; view: ExtendedBlueprintView } | null>(null);
+  const loadedViewProjectRef = useRef<string | undefined>(undefined);
   /** 新插入的步骤应用后自动选中，接着就能编辑它。 */
   const followUpStep = useRef<{ station: string; step: number } | null>(null);
 
-  const graphProject: ExtendedBlueprintProject =
-    (proposal?.preview?.project as ExtendedBlueprintProject) ||
-    (project?.project as ExtendedBlueprintProject) || {
-      name: "",
-      title: "",
-      profile: {},
-      signal_count: 0,
-      signals: {},
-      stations: [],
-    };
+  const graphProject: ExtendedBlueprintProject = useMemo(
+    () =>
+      (proposal?.preview?.project as ExtendedBlueprintProject) ||
+      (project?.project as ExtendedBlueprintProject) ||
+      EMPTY_BLUEPRINT_PROJECT,
+    [proposal?.preview?.project, project?.project],
+  );
   const currentStation = graphProject.stations.find((item) => item.station === view.station);
   const stationText = stationLookup(graphProject.stations);
   const stationNames = new Map(graphProject.stations.map(st => [st.station.toUpperCase(), stationText(st.station)]));
@@ -685,31 +994,232 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const activeClarify = conversation ? clarifyByChat[conversation.id] || null : null;
   const activeConfirmPlan = conversation ? confirmPlanByChat[conversation.id] || null : null;
 
-  async function run(work: () => Promise<unknown>) {
-    if (busy) return;
+  const objectStateSummary = useMemo(
+    () => (project ? deriveObjectStates(project) : { restored: [], pending: [] }),
+    [project],
+  );
+  const boundSignalsKey = useMemo(
+    () =>
+      (bindingView?.rows || [])
+        .filter((row) => row.status === "bound")
+        .map((row) => row.signal)
+        .sort()
+        .join(","),
+    [bindingView?.rows],
+  );
+  const memoObjectStates = useMemo(() => {
+    const boundSet = new Set(boundSignalsKey ? boundSignalsKey.split(",").map((s) => `IO.${s}`) : []);
+    return [
+      ...objectStateSummary.restored,
+      ...objectStateSummary.pending.filter((item) => item.kind !== "interface" || !boundSet.has(item.id)),
+    ];
+  }, [objectStateSummary, boundSignalsKey]);
+
+  const memoReviewDiagnostics = useMemo(
+    () => [
+      ...diagnostics,
+      ...(proposal?.diagnostics || []),
+      ...(proposal?.preview?.diagnostics || []),
+    ],
+    [diagnostics, proposal?.diagnostics, proposal?.preview?.diagnostics],
+  );
+
+  const liveEndpoint = runtime.snapshot?.session?.endpoint || "";
+  const memoReplayMeta = useMemo(
+    () =>
+      liveScan && !trace
+        ? { live: true, scenarioName: liveEndpoint }
+        : applicableReplay
+          ? {
+              scenarioName: applicableReplay.scenario_name || "",
+              scanIndex,
+              firstDiffScan: applicableReplay.first_diff_scan ?? -1,
+            }
+          : undefined,
+    [liveScan, trace, liveEndpoint, applicableReplay, scanIndex],
+  );
+  const memoLiveReplayMeta = useMemo(() => (liveScan ? { live: true } : null), [liveScan]);
+
+  const canvasHandlersRef = useRef<{
+    enter: (station: string) => void;
+    connect: (connection: Connection) => void;
+    locate: (reference: string) => void;
+    openControllingStep: (station: string, step: number, location?: number) => void;
+    selectStep: (step: StepId) => void;
+  }>({
+    enter: () => undefined,
+    connect: () => undefined,
+    locate: () => undefined,
+    openControllingStep: () => undefined,
+    selectStep: () => undefined,
+  });
+
+  const handleCanvasEnter = useCallback((station: string) => canvasHandlersRef.current.enter(station), []);
+  const handleCanvasConnect = useCallback((connection: Connection) => canvasHandlersRef.current.connect(connection), []);
+  const handleCanvasLocate = useCallback((reference: string) => canvasHandlersRef.current.locate(reference), []);
+  const handleCanvasOpenStep = useCallback(
+    (station: string, step: number, location?: number) =>
+      canvasHandlersRef.current.openControllingStep(station, step, location),
+    [],
+  );
+  const handleCanvasGoBinding = useCallback(() => canvasHandlersRef.current.selectStep("binding"), []);
+  const handleCanvasStep = useCallback((step: number) => {
+    setEditorMode("raw");
+    setStepEditorCollapsed(false);
+    setDockOpen(true);
+    setDockTab("editor");
+    setView((previous) => ({ ...previous, selected_step: step }));
+  }, []);
+  const handleCanvasSelectStation = useCallback((stationId: string) => {
+    setSelectedInterface(null);
+    setView((previous) => ({ ...previous, selected_station: stationId, selected_link: undefined }));
+  }, []);
+  const handleCanvasSelectLink = useCallback((linkId: string) => {
+    setView((previous) => ({ ...previous, selected_link: linkId }));
+  }, []);
+  const handleCanvasTuneFlowNode = useCallback((stationId: string, nodeId: string) => {
+    setView((previous) => ({ ...previous, level: "station", station: stationId }));
+    setTunerNodeId(nodeId);
+    setEditorMode("flow");
+    setStepEditorCollapsed(false);
+    setDockOpen(true);
+    setDockTab("editor");
+  }, []);
+
+  // Hoist ALL hooks above the `if (!project)` early return so React Hooks order never changes on Home <-> Workbench transitions (P0-1).
+  const activeYamlFiles = useMemo(
+    () => proposal?.files ?? project?.files ?? {},
+    [proposal?.files, project?.files],
+  );
+  const activeYamlFileKey = useMemo(() => {
+    const keys = Object.keys(activeYamlFiles);
+    if (sourceFile && sourceFile in activeYamlFiles) return sourceFile;
+    return keys[0] || "";
+  }, [activeYamlFiles, sourceFile]);
+
+  useEffect(() => {
+    setYamlEditText(activeYamlFiles[activeYamlFileKey] || "");
+    setYamlEditDirty(false);
+  }, [activeYamlFileKey, project?.spec_hash, proposal?.candidate_hash]);
+
+  // 左树 / 右侧停靠栏展开或收起，或工站分析/连线切换会改变主舞台画布宽度：立即校正一次视口
+  const lastLayoutKey = useRef(`${navOpen}:${dockOpen}:${view.analysisMode || ""}`);
+  const [refitSignal, setRefitSignal] = useState(0);
+  useEffect(() => {
+    const nextKey = `${navOpen}:${dockOpen}:${view.analysisMode || ""}`;
+    if (lastLayoutKey.current === nextKey) return;
+    lastLayoutKey.current = nextKey;
+    if (activeStep === "blueprint") {
+      setRefitSignal((n) => n + 1);
+    }
+  }, [navOpen, dockOpen, view.analysisMode, activeStep]);
+
+  const canvasProps = useMemo(
+    () => ({
+      project: graphProject,
+      baseProject: proposal && project ? project.project : undefined,
+      view,
+      proposal,
+      scan: trace || liveScan,
+      replayMeta: memoReplayMeta,
+      objectStates: memoObjectStates,
+      diagnostics: memoReviewDiagnostics,
+      onView: setView as (view: BlueprintView | ((prev: BlueprintView) => BlueprintView)) => void,
+      onEnter: handleCanvasEnter,
+      onStep: handleCanvasStep,
+      onSelectStation: handleCanvasSelectStation,
+      onSelectLink: handleCanvasSelectLink,
+      onConnect: handleCanvasConnect,
+      onLocate: handleCanvasLocate,
+      onOpenStep: handleCanvasOpenStep,
+      onTuneFlowNode: handleCanvasTuneFlowNode,
+      relayoutSignal,
+      fitSignal,
+      refitSignal,
+      stationIoStats,
+      onGoBinding: handleCanvasGoBinding,
+    }),
+    [
+      graphProject,
+      proposal,
+      project?.project,
+      view,
+      trace,
+      liveScan,
+      memoReplayMeta,
+      memoObjectStates,
+      memoReviewDiagnostics,
+      handleCanvasEnter,
+      handleCanvasStep,
+      handleCanvasSelectStation,
+      handleCanvasSelectLink,
+      handleCanvasConnect,
+      handleCanvasLocate,
+      handleCanvasOpenStep,
+      handleCanvasTuneFlowNode,
+      relayoutSignal,
+      fitSignal,
+      refitSignal,
+      stationIoStats,
+      handleCanvasGoBinding,
+    ],
+  );
+
+  const handleInsertStationStep = useCallback(
+    (afterStep: number) => {
+      if (!currentStation) return;
+      const nextNo = pickNextStepNumber(currentStation, afterStep);
+      insertStepAfter(afterStep, nextNo, `在${currentStation.station}第 ${afterStep} 步后插入步 ${nextNo}`);
+    },
+    [currentStation],
+  );
+
+  async function run(work: () => Promise<unknown>): Promise<boolean> {
+    if (busy) return false;
     setBusy(true);
     setError("");
     setDiagnostics([]);
     setNotice("");
     try {
       await work();
+      return true;
     } catch (caught) {
       const parsed = parseGatewayDetailSafe(caught);
       setDiagnostics(parsed);
       setError(parsed[0]?.message || (caught instanceof Error ? caught.message : String(caught)));
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
   async function list() {
-    const [result, existing] = await Promise.all([
+    const [result, existing, trashRes] = await Promise.all([
       api<{ projects: ProjectListItem[] }>("/projects", undefined, "GET"),
       api<{ projects: ImportableProjectItem[] }>("/projects/importable", undefined, "GET"),
+      listTrashedProjects().catch(() => ({ projects: [] as TrashedProjectItem[] })),
     ]);
     setProjects(result.projects);
     setImportable(existing.projects);
+    setTrashedProjects(trashRes.projects || []);
     return result.projects;
+  }
+
+  async function restoreFromTrash(projectId: string) {
+    const res = await restoreProject(projectId);
+    await list();
+    if (res.restored) {
+      setNotice("已从回收站恢复项目");
+    } else {
+      setError("无法从回收站恢复该项目");
+    }
+  }
+
+  async function convertTiaBlock(blockName: string) {
+    if (!project) return;
+    await convertImportedObject(project.project_id, blockName);
+    await open(project.project_id, "blueprint");
+    setNotice(`已将导入对象 ${blockName} 转换为可执行 AF 工站骨架`);
   }
 
   async function refreshDocsAndBindings(projectId: string, useLlm = false) {
@@ -820,7 +1330,59 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     });
   }
 
+  function restoreConversationPrompts(
+    targetChat: ExtendedBlueprintConversation,
+    specHash: string,
+    hasDraft: boolean,
+  ) {
+    setClarifyByChat((prev) => ({
+      ...prev,
+      [targetChat.id]:
+        targetChat.capacity_review?.review?.base_hash === specHash
+          ? targetChat.capacity_review
+          : null,
+    }));
+    const validCandidates = (targetChat.candidates || []).filter(
+      (c): c is ClarifyCandidate =>
+        Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
+    );
+    if (validCandidates.length) {
+      setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: validCandidates }));
+    } else if (!hasDraft && targetChat.messages?.length) {
+      const lastMsg = targetChat.messages[targetChat.messages.length - 1] as ExtendedBlueprintConversation["messages"][number] & {
+        kind?: string;
+        understood_summary?: string;
+        questions?: string[];
+        unmapped_clauses?: string[];
+        candidates?: ClarifyCandidate[];
+      };
+      if (lastMsg?.role === "assistant" && lastMsg.kind === "clarify") {
+        const msgCandidates = (lastMsg.candidates || []).filter(
+          (c): c is ClarifyCandidate =>
+            Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
+        );
+        setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: msgCandidates }));
+        setClarifyByChat((prev) => ({
+          ...prev,
+          [targetChat.id]: prev[targetChat.id] || {
+            kind: "clarify",
+            message: lastMsg.text,
+            understood_summary: lastMsg.understood_summary,
+            questions: lastMsg.questions,
+            unmapped_clauses: lastMsg.unmapped_clauses,
+            candidates: msgCandidates,
+          },
+        }));
+      } else {
+        setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: [] }));
+      }
+    } else {
+      setCandidatesByChat((prev) => ({ ...prev, [targetChat.id]: [] }));
+    }
+  }
+
   async function open(projectId: string, preferredStep?: StepId) {
+    const seq = ++openSeqRef.current;
     const [loaded, chats, history, builds, intakeRes, docRes, bindRes] = await Promise.all([
       blueprintApi<ExtendedBlueprintRecord>(projectId),
       blueprintApi<{ conversations: ExtendedBlueprintConversation[] }>(projectId, "/conversations"),
@@ -828,11 +1390,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       blueprintApi<{ jobs: ExtendedNativeJob[] }>(projectId, "/jobs"),
       getIntakeSession(projectId).catch(() => null),
       listDocuments(projectId).catch((cause) => {
-        setError(cause instanceof Error ? cause.message : "资料清单加载失败，请重新打开项目。");
+        if (openSeqRef.current === seq) {
+          setError(cause instanceof Error ? cause.message : "资料清单加载失败，请重新打开项目。");
+        }
         return { documents: [], facts: null };
       }),
       getIoBindings(projectId, false).catch(() => null),
     ]);
+    if (openSeqRef.current !== seq) return null;
     let allChats = chats.conversations;
     if (!allChats.length) {
       const created = await blueprintApi<ExtendedBlueprintConversation>(
@@ -841,8 +1406,17 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         "POST",
         { title: "工程对话", scope: "project" },
       );
+      if (openSeqRef.current !== seq) return null;
       allChats = [created];
     }
+    const savedChat = sessionStorage.getItem(`af-blueprint-chat-${projectId}`);
+    const active =
+      allChats.find((item) => item.id === savedChat && !item.closed && item.status !== "closed") ||
+      allChats.find((item) => !item.closed && item.status !== "closed") ||
+      allChats[0];
+    const restoredDraft = await latestDraft(projectId, active);
+    if (openSeqRef.current !== seq) return null;
+
     if (loaded.llm_status) setLlmStatus(loaded.llm_status);
     // Set the entry view once. Finishing background loads must not undo a user's tab change.
     selectStep(preferredStep || (loaded.spec_hash ? "overview" : "intake"));
@@ -850,8 +1424,12 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setStepEditorCollapsed(true);
       setShowRelations(false);
       setShowQuickAdd(false);
+      setShowGuardsVars(false);
+      setShowParamsEditor(false);
       setShowTargetConfig(false);
       setShowSource(false);
+      setOfflineAnalysisOpen(false);
+      setBlueprintViewTab("canvas");
       setBindingSubTab("io");
       setDeliverySubTab("native");
       setVersionDrawerOpen(false);
@@ -863,12 +1441,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setConversations(allChats);
     setVersions(history.versions);
     setJobs(builds.jobs);
-    setClarifyByChat(Object.fromEntries(allChats.map(chat => [
-      chat.id, chat.capacity_review?.review?.base_hash === loaded.spec_hash ? chat.capacity_review : null,
-    ])));
     setPrompt("");
     setIntakePrompt(sessionStorage.getItem(`bp-intake-draft-${projectId}`) || "");
     setIntakeAnswers({});
+    setConfirmedCoordinationRule("");
     setProjectFilter("");
     setConfirmPlanByChat({});
     if (intakeRes) {
@@ -879,18 +1455,16 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setIntakeSession(null);
       setIntakeAnalysis(null);
     }
-    const savedChat = sessionStorage.getItem(`af-blueprint-chat-${projectId}`);
-    const active =
-      allChats.find((item) => item.id === savedChat && !item.closed && item.status !== "closed") ||
-      allChats.find((item) => !item.closed && item.status !== "closed") ||
-      allChats[0];
     setConversation(active);
     const initialView: ExtendedBlueprintView = { level: "project", ...loaded.view };
+    loadedViewProjectRef.current = undefined;
+    viewDirtyRef.current = false;
+    latestViewRef.current = { projectId, view: initialView };
     setView(initialView);
     setSavedProjectView(initialView.level === "project" ? initialView : null);
     setViewHistory([]);
     setOriginView(null);
-    setProposal(null);
+    setProposal(restoredDraft);
     setConflict(null);
     setRebasedFrom(null);
     setRebaseReviewed(false);
@@ -900,41 +1474,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setDiagnostics([]);
     setSelectedInterface(null);
     localStorage.setItem(LAST_PROJECT, projectId);
-    const restoredDraft = await latestDraft(projectId, active);
-    setProposal(restoredDraft);
-    const validCandidates = (active.candidates || []).filter(
-      (c): c is ClarifyCandidate => Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
-    );
-    if (validCandidates.length) {
-      setCandidatesByChat((prev) => ({ ...prev, [active.id]: validCandidates }));
-    } else if (!restoredDraft && active.messages?.length) {
-      const lastMsg = active.messages[active.messages.length - 1] as ExtendedBlueprintConversation["messages"][number] & {
-        kind?: string;
-        understood_summary?: string;
-        questions?: string[];
-        unmapped_clauses?: string[];
-        candidates?: ClarifyCandidate[];
-      };
-      if (lastMsg?.role === "assistant" && lastMsg.kind === "clarify") {
-        const msgCandidates = (lastMsg.candidates || []).filter(
-          (c): c is ClarifyCandidate => Boolean(c && typeof c === "object" && typeof c.station === "string" && c.station.trim()),
-        );
-        if (msgCandidates.length) {
-          setCandidatesByChat((prev) => ({ ...prev, [active.id]: msgCandidates }));
-        }
-        setClarifyByChat((prev) => ({
-          ...prev,
-          [active.id]: prev[active.id] || {
-            kind: "clarify",
-            message: lastMsg.text,
-            understood_summary: lastMsg.understood_summary,
-            questions: lastMsg.questions,
-            unmapped_clauses: lastMsg.unmapped_clauses,
-            candidates: msgCandidates,
-          },
-        }));
-      }
-    }
+    setClarifyByChat(Object.fromEntries(allChats.map(chat => [
+      chat.id, chat.capacity_review?.review?.base_hash === loaded.spec_hash ? chat.capacity_review : null,
+    ])));
+    restoreConversationPrompts(active, loaded.spec_hash, Boolean(restoredDraft));
     return { loaded, active };
   }
 
@@ -943,8 +1486,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     initialized.current = true;
     void (async () => {
       try {
-        const [items, llm] = await Promise.all([list(), fetchLlmStatus().catch(() => null)]);
+        const [items, llm, providerList] = await Promise.all([
+          list(),
+          fetchLlmStatus().catch(() => null),
+          listLlmProviders().catch(() => [] as LlmProvider[]),
+        ]);
         if (llm) setLlmStatus(llm);
+        if (providerList.length) setLlmProviders(providerList);
         const remembered = localStorage.getItem(LAST_PROJECT);
         if (remembered && items.some((item) => item.id === remembered)) {
           await open(remembered);
@@ -960,24 +1508,57 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }, [view.station, project?.project_id]);
 
   useEffect(() => {
-    if (!project) return;
+    const pid = project?.project_id;
+    if (!pid) return;
+    if (loadedViewProjectRef.current !== pid) {
+      loadedViewProjectRef.current = pid;
+      viewDirtyRef.current = false;
+      latestViewRef.current = { projectId: pid, view };
+      return;
+    }
+    viewDirtyRef.current = true;
+    latestViewRef.current = { projectId: pid, view };
     const timer = window.setTimeout(() => {
-      void blueprintApi(project.project_id, "/view", "PUT", { view }).catch(() => null);
+      viewDirtyRef.current = false;
+      void blueprintApi(pid, "/view", "PUT", { view }).catch(() => null);
     }, 450);
     return () => window.clearTimeout(timer);
   }, [project?.project_id, view]);
 
+  // 切项目或组件卸载时立即把尚未发出的视口改动冲刷到服务端，防止丢失拖拽/平移结果
+  useEffect(() => {
+    const pid = project?.project_id;
+    return () => {
+      if (pid && viewDirtyRef.current && latestViewRef.current?.projectId === pid) {
+        viewDirtyRef.current = false;
+        void blueprintApi(pid, "/view", "PUT", { view: latestViewRef.current.view }).catch(() => null);
+      }
+    };
+  }, [project?.project_id]);
+
   useEffect(() => {
     if (!project || !activeJob) return;
+    const pid = project.project_id;
+    const jid = activeJob.job_id;
+    let cancelled = false;
+    let inFlight = false;
     const timer = window.setInterval(() => {
-      void blueprintApi<ExtendedNativeJob>(
-        project.project_id,
-        `/native/${activeJob.job_id}`,
-      ).then((job) =>
-        setJobs((previous) => previous.map((item) => (item.job_id === job.job_id ? job : item))),
-      );
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void blueprintApi<ExtendedNativeJob>(pid, `/native/${jid}`)
+        .then((job) => {
+          if (cancelled) return;
+          setJobs((previous) => previous.map((item) => (item.job_id === job.job_id ? job : item)));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [project?.project_id, activeJob?.job_id]);
 
   const stepEditorOpen =
@@ -985,26 +1566,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     view.level === "station" &&
     Boolean(currentStation && currentStep) &&
     !stepEditorCollapsed;
-  // 左树 / 右侧停靠栏展开或收起，或工站分析/连线切换会改变主舞台画布宽度：立即校正一次视口
-  const lastLayoutKey = useRef(`${navOpen}:${dockOpen}:${view.analysisMode || ""}`);
-  const [refitSignal, setRefitSignal] = useState(0);
-  useEffect(() => {
-    const nextKey = `${navOpen}:${dockOpen}:${view.analysisMode || ""}`;
-    if (lastLayoutKey.current === nextKey) return;
-    lastLayoutKey.current = nextKey;
-    if (activeStep === "blueprint") {
-      setRefitSignal((n) => n + 1);
-    }
-  }, [navOpen, dockOpen, view.analysisMode, activeStep]);
-
-  useEffect(() => {
-    setStationBranchFilter(null);
-  }, [view.station, project?.project_id]);
 
   useEffect(() => {
     if (!project) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (importModalOpen) return;
+      if (importModalOpen || llmModalOpen) return;
       const target = event.target as HTMLElement | null;
       const isEditing =
         target?.tagName === "INPUT" ||
@@ -1020,7 +1586,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [project, importModalOpen, view, viewHistory]);
+  }, [project, importModalOpen, llmModalOpen, view, viewHistory]);
 
   function enter(station: string) {
     setStepEditorCollapsed(true);
@@ -1040,6 +1606,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }
 
   function openStep(station: string, step: number) {
+    setEditorMode("raw");
     setStepEditorCollapsed(false);
     if (activeStep !== "runtime") {
       setDockOpen(true);
@@ -1136,21 +1703,41 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     if (reference.startsWith("IO.")) {
       const name = reference.slice(3);
       setNotice(`逻辑信号 ${name}，前往「③ 实体 IO 与通信绑定」即可绑定物理地址。`);
+      return;
+    }
+    if (reference.startsWith("Param.")) {
+      const pName = reference.slice("Param.".length);
+      const existing = graphProject.params?.[pName];
+      setSelectedParamKey(pName);
+      setParamForm({
+        name: pName,
+        type: existing?.type || "Real",
+        default: existing?.default || "0",
+        label: existing?.label || "",
+      });
+      setShowParamsEditor(true);
+      selectStep("blueprint");
+      setNotice(`已定位参数 Param.${pName}，可在下方编辑 cell.yaml params。`);
     }
   }
 
   function locatePortOnOverview(stationId: string, portName: string, linkId?: string) {
     const targetStations = new Set<string>([stationId]);
+    let linkRelation = "";
     if (linkId && graphProject.links?.[linkId]) {
       const link = graphProject.links[linkId];
       targetStations.add(link.source.split(".")[0]);
       targetStations.add(link.target.split(".")[0]);
+      linkRelation = link.relation || "站间协作";
     }
     const nextCollapsed = expandCollapsedForStations(
       view.collapsed,
       graphProject.stations,
       targetStations,
     );
+    const nextExpandedRelations = linkRelation
+      ? Array.from(new Set([...(view.expanded_relations || []), linkRelation]))
+      : view.expanded_relations;
     setView({
       ...view,
       level: "project",
@@ -1160,6 +1747,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       selected_port: portName,
       selected_link: linkId,
       collapsed: nextCollapsed,
+      expanded_relations: nextExpandedRelations,
     });
     setNotice(`已在总图定位端口 ${stationId}.${portName}`);
   }
@@ -1253,14 +1841,18 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
   // Step 1 Actions
   async function refreshLlmStatus() {
-    const fresh = await fetchLlmStatus();
+    const [fresh, providerList] = await Promise.all([
+      fetchLlmStatus(),
+      listLlmProviders().catch(() => [] as LlmProvider[]),
+    ]);
     setLlmStatus(fresh);
+    setLlmProviders(providerList);
     if (fresh.configured) {
       setLlmGuideOpen(false);
       setNotice(`已检测到 LLM：${fresh.model}`);
     } else {
       setLlmGuideOpen(true);
-      setError(fresh.reason || "仍未检测到 LLM 配置，请检查环境变量。");
+      setError(fresh.reason || "仍未检测到 LLM 配置，请检查环境变量或配置模型。");
     }
   }
 
@@ -1273,7 +1865,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setPendingIntakeMessage(trimmed);
     }
     try {
-      const res = await postIntakeTurn(project.project_id, message, selectedOptions || {});
+      const useLlm = !(llmStatus && !llmStatus.configured);
+      const res = await postIntakeTurn(project.project_id, message, selectedOptions || {}, useLlm, false);
       setLlmStatus(res.llm_status);
       setIntakeSession(res.session);
       setIntakeAnalysis(res.preview_analysis ?? null);
@@ -1294,7 +1887,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         }
         return;
       }
-      setNotice(res.status === "ready" ? "工艺已梳理，请核对设备与动作。" : "");
+      setNotice(
+        res.status === "ready" || (res.status === "ok" && res.session?.ready_to_generate)
+          ? "工艺已梳理，请核对设备与动作。"
+          : "",
+      );
     } catch (caught) {
       if (trimmed) {
         sessionStorage.setItem(`bp-intake-draft-${project.project_id}`, trimmed);
@@ -1312,20 +1909,27 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setIntakeSession(res.session);
     setLlmStatus(res.llm_status);
     setIntakeAnalysis(null);
+    setConfirmedCoordinationRule("");
     setNotice("已重置工艺引导访谈");
   }
 
-  async function handleAckAssumptions(ids: string[]) {
+  async function handleAckAssumptions(ids: string[], status?: "confirmed" | "rejected") {
     if (!project) return;
-    const res = await ackAssumptions(project.project_id, ids);
+    const res = await ackAssumptions(project.project_id, ids, status ? { status } : undefined);
     setProject((prev) => (prev ? { ...prev, assumptions: res.assumptions } : prev));
-    setNotice("已确认显式工艺假设");
+    setNotice(status === "rejected" ? "已驳回该条工艺假设" : "已确认显式工艺假设");
   }
 
-  async function handleAnalyzeIntake(overrideAnswers?: Record<string, string>) {
-    if (!project || !intakePrompt.trim()) return;
+  async function handleAnalyzeIntake(overrideAnswers?: Record<string, string>, explicitPrompt?: string) {
+    if (!project) return;
+    const effectivePrompt = (
+      explicitPrompt ??
+      (intakePrompt.trim() || intakeSession?.combined_prompt || intakeAnalysis?.project_summary || "")
+    ).trim();
+    if (!effectivePrompt) return;
     const ans = overrideAnswers ?? intakeAnswers;
-    const res = await analyzeBlueprint(project.project_id, intakePrompt.trim(), ans, true, true);
+    const useLlm = !(llmStatus && !llmStatus.configured);
+    const res = await analyzeBlueprint(project.project_id, effectivePrompt, ans, useLlm, false);
     if (res.status === "llm_required") {
       if (res.llm_status) setLlmStatus(res.llm_status);
       setLlmGuideOpen(true);
@@ -1336,31 +1940,52 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setNotice("工艺分析完成，请核对设备和动作。");
   }
 
-  async function handleGenerateFromIntake() {
+  async function handleGenerateFromIntake(safetyOverride?: {
+    confirm_safety: boolean;
+    confirmed_by: string;
+    safety_ack_reason: string;
+  }) {
     if (!project) return;
     const effectivePrompt = intakePrompt.trim() || intakeSession?.combined_prompt || "";
     if (!effectivePrompt && !intakeAnalysis?.plan) return;
-    const res = await generateBlueprint(project.project_id, {
-      prompt: effectivePrompt,
-      answers: intakeAnswers,
-      plan: intakeAnalysis?.plan || null,
-      auto_bind_io: true,
-      auto_apply_flow_templates: autoApplyFlowTemplates,
-      use_llm: true,
-      require_llm: true,
-      assumptions: intakeSession?.assumptions,
-    });
-    if (res.analysis && Array.isArray(res.analysis.stations)) setIntakeAnalysis(res.analysis);
-    await open(project.project_id, "blueprint");
-    // 只报网关真实返回的数字：工站数、违规数、绑定了多少点位
-    const parts: string[] = [];
-    if (res.compiled_summary) parts.push(`${res.compiled_summary.stations.length} 工站`);
-    if (typeof res.compiled_summary?.lint_violations === "number") {
-      parts.push(`合规校验 ${res.compiled_summary.lint_violations} 项违规`);
+    const useLlm = !(llmStatus && !llmStatus.configured);
+    try {
+      const res = await generateBlueprint(project.project_id, {
+        prompt: effectivePrompt,
+        answers: intakeAnswers,
+        plan: intakeAnalysis?.plan || null,
+        auto_bind_io: true,
+        auto_apply_flow_templates: autoApplyFlowTemplates,
+        use_llm: useLlm,
+        require_llm: false,
+        assumptions: intakeSession?.assumptions,
+        ...(safetyOverride || {}),
+      });
+      setSafetyGenerateModal({ open: false, message: "", confirmedBy: "", reason: "", checked: false });
+      if (res.analysis && Array.isArray(res.analysis.stations)) setIntakeAnalysis(res.analysis);
+      await open(project.project_id, "blueprint");
+      // 只报网关真实返回的数字：工站数、违规数、绑定了多少点位
+      const parts: string[] = [];
+      if (res.compiled_summary) parts.push(`${res.compiled_summary.stations.length} 工站`);
+      if (typeof res.compiled_summary?.lint_violations === "number") {
+        parts.push(`合规校验 ${res.compiled_summary.lint_violations} 项违规`);
+      }
+      const binding = generationBindingSummary(res);
+      if (binding) parts.push(binding);
+      setNotice(`AF V3.0 蓝图生成完成${parts.length ? `（${parts.join("，")}）` : ""}`);
+    } catch (caught) {
+      if (!safetyOverride && isSafetyConfirmError(caught)) {
+        setSafetyGenerateModal({
+          open: true,
+          message: caught instanceof Error ? caught.message : String(caught),
+          confirmedBy: "",
+          reason: "",
+          checked: false,
+        });
+        return;
+      }
+      throw caught;
     }
-    const binding = generationBindingSummary(res);
-    if (binding) parts.push(binding);
-    setNotice(`AF V3.0 蓝图生成完成${parts.length ? `（${parts.join("，")}）` : ""}`);
   }
 
   async function handleUploadDoc(files: File[], docKind: DocKind) {
@@ -1526,13 +2151,14 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     if (activeChatId) setPendingUserMessage({ chatId: activeChatId, text });
     void run(async () => {
       try {
+        const useLlm = !(llmStatus && !llmStatus.configured);
         const operation = !project.files["cell.yaml"]
-          ? { kind: "create_stations", prompt: text, require_llm: true }
+          ? { kind: "create_stations", prompt: text, require_llm: false, use_llm: useLlm }
           : {
               kind: "nl",
               prompt: text,
-              require_llm: true,
-              use_llm: true,
+              require_llm: false,
+              use_llm: useLlm,
               station: view.level === "station" ? view.station : undefined,
               step: view.level === "station" ? view.selected_step : undefined,
             };
@@ -1548,7 +2174,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   }
 
   function submitAddDevice() {
-    if (!project || !addDevPrompt.trim()) return;
+    if (!project || (!addDevPrompt.trim() && !addDevDriver)) return;
     const { inProcessStation, resolvedTarget, duplicateId, trimmedId } = resolveQuickAddState(
       graphProject.stations,
       view,
@@ -1565,17 +2191,21 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       setError(`设备编号 ${trimmedId} 已存在，请使用全局唯一编号。`);
       return;
     }
+    const driverLabel = DRIVER_OPTIONS.find((d) => d.value === addDevDriver)?.label.split(" (")[0] || "";
+    const devText = addDevPrompt.trim() || driverLabel;
     void run(async () => {
       await makeProposal({
         kind: "add_device",
         station: resolvedTarget,
-        prompt: addDevPrompt.includes("增加") || addDevPrompt.includes("添加")
-          ? addDevPrompt.trim()
-          : `给 ${resolvedTarget} 增加${addDevPrompt.trim()}`,
+        prompt: devText.includes("增加") || devText.includes("添加")
+          ? devText
+          : `给 ${resolvedTarget} 增加${devText}`,
+        ...(addDevDriver ? { driver: addDevDriver } : {}),
         ...(trimmedId ? { device_id: trimmedId } : {}),
         ...(addDevLocation.trim() ? { location: addDevLocation.trim() } : {}),
       });
       setAddDevPrompt("");
+      setAddDevDriver("");
       setAddDevId("");
       setAddDevLocation("");
     });
@@ -1659,7 +2289,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     });
   }
 
-  async function applyProposal() {
+  async function applyProposal(safetyConfirmation?: { confirmSafety: boolean; reason: string; confirmedBy?: string }) {
     if (!project || !conversation || !proposal) return;
     if (rebasedFrom && !rebaseReviewed) {
       setError("请先核对基于新版本重算的前后差异并勾选确认");
@@ -1670,7 +2300,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         project.project_id,
         `/proposals/${conversation.id}/${proposal.proposal_id}/apply`,
         "POST",
-        {},
+        safetyConfirmation
+          ? {
+              confirm_safety: safetyConfirmation.confirmSafety,
+              safety_ack_reason: safetyConfirmation.reason,
+              ...(safetyConfirmation.confirmedBy ? { confirmed_by: safetyConfirmation.confirmedBy } : {}),
+            }
+          : {},
       );
       await open(project.project_id, activeStep);
       // 刚插入的步骤应用后直接选中，接着就能编辑它
@@ -1825,6 +2461,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     setView((prev) => applyScopeToView(selected.scope, prev));
     const draft = await latestDraft(project.project_id, selected);
     setProposal(draft);
+    restoreConversationPrompts(selected, project.spec_hash, Boolean(draft));
     if (draft && dockOpen) setDockTab("chat");
   }
 
@@ -1837,7 +2474,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       `/conversations/${cid}`,
       "PATCH",
       { title },
-    ).catch(() => ({ ...conversations.find((c) => c.id === cid)!, title }));
+    );
     setConversations((prev) => prev.map((c) => (c.id === cid ? { ...c, title: updated.title } : c)));
     if (conversation?.id === cid) {
       setConversation((prev) => (prev ? { ...prev, title: updated.title } : prev));
@@ -1939,7 +2576,19 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             </svg>
             <strong>openControl · 工控蓝图</strong>
           </div>
-          <span className="bp-home__target">Siemens TIA V19 · CODESYS V3.5</span>
+          <div className="bp-home__topbar-right">
+            <span className="bp-home__target">Siemens TIA V19 · CODESYS V3.5</span>
+            <button
+              type="button"
+              className={llmStatus?.configured ? "bp-llm-pill is-configured" : "bp-llm-pill is-offline"}
+              data-testid="llm-status-pill"
+              onClick={() => setLlmModalOpen(true)}
+              title={llmStatus?.configured ? llmStatus.base_url || "点击管理 LLM 配置" : llmStatus?.reason || "点击配置外部 LLM"}
+            >
+              <span className="bp-llm-pill__dot" aria-hidden="true" />
+              <span>{llmPillLabel}</span>
+            </button>
+          </div>
         </header>
 
         {error && (
@@ -2021,8 +2670,58 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
           <div className="bp-split-line bp-recents">
             <h2>最近项目 <small>{projects.length}</small></h2>
-            {projects.length > 0 && <input type="search" aria-label="搜索最近项目" placeholder="搜索项目名称" value={projectFilter} onChange={(e)=>setProjectFilter(e.target.value)} />}
+            <div className="bp-chip-row">
+              {projects.length > 0 && <input type="search" aria-label="搜索最近项目" placeholder="搜索项目名称" value={projectFilter} onChange={(e)=>setProjectFilter(e.target.value)} />}
+              <button
+                type="button"
+                className={trashOpen ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                aria-expanded={trashOpen}
+                onClick={() => setTrashOpen((v) => !v)}
+              >
+                回收站 ({trashedProjects.length})
+              </button>
+            </div>
           </div>
+          {trashOpen && (
+            <section className="bp-card" aria-label="回收站" style={{ marginBottom: 14 }}>
+              <div className="bp-card__header">
+                <strong>回收站 · 已删除项目 ({trashedProjects.length})</strong>
+                <button type="button" className="bp-chip-btn" onClick={() => setTrashOpen(false)}>
+                  收起
+                </button>
+              </div>
+              {trashedProjects.length === 0 ? (
+                <p className="bp-muted" style={{ margin: "6px 0 0" }}>回收站为空。</p>
+              ) : (
+                <div className="bp-home__projects" style={{ marginTop: 8 }}>
+                  {trashedProjects.map((item) => {
+                    const pid = item.project_id || item.id;
+                    return (
+                      <div key={item.trash_id || pid} className="bp-home__project-card">
+                        <div className="bp-home__project-open" style={{ cursor: "default" }}>
+                          <strong>{item.name || pid}</strong>
+                          <span>
+                            {sourceLabel(item.source || "blank")} · {pid}
+                            {item.deleted_at ? ` · 删除于 ${item.deleted_at}` : ""}
+                          </span>
+                        </div>
+                        <div className="bp-home__project-actions">
+                          <button
+                            type="button"
+                            className="bp-primary"
+                            disabled={busy}
+                            onClick={() => void run(() => restoreFromTrash(pid))}
+                          >
+                            恢复项目
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
           <div className="bp-home__projects">
             {filtered.map((item) => (
               <div key={item.id} className="bp-home__project-card">
@@ -2106,6 +2805,22 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
           onAttachExisting={attachExisting}
           onImportTiaXml={importTiaXml}
         />
+
+        <LlmProviderModal
+          open={llmModalOpen}
+          llmStatus={llmStatus}
+          onClose={() => setLlmModalOpen(false)}
+          onStatusUpdated={(nextStatus, nextProviders) => {
+            if (nextStatus) setLlmStatus(nextStatus);
+            setLlmProviders(nextProviders);
+            if (nextStatus?.configured) {
+              setLlmGuideOpen(false);
+              setNotice(`已启用 LLM：${nextStatus.model || "已连接"}`);
+            } else if (nextStatus && !nextStatus.configured) {
+              setNotice("已切换为离线规则模式");
+            }
+          }}
+        />
       </div>
     );
   }
@@ -2113,14 +2828,15 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   // -------------------------------------------------------------------------
   // Active 4-Step Workbench
   // -------------------------------------------------------------------------
-  const objectStateSummary = deriveObjectStates(project);
-  const boundSignals = new Set(bindingView?.rows.filter(row => row.status === "bound").map(row => "IO." + row.signal));
+  canvasHandlersRef.current = {
+    enter,
+    connect,
+    locate,
+    openControllingStep,
+    selectStep,
+  };
   const allStationIds = graphProject.stations.map((s) => s.station);
-  const reviewDiagnostics = [
-    ...diagnostics,
-    ...(proposal?.diagnostics || []),
-    ...(proposal?.preview?.diagnostics || []),
-  ];
+  const reviewDiagnostics = memoReviewDiagnostics;
 
   // 聚焦的物理工位：它没有自己的步序，列出控制它的步骤，点一下就进到那一步的编辑器
   const focusedInterface =
@@ -2131,55 +2847,6 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         }
       : null;
 
-  const canvasProps = {
-    project: graphProject,
-    baseProject: proposal ? project.project : undefined,
-    view,
-    proposal,
-    scan: trace || liveScan,
-    replayMeta: liveScan && !trace
-      ? { live: true, scenarioName: runtime.snapshot?.session?.endpoint || "" }
-      : applicableReplay
-      ? {
-          scenarioName: applicableReplay.scenario_name || "",
-          scanIndex,
-          firstDiffScan: applicableReplay.first_diff_scan ?? -1,
-        }
-      : undefined,
-    objectStates: [...objectStateSummary.restored, ...objectStateSummary.pending.filter(item =>
-      item.kind !== "interface" || !boundSignals.has(item.id))],
-    diagnostics: reviewDiagnostics,
-    onView: (nextView: BlueprintView) => setView(nextView as ExtendedBlueprintView),
-    onEnter: enter,
-    onStep: (step: number) => {
-      setStepEditorCollapsed(false);
-      setDockOpen(true);
-      setDockTab("editor");
-      setView((previous) => ({ ...previous, selected_step: step }));
-    },
-    onSelectStation: (stationId: string) => {
-      setSelectedInterface(null);
-      setView((previous) => ({ ...previous, selected_station: stationId, selected_link: undefined }));
-    },
-    onSelectLink: (linkId: string) =>
-      setView((previous) => ({ ...previous, selected_link: linkId })),
-    onConnect: connect,
-    onLocate: locate,
-    onOpenStep: openControllingStep,
-    onTuneFlowNode: (stationId: string, nodeId: string) => {
-      setView((previous) => ({ ...previous, level: "station", station: stationId }));
-      setTunerNodeId(nodeId);
-      setEditorMode("flow");
-      setStepEditorCollapsed(false);
-      setDockOpen(true);
-      setDockTab("editor");
-    },
-    relayoutSignal,
-    fitSignal,
-    refitSignal,
-    stationIoStats,
-    onGoBinding: () => selectStep("binding"),
-  };
   const enterStation = enterableStation(view, graphProject);
   const inStation=view.level==="station"&&!!currentStation;
   const showReactFlowCanvas =
@@ -2192,22 +2859,22 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     if (activeStep === "runtime") setRuntimeDebugDrawer(true);
     setView(prev=>({...prev,analysisMode:"logic",stationLogicMode:"sfc"}));
   };
-  const handleInsertStationStep = (afterStep: number) => {
-    if (!currentStation) return;
-    const nextNo = pickNextStepNumber(currentStation, afterStep);
-    insertStepAfter(afterStep, nextNo, `在${currentStation.station}第 ${afterStep} 步后插入步 ${nextNo}`);
-  };
   const stationBranches = currentStation ? groups(currentStation) : [];
-  const deviceView=(monitor:boolean)=>currentStation&&<DeviceAnalysis
-    key={project.project_id+analysisHash+(monitor?"monitor":"design")}
-    project={graphProject} station={currentStation} view={view} pid={project.project_id}
+  const analysisStation =
+    currentStation ||
+    graphProject.stations.find((s) => s.station === view.selected_station) ||
+    graphProject.stations[0];
+  const deviceView=(monitor:boolean)=>analysisStation&&<DeviceAnalysis
+    key={project.project_id+analysisHash+(monitor?"monitor":"design")+analysisStation.station}
+    project={graphProject} station={analysisStation} view={view} pid={project.project_id}
     candidate={!!proposal} hash={analysisHash} replay={applicableReplay} index={scanIndex}
     liveFrames={liveFrames} live={monitor} onIndex={setScanIndex}
     canvasSlot={
       <BlueprintCanvas
         {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+        onPropose={(op) => void run(() => makeProposal(op))}
         scan={monitor ? liveScan : trace}
-        replayMeta={monitor ? (liveScan ? { live: true } : null) : canvasProps.replayMeta}
+        replayMeta={monitor ? memoLiveReplayMeta : canvasProps.replayMeta}
       />
     }
     onOpenCellProcess={() => {
@@ -2226,8 +2893,13 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
     />;
 
   const llmUnconfigured = Boolean(llmStatus && !llmStatus.configured);
+  const activeCoordinationRule = intakeAnalysis?.coordination
+    ? JSON.stringify(intakeAnalysis.coordination)
+    : "";
+  const coordinationNeedsConfirm = Boolean(
+    activeCoordinationRule && activeCoordinationRule !== confirmedCoordinationRule,
+  );
   const canGenerateFromIntake =
-    !llmUnconfigured &&
     !intakePrompt.trim() &&
     Boolean(intakeSession?.ready_to_generate) &&
     (intakeSession?.blocking_gaps?.length ?? 0) === 0;
@@ -2247,11 +2919,12 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const hasEffectiveBlueprint = Boolean(project.spec_hash || proposal);
   const stationFlowNodes = currentStation?.flow_nodes || [];
   const hasFlowTuner = Boolean(
-    hasEffectiveBlueprint && view.level === "station" && currentStation && stationFlowNodes.length > 0,
+    hasEffectiveBlueprint && view.level === "station" && currentStation,
   );
   const hasStepEditor = Boolean(
     hasEffectiveBlueprint && view.level === "station" && currentStation && (currentStep || hasFlowTuner),
   );
+  const showFlowTab = hasFlowTuner && (!currentStep || editorMode === "flow");
   const dockTabs: DockTabItem[] =
     activeStep === "runtime"
       ? [
@@ -2269,8 +2942,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 {
                   id: "editor" as const,
                   label:
-                    hasFlowTuner && (!currentStep || editorMode === "flow")
-                      ? "流程模板微调"
+                    showFlowTab
+                      ? (stationFlowNodes.length > 0 ? "流程模板微调" : "模板与保存")
                       : `步骤编辑 · ${currentStep!.step}`,
                 },
               ]
@@ -2292,14 +2965,18 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
   const afManifestMeta = (project.af_manifest || {}) as { violations?: unknown[] };
   const afChecked = Array.isArray(afManifestMeta.violations);
   const afViolationsCount = afManifestMeta.violations?.length ?? 0;
-  const unconfirmedAssumptionsCount = (project.assumptions || []).filter((a) => !a.confirmed).length;
+  const unconfirmedAssumptionsCount = (project.assumptions || []).filter(
+    (a) => !a.confirmed && a.status !== "confirmed" && a.status !== "rejected",
+  ).length;
   const isFullCanvasStage =
-    (activeStep === "blueprint" && graphProject.stations.length > 0) ||
+    (activeStep === "blueprint" && (graphProject.stations.length > 0 || memoObjectStates.length > 0)) ||
     (activeStep === "runtime" && Boolean(project.spec_hash) && graphProject.stations.length > 0);
   const hasCanvasTray =
     selectedInterface === "host" ||
     Boolean(focusedInterface) ||
     showRelations ||
+    showGuardsVars ||
+    showParamsEditor ||
     (showTargetConfig && Boolean(project.spec_hash)) ||
     showSource;
 
@@ -2337,22 +3014,16 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         </div>
         <div className="bp-header__actions">
           {project.spec_hash&&<button type="button" disabled={busy||!!proposal} title="复制当前保存规格与 IO 绑定，原始资料、会话和构建记录保留在原项目" onClick={()=>void run(copyProject)}>创建验证副本</button>}
-          {llmStatus && (
-            llmStatus.configured ? (
-              <span className="bp-pill bp-pill--ok" title={llmStatus.base_url}>
-                AI · {llmStatus.model}
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="bp-pill bp-pill--warn"
-                onClick={() => setLlmGuideOpen((prev) => !prev)}
-                title={llmStatus.reason}
-              >
-                连接模型
-              </button>
-            )
-          )}
+          <button
+            type="button"
+            className={llmStatus?.configured ? "bp-llm-pill is-configured" : "bp-llm-pill is-offline"}
+            data-testid="llm-status-pill"
+            onClick={() => setLlmModalOpen(true)}
+            title={llmStatus?.configured ? llmStatus.base_url || "点击管理 LLM 配置" : llmStatus?.reason || "点击配置外部 LLM"}
+          >
+            <span className="bp-llm-pill__dot" aria-hidden="true" />
+            <span>{llmPillLabel}</span>
+          </button>
           <span className="bp-version">
             版本 {short(project.spec_hash)}
             {proposal ? ` → 候选 ${short(proposal.candidate_hash)}` : ""}
@@ -2405,8 +3076,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
       {llmGuideOpen && (
         <div className="bp-llm-guide" role="region" aria-label="LLM 配置指引">
           <div className="bp-llm-guide__head">
-            <strong>连接模型，启用工艺分析和自然语言修改</strong>
+            <strong>离线规则模式已就绪（可选连接模型增强自然语言理解）</strong>
             <div className="bp-card__actions">
+              <button type="button" className="bp-primary" disabled={busy} onClick={() => setLlmModalOpen(true)}>
+                配置 LLM 模型
+              </button>
               <button type="button" className="bp-chip-btn" disabled={busy} onClick={() => void run(refreshLlmStatus)}>
                 重新检测
               </button>
@@ -2414,8 +3088,78 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             </div>
           </div>
           <p className="bp-muted" style={{ margin: 0 }}>
-            设置 <code>DEEPSEEK_API_KEY</code>，或同时设置 <code>PLC_LLM_BASE_URL</code>、<code>PLC_LLM_API_KEY</code>、<code>PLC_LLM_MODEL</code> 后点击「重新检测」。离线时仍可编辑步骤和添加元件。
+            当前可直接使用确定性规则模式分析需求、编辑白板、增删步序与元件。可点击「配置 LLM 模型」管理 DeepSeek / OpenAI / Claude / Gemini / Ollama 等多模型网关，或设置环境变量后点击「重新检测」。
           </p>
+        </div>
+      )}
+
+      {safetyGenerateModal.open && (
+        <div className="bp-drawer-backdrop" onClick={() => setSafetyGenerateModal((s) => ({ ...s, open: false }))}>
+          <div
+            className="bp-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="安全关键变更签核"
+            style={{ width: "min(520px, 92vw)", margin: "12vh auto", background: "#fffefa" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bp-card__header">
+              <strong>SAFETY_CRITICAL 安全关键变更二次签核</strong>
+              <button type="button" onClick={() => setSafetyGenerateModal((s) => ({ ...s, open: false }))}>
+                ×
+              </button>
+            </div>
+            <p className="bp-muted">{safetyGenerateModal.message}</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+              <label className="bp-toggle-inline">
+                <input
+                  type="checkbox"
+                  checked={safetyGenerateModal.checked}
+                  onChange={(e) => setSafetyGenerateModal((s) => ({ ...s, checked: e.target.checked }))}
+                />
+                <span>我已复核上述安全关键变更并确认签核 (confirm_safety)</span>
+              </label>
+              <label className="bp-field">
+                <span>签核人 (confirmed_by)</span>
+                <input
+                  type="text"
+                  placeholder="输入签核人姓名"
+                  value={safetyGenerateModal.confirmedBy}
+                  onChange={(e) => setSafetyGenerateModal((s) => ({ ...s, confirmedBy: e.target.value }))}
+                />
+              </label>
+              <label className="bp-field">
+                <span>安全确认依据 (safety_ack_reason)</span>
+                <input
+                  type="text"
+                  placeholder="填写安全变更确认原因"
+                  value={safetyGenerateModal.reason}
+                  onChange={(e) => setSafetyGenerateModal((s) => ({ ...s, reason: e.target.value }))}
+                />
+              </label>
+              <div className="bp-card__actions" style={{ justifyContent: "flex-end", marginTop: 6 }}>
+                <button type="button" onClick={() => setSafetyGenerateModal((s) => ({ ...s, open: false }))}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="bp-primary"
+                  disabled={busy || !safetyGenerateModal.checked}
+                  onClick={() =>
+                    void run(() =>
+                      handleGenerateFromIntake({
+                        confirm_safety: true,
+                        confirmed_by: safetyGenerateModal.confirmedBy.trim(),
+                        safety_ack_reason: safetyGenerateModal.reason.trim(),
+                      }),
+                    )
+                  }
+                >
+                  确认签核并重试生成
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2482,67 +3226,24 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         }}
       />
       <main className={isFullCanvasStage ? "bp-stage-main is-canvas-stage" : "bp-stage-main"}>
-        {!dockOpen && (proposal || activeConfirmPlan || activeClarify || activeCandidates.length > 0) && (
-          <div className="bp-draft-banner" role="status" aria-label="待处理工程反馈">
-            {proposal ? (
-              <>
-                <span>
-                  有 1 份待审查草案（<code>{short(proposal.base_hash)}</code> →{" "}
-                  <code>{short(proposal.candidate_hash)}</code>）
-                </span>
-                <div className="bp-card__actions">
-                  <button
-                    type="button"
-                    className="bp-primary"
-                    onClick={() => {
-                      setDockOpen(true);
-                      setDockTab("chat");
-                    }}
-                  >
-                    展开审查
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || Boolean(conflict) || (Boolean(rebasedFrom) && !rebaseReviewed)}
-                    onClick={() => void run(applyProposal)}
-                  >
-                    确认应用
-                  </button>
-                  <button type="button" disabled={busy} onClick={() => void run(discardProposal)}>
-                    丢弃
-                  </button>
-                </div>
-              </>
-            ) : activeConfirmPlan ? (
-              <>
-                <span>有待确认的修改影响计划：{explain(activeConfirmPlan.understood_summary || "")}</span>
-                <button
-                  type="button"
-                  className="bp-primary"
-                  onClick={() => {
-                    setDockOpen(true);
-                    setDockTab("chat");
-                  }}
-                >
-                  展开确认
-                </button>
-              </>
-            ) : (
-              <>
-                <span>工艺助手需要你补充细节或选择目标步骤</span>
-                <button
-                  type="button"
-                  className="bp-primary"
-                  onClick={() => {
-                    setDockOpen(true);
-                    setDockTab("chat");
-                  }}
-                >
-                  展开查看
-                </button>
-              </>
-            )}
-          </div>
+        {!dockOpen && (
+          <CollapsedDraftBanner
+            proposal={proposal}
+            activeConfirmPlan={activeConfirmPlan}
+            activeClarify={activeClarify}
+            activeCandidates={activeCandidates}
+            busy={busy}
+            conflict={conflict}
+            rebasedFrom={rebasedFrom}
+            rebaseReviewed={rebaseReviewed}
+            explain={explain}
+            onOpenDock={() => {
+              setDockOpen(true);
+              setDockTab("chat");
+            }}
+            onApplyProposal={() => void run(applyProposal)}
+            onDiscardProposal={() => void run(discardProposal)}
+          />
         )}
 
         {activeStep === "overview" && (
@@ -2599,17 +3300,24 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             hasBlueprint={Boolean(project.spec_hash)}
             llmStatus={llmStatus}
             intakeSession={intakeSession}
-            onIntakeTurn={(msg, opts) => run(() => handleIntakeTurn(msg, opts))}
-            onResetIntake={() => run(handleResetIntake)}
-            onRefreshLlm={() => run(refreshLlmStatus)}
-            onAnalyze={() => run(() => handleAnalyzeIntake())}
-            onGenerate={() => run(() => handleGenerateFromIntake())}
+            onIntakeTurn={async (msg, opts) => { await run(() => handleIntakeTurn(msg, opts)); }}
+            onResetIntake={async () => { await run(handleResetIntake); }}
+            onRefreshLlm={async () => { await run(refreshLlmStatus); }}
+            onAnalyze={async () => { await run(() => handleAnalyzeIntake()); }}
+            onGenerate={async () => { await run(() => handleGenerateFromIntake()); }}
             onDraftCommitted={async () => {
               await open(project.project_id, "blueprint");
             }}
+            onIntakeSessionChange={(next) => {
+              setIntakeSession(next);
+              setIntakeAnalysis(next.preview_analysis ?? null);
+            }}
+            onError={(msg) => setError(msg)}
+            confirmedRule={confirmedCoordinationRule}
+            onConfirmRule={setConfirmedCoordinationRule}
             onTransfer={()=>void run(()=>makeProposal({kind:"simple_transfer",prompt:intakePrompt.trim()}))}
-            onUploadDocument={(file, kind) => run(() => handleUploadDoc(file, kind))}
-            onDeleteDocument={(id) => run(() => handleDeleteDoc(id))}
+            onUploadDocument={async (file, kind) => { await run(() => handleUploadDoc(file, kind)); }}
+            onDeleteDocument={async (id) => { await run(() => handleDeleteDoc(id)); }}
             onGoStep={(step) => selectStep(step)}
             onSkipToBuilder={() => {
               selectStep("blueprint");
@@ -2623,23 +3331,116 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
         {activeStep === "blueprint" && (
           <section className="bp-stage-card" aria-label="步骤 2：逻辑蓝图">
-            {(project.assumptions || []).some((a) => !a.confirmed) && (
-              <div className="bp-assumptions-bar" role="status">
-                <div>
-                  <strong>存在 {(project.assumptions || []).filter((a) => !a.confirmed).length} 项待核对工艺假设：</strong>
-                  {(project.assumptions || [])
-                    .filter((a) => !a.confirmed)
-                    .map((a) => a.label)
-                    .join("；")}
+            {(project.assumptions || []).length > 0 && (() => {
+              const allAssumptions = project.assumptions || [];
+              const pendingAssumptions = allAssumptions.filter(
+                (a) => !a.confirmed && a.status !== "confirmed" && a.status !== "rejected",
+              );
+              const settledAssumptions = allAssumptions.filter(
+                (a) => a.confirmed || a.status === "confirmed" || a.status === "rejected",
+              );
+              if (!pendingAssumptions.length && !settledAssumptions.length) return null;
+              return (
+                <div className="bp-assumptions-bar" role="status" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                  <div className="bp-chip-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <strong>
+                      {pendingAssumptions.length > 0
+                        ? `存在 ${pendingAssumptions.length} 项待核对工艺假设`
+                        : `全部 ${settledAssumptions.length} 项工艺假设已处理`}
+                    </strong>
+                    <div className="bp-chip-row">
+                      {pendingAssumptions.length > 0 && (
+                        <button
+                          type="button"
+                          className="bp-chip-btn"
+                          disabled={busy}
+                          onClick={() => void run(() => handleAckAssumptions([], "confirmed"))}
+                        >
+                          全部确认
+                        </button>
+                      )}
+                      {settledAssumptions.length > 0 && (
+                        <button
+                          type="button"
+                          className="bp-chip-btn"
+                          onClick={() => setShowConfirmedAssumptions((v) => !v)}
+                        >
+                          {showConfirmedAssumptions ? "收起已确认假设" : `查看已确认假设 (${settledAssumptions.length})`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {pendingAssumptions.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      {pendingAssumptions.map((asm) => (
+                        <div key={asm.id} className="bp-chip-row" style={{ justifyContent: "space-between" }}>
+                          <span>{asm.label}</span>
+                          <div className="bp-chip-row">
+                            <button
+                              type="button"
+                              className="bp-chip-btn"
+                              disabled={busy}
+                              onClick={() => void run(() => handleAckAssumptions([asm.id], "confirmed"))}
+                            >
+                              确认
+                            </button>
+                            <button
+                              type="button"
+                              className="bp-chip-btn"
+                              disabled={busy}
+                              onClick={() => void run(() => handleAckAssumptions([asm.id], "rejected"))}
+                            >
+                              驳回
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {showConfirmedAssumptions && settledAssumptions.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, borderTop: "1px solid var(--bp-line, #cbd3c8)", paddingTop: 6 }}>
+                      {settledAssumptions.map((asm) => (
+                        <div key={asm.id} className="bp-chip-row" style={{ justifyContent: "space-between" }}>
+                          <span>{asm.label}</span>
+                          <span className={`bp-pill ${asm.status === "rejected" ? "bp-pill--err" : "bp-pill--ok"}`}>
+                            {asm.status === "rejected" ? "已驳回" : "已确认"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className="bp-chip-btn"
-                  disabled={busy}
-                  onClick={() => void run(() => handleAckAssumptions([]))}
-                >
-                  确认已核对
-                </button>
+              );
+            })()}
+            {((project.pending_relations || []).length > 0 ||
+              memoObjectStates.some((item) => !item.restored && item.kind !== "interface")) && (
+              <div className="bp-sub-notice" role="region" aria-label="导入对象与待确认关系" style={{ marginBottom: 8 }}>
+                {(project.pending_relations || []).length > 0 && (
+                  <div style={{ marginBottom: 6 }}>
+                    <strong>待确认导入关系：</strong>
+                    {(project.pending_relations || []).join("；")}
+                  </div>
+                )}
+                {memoObjectStates.some((item) => !item.restored && item.kind !== "interface") && (
+                  <div className="bp-chip-row" style={{ flexWrap: "wrap", gap: 6 }}>
+                    <strong>未还原 TIA 对象：</strong>
+                    {memoObjectStates
+                      .filter((item) => !item.restored && item.kind !== "interface")
+                      .map((item) => (
+                        <span key={item.id || item.name} className="bp-badge" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <span>{item.name} ({item.kind || "block"})</span>
+                          <button
+                            type="button"
+                            className="bp-chip-btn"
+                            disabled={busy}
+                            onClick={() => void run(() => convertTiaBlock(item.name))}
+                          >
+                            转为 AF 工站骨架
+                          </button>
+                        </span>
+                      ))}
+                  </div>
+                )}
               </div>
             )}
             <div className="bp-card">
@@ -2684,13 +3485,20 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         type="button"
                         className="bp-chip-btn"
                         onClick={() => {
-                          const anchorStep =
-                            view.selected_step ??
-                            (stationBranchFilter != null
-                              ? stationBranches.find((b) => b.entry === stationBranchFilter)?.steps.at(-1)?.step
-                              : currentStation.initial_step) ??
-                            currentStation.steps[0]?.step;
-                          if (anchorStep != null) handleInsertStationStep(anchorStep);
+                          const branchSteps =
+                            stationBranchFilter != null
+                              ? stationBranches.find((b) => b.entry === stationBranchFilter)?.steps
+                              : undefined;
+                          const anchorStep = pickInsertableAnchorStep(
+                            currentStation,
+                            view.selected_step,
+                            branchSteps,
+                          );
+                          if (anchorStep != null) {
+                            handleInsertStationStep(anchorStep);
+                          } else {
+                            setError("当前工站无可安全插入的步骤锚点（可能全部处于模板锁定或无顺序出口）。");
+                          }
                         }}
                       >
                         + 添加步骤
@@ -2713,7 +3521,38 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       )}
                     </>
                   )}
-                  {showReactFlowCanvas && (
+                  {graphProject.stations.length > 0 && (
+                    <>
+                      <div className="cv-mode-tabs" role="tablist" aria-label="蓝图视图切换">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={blueprintViewTab === "canvas"}
+                          className="cv-mode-tab"
+                          onClick={() => setBlueprintViewTab("canvas")}
+                        >
+                          逻辑画布
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={blueprintViewTab === "timing"}
+                          className="cv-mode-tab"
+                          onClick={() => setBlueprintViewTab("timing")}
+                        >
+                          单元时序
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className={offlineAnalysisOpen ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                        onClick={() => setOfflineAnalysisOpen((v) => !v)}
+                      >
+                        {offlineAnalysisOpen ? "关闭波形对比" : "单站波形与对比"}
+                      </button>
+                    </>
+                  )}
+                  {showReactFlowCanvas && blueprintViewTab === "canvas" && (
                     <>
                       <button
                         type="button"
@@ -2737,7 +3576,9 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         if (dockOpen && effectiveDockTab === "editor") {
                           setDockTab("chat");
                         } else {
-                          if (hasFlowTuner) setEditorMode("flow");
+                          if (stationFlowNodes.length > 0) setEditorMode("flow");
+                          else if (currentStep) setEditorMode("raw");
+                          else setEditorMode("flow");
                           setStepEditorCollapsed(false);
                           setDockOpen(true);
                           setDockTab("editor");
@@ -2746,9 +3587,11 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     >
                       {dockOpen && effectiveDockTab === "editor"
                         ? "切回对话"
-                        : hasFlowTuner
+                        : stationFlowNodes.length > 0
                           ? "流程微调 / 编辑"
-                          : `步骤编辑 · 步 ${currentStep!.step}`}
+                          : currentStep
+                            ? `步骤编辑 · 步 ${currentStep.step}`
+                            : "模板与保存"}
                     </button>
                   )}
                   <div className="bp-more-menu-wrap" ref={moreMenuRef}>
@@ -2757,7 +3600,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       aria-haspopup="menu"
                       aria-expanded={moreMenuOpen}
                       className={
-                        moreMenuOpen || showQuickAdd || showRelations || showTargetConfig || showSource
+                        moreMenuOpen || showQuickAdd || showRelations || showGuardsVars || showParamsEditor || showTargetConfig || showSource
                           ? "bp-chip-btn is-active"
                           : "bp-chip-btn"
                       }
@@ -2791,6 +3634,32 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         >
                           {showRelations ? "✓ 收起关系表" : "关系表"}
                         </button>
+                        {inStation && currentStation && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={showGuardsVars ? "is-active" : undefined}
+                            onClick={() => {
+                              setShowGuardsVars((v) => !v);
+                              setMoreMenuOpen(false);
+                            }}
+                          >
+                            {showGuardsVars ? "✓ 收起监视与变量" : "常驻监视与变量"}
+                          </button>
+                        )}
+                        {project.spec_hash && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={showParamsEditor ? "is-active" : undefined}
+                            onClick={() => {
+                              setShowParamsEditor((v) => !v);
+                              setMoreMenuOpen(false);
+                            }}
+                          >
+                            {showParamsEditor ? "✓ 收起单元参数" : "单元参数 (Param.*)"}
+                          </button>
+                        )}
                         {project.spec_hash && (
                           <button
                             type="button"
@@ -2875,6 +3744,18 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       />
                       {!inProcessStation && resolvedTarget && (
                         <>
+                          <select
+                            aria-label="元件驱动类型"
+                            value={addDevDriver}
+                            disabled={busy}
+                            onChange={(e) => setAddDevDriver(e.target.value)}
+                          >
+                            {DRIVER_OPTIONS.map((opt) => (
+                              <option key={opt.value || "auto"} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
                           <input
                             type="text"
                             value={addDevId}
@@ -2897,13 +3778,48 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                       )}
                       <button
                         type="button"
-                        disabled={busy || inProcessStation || !resolvedTarget || !addDevPrompt.trim() || duplicateId}
+                        disabled={busy || inProcessStation || !resolvedTarget || (!addDevPrompt.trim() && !addDevDriver) || duplicateId}
                         title={duplicateId ? `设备编号 ${trimmedId} 已存在` : undefined}
                         onClick={submitAddDevice}
                       >
                         + 添加元件
                       </button>
                       {duplicateId && <span className="bp-error-text">编号重复</span>}
+                      {(() => {
+                        const targetStObj = graphProject.stations.find((s) => s.station === resolvedTarget);
+                        const devEntries = Object.entries(targetStObj?.devices || {});
+                        if (!targetStObj || devEntries.length === 0) return null;
+                        return (
+                          <div className="bp-chip-row" style={{ width: "100%", marginTop: 6 }} aria-label="工位现有元件列表">
+                            <span className="bp-muted">已有元件：</span>
+                            {devEntries.map(([devKey, devSpec]) => (
+                              <span key={devKey} className="bp-badge" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <span>
+                                  {devSpec.label || devKey} ({devSpec.driver})
+                                </span>
+                                <button
+                                  type="button"
+                                  className="bp-mini-btn"
+                                  disabled={busy || Boolean(proposal) || !conversation}
+                                  aria-label={`删除元件 ${devKey}`}
+                                  onClick={() =>
+                                    void run(() =>
+                                      makeProposal({
+                                        kind: "delete_device",
+                                        station: targetStObj.station,
+                                        device: devKey,
+                                        prompt: `删除 ${targetStObj.station} 的元件 ${devKey}`,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  删除
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}
@@ -2945,28 +3861,55 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 </div>
               )}
               {!inStation&&<WaitingPaths project={graphProject} frame={trace||liveScan} live={!!liveScan&&!trace} onOpen={(sid,no)=>{openAnalysis(sid,no);if(liveScan&&!trace)selectStep("runtime")}}/>}
-              {graphProject.stations.length ? (
-                <div className="bp-blueprint-body">
-                  {inStation ? (
-                    <BlueprintCanvas
-                      {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
-                      branchFilter={stationBranchFilter}
-                      onInsertStepAfter={handleInsertStationStep}
-                    />
-                  ) : (
-                    <BlueprintCanvas
-                      {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
-                    />
-                  )}
-                  {!inStation && applicableReplay && (
-                    <MiniTimingBar
-                      frames={applicableReplay.after.trace}
-                      index={scanIndex}
-                      onIndex={setScanIndex}
-                      onOpenFullTiming={() => selectStep("delivery")}
-                    />
-                  )}
-                </div>
+              {(graphProject.stations.length > 0 || memoObjectStates.length > 0) ? (
+                blueprintViewTab === "timing" && graphProject.stations.length > 0 ? (
+                  <CellTimingView
+                    project={graphProject}
+                    frames={applicableReplay?.after.trace || []}
+                    index={scanIndex}
+                    selectedStation={view.selected_station ?? view.station}
+                    onIndex={setScanIndex}
+                    onEnterStation={(sid, step) => {
+                      setBlueprintViewTab("canvas");
+                      if (step != null) openStep(sid, step);
+                      else enter(sid);
+                    }}
+                    onLocateLink={(linkId) => {
+                      setBlueprintViewTab("canvas");
+                      setView((prev) => ({
+                        ...prev,
+                        level: "project",
+                        station: undefined,
+                        selected_step: undefined,
+                        selected_link: linkId,
+                      }));
+                    }}
+                  />
+                ) : (
+                  <div className="bp-blueprint-body">
+                    {inStation ? (
+                      <BlueprintCanvas
+                        {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+                        onPropose={(op) => void run(() => makeProposal(op))}
+                        branchFilter={stationBranchFilter}
+                        onInsertStepAfter={handleInsertStationStep}
+                      />
+                    ) : (
+                      <BlueprintCanvas
+                        {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
+                        onPropose={(op) => void run(() => makeProposal(op))}
+                      />
+                    )}
+                    {!inStation && applicableReplay && (
+                      <MiniTimingBar
+                        frames={applicableReplay.after.trace}
+                        index={scanIndex}
+                        onIndex={setScanIndex}
+                        onOpenFullTiming={() => setBlueprintViewTab("timing")}
+                      />
+                    )}
+                  </div>
+                )
               ) : (
                 <div className="bp-empty">
                   当前项目尚未生成可执行工站。可直接从标准工位模板库一键创建（标准取放工位 / 通用作业工位），或前往「① 需求与资料」访谈生成。
@@ -3035,6 +3978,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                   {showRelations && (
                     <section className="bp-relations">
                       <h3>站间通信与协作关系 ({Object.keys(graphProject.links || {}).length})</h3>
+
+                      {/* 1. Link Authoring */}
                       <div className="bp-table-wrap">
                         <table className="bp-data-table">
                           <thead>
@@ -3044,43 +3989,601 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                               <th>源端口</th>
                               <th>目标端口</th>
                               <th>角色</th>
-                              <th>定位</th>
+                              <th>操作</th>
                             </tr>
                           </thead>
                           <tbody>
                             {Object.entries(graphProject.links || {}).map(([lid, lk]) => (
                               <tr key={lid}>
                                 <td className="bp-mono">{lid}</td>
-                                <td>{lk.relation}</td>
+                                <td>
+                                  {editingLinkId === lid ? (
+                                    <input
+                                      aria-label={`编辑连线 ${lid} 语义`}
+                                      value={editingLinkPatch.relation}
+                                      onChange={(e) => setEditingLinkPatch((p) => ({ ...p, relation: e.target.value }))}
+                                    />
+                                  ) : (
+                                    lk.relation
+                                  )}
+                                </td>
                                 <td>{stationText(lk.source.split(".")[0])}<br /><code>{lk.source}</code></td>
                                 <td>{stationText(lk.target.split(".")[0])}<br /><code>{lk.target}</code></td>
-                                <td>{lk.role}</td>
                                 <td>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      locatePortOnOverview(
-                                        lk.source.split(".")[0],
-                                        lk.source.split(".")[1] || "",
-                                        lid,
-                                      )
-                                    }
-                                  >
-                                    在总图高亮
-                                  </button>
+                                  {editingLinkId === lid ? (
+                                    <select
+                                      aria-label={`编辑连线 ${lid} 角色`}
+                                      value={editingLinkPatch.role}
+                                      onChange={(e) => setEditingLinkPatch((p) => ({ ...p, role: e.target.value }))}
+                                    >
+                                      <option value="data">data</option>
+                                      <option value="request">request</option>
+                                      <option value="ack">ack</option>
+                                      <option value="interlock">interlock</option>
+                                    </select>
+                                  ) : (
+                                    lk.role
+                                  )}
+                                </td>
+                                <td>
+                                  <div className="bp-chip-row">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        locatePortOnOverview(
+                                          lk.source.split(".")[0],
+                                          lk.source.split(".")[1] || "",
+                                          lid,
+                                        )
+                                      }
+                                    >
+                                      在总图高亮
+                                    </button>
+                                    {editingLinkId === lid ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="bp-primary"
+                                          disabled={busy || Boolean(proposal) || !conversation}
+                                          onClick={() =>
+                                            void run(async () => {
+                                              await makeProposal({
+                                                kind: "update_link",
+                                                id: lid,
+                                                relation: editingLinkPatch.relation,
+                                                role: editingLinkPatch.role,
+                                                prompt: `更新连线 ${lid} (${editingLinkPatch.relation}/${editingLinkPatch.role})`,
+                                              });
+                                              setEditingLinkId(null);
+                                            })
+                                          }
+                                        >
+                                          保存
+                                        </button>
+                                        <button type="button" onClick={() => setEditingLinkId(null)}>取消</button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={busy || Boolean(proposal) || !conversation}
+                                        onClick={() => {
+                                          setEditingLinkId(lid);
+                                          setEditingLinkPatch({ relation: lk.relation, role: lk.role });
+                                        }}
+                                      >
+                                        编辑
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={busy || Boolean(proposal) || !conversation}
+                                      onClick={() =>
+                                        void run(() =>
+                                          makeProposal({
+                                            kind: "unlink",
+                                            id: lid,
+                                            prompt: `删除连线 ${lid}`,
+                                          }),
+                                        )
+                                      }
+                                    >
+                                      删除连线
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       </div>
+
+                      <div className="bp-inline-row" style={{ marginTop: 8, flexWrap: "wrap", gap: 6 }}>
+                        <input
+                          aria-label="新增连线 ID"
+                          placeholder="连线 ID (可选)"
+                          value={linkForm.id}
+                          onChange={(e) => setLinkForm((f) => ({ ...f, id: e.target.value }))}
+                          style={{ maxWidth: 130 }}
+                        />
+                        <input
+                          aria-label="源端口 (Station.Port)"
+                          placeholder="源 ST01.Out"
+                          value={linkForm.source}
+                          onChange={(e) => setLinkForm((f) => ({ ...f, source: e.target.value }))}
+                          style={{ maxWidth: 140 }}
+                        />
+                        <input
+                          aria-label="目标端口 (Station.Port)"
+                          placeholder="目标 ST02.In"
+                          value={linkForm.target}
+                          onChange={(e) => setLinkForm((f) => ({ ...f, target: e.target.value }))}
+                          style={{ maxWidth: 140 }}
+                        />
+                        <input
+                          aria-label="关系语义"
+                          placeholder="关系语义"
+                          value={linkForm.relation}
+                          onChange={(e) => setLinkForm((f) => ({ ...f, relation: e.target.value }))}
+                          style={{ maxWidth: 130 }}
+                        />
+                        <select
+                          aria-label="连线角色"
+                          value={linkForm.role}
+                          onChange={(e) =>
+                            setLinkForm((f) => ({ ...f, role: e.target.value as "data" | "request" | "ack" | "interlock" }))
+                          }
+                        >
+                          <option value="data">data</option>
+                          <option value="request">request</option>
+                          <option value="ack">ack</option>
+                          <option value="interlock">interlock</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="bp-chip-btn"
+                          disabled={busy || Boolean(proposal) || !conversation || !linkForm.source.trim() || !linkForm.target.trim()}
+                          onClick={() =>
+                            void run(() =>
+                              makeProposal({
+                                kind: "link",
+                                id: linkForm.id.trim() || `Link_${Date.now().toString(36)}`,
+                                source: linkForm.source.trim(),
+                                target: linkForm.target.trim(),
+                                relation: linkForm.relation.trim() || "工站协作",
+                                role: linkForm.role,
+                                prompt: `添加连线 ${linkForm.source.trim()} -> ${linkForm.target.trim()}`,
+                              }),
+                            )
+                          }
+                        >
+                          + 添加连线
+                        </button>
+                      </div>
+
+                      {/* 2. Port Authoring */}
+                      <div style={{ marginTop: 14 }}>
+                        <strong>工站端口 (Ports)</strong>
+                        <div className="bp-chip-row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                          {graphProject.stations.flatMap((st) =>
+                            Object.entries(st.ports || {}).map(([pname, port]) => (
+                              <span key={`${st.station}.${pname}`} className="bp-badge" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <code>{st.station}.{pname}</code>
+                                <span>({port.direction}/{port.type})</span>
+                                <button
+                                  type="button"
+                                  className="bp-mini-btn"
+                                  disabled={busy || Boolean(proposal) || !conversation}
+                                  aria-label={`删除端口 ${st.station}.${pname}`}
+                                  onClick={() =>
+                                    void run(() =>
+                                      makeProposal({
+                                        kind: "delete_port",
+                                        station: st.station,
+                                        name: pname,
+                                        prompt: `删除端口 ${st.station}.${pname}`,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            )),
+                          )}
+                        </div>
+                        <div className="bp-inline-row" style={{ marginTop: 6, flexWrap: "wrap", gap: 6 }}>
+                          <select
+                            aria-label="端口所属工站"
+                            value={portForm.station || graphProject.stations[0]?.station || ""}
+                            onChange={(e) => setPortForm((f) => ({ ...f, station: e.target.value }))}
+                          >
+                            {graphProject.stations.map((st) => (
+                              <option key={st.station} value={st.station}>{stationText(st.station)}</option>
+                            ))}
+                          </select>
+                          <input
+                            aria-label="端口名称"
+                            placeholder="端口名 (如 ReqOut)"
+                            value={portForm.name}
+                            onChange={(e) => setPortForm((f) => ({ ...f, name: e.target.value }))}
+                            style={{ maxWidth: 130 }}
+                          />
+                          <select
+                            aria-label="端口方向"
+                            value={portForm.direction}
+                            onChange={(e) => setPortForm((f) => ({ ...f, direction: e.target.value as "in" | "out" }))}
+                          >
+                            <option value="out">out</option>
+                            <option value="in">in</option>
+                          </select>
+                          <input
+                            aria-label="端口数据类型"
+                            placeholder="Bool / Int / Real"
+                            value={portForm.type}
+                            onChange={(e) => setPortForm((f) => ({ ...f, type: e.target.value }))}
+                            style={{ maxWidth: 100 }}
+                          />
+                          <input
+                            aria-label="端口说明"
+                            placeholder="端口说明"
+                            value={portForm.label}
+                            onChange={(e) => setPortForm((f) => ({ ...f, label: e.target.value }))}
+                            style={{ maxWidth: 140 }}
+                          />
+                          <button
+                            type="button"
+                            className="bp-chip-btn"
+                            disabled={busy || Boolean(proposal) || !conversation || !portForm.name.trim()}
+                            onClick={() => {
+                              const targetSt = portForm.station || graphProject.stations[0]?.station || "";
+                              if (!targetSt) return;
+                              void run(() =>
+                                makeProposal({
+                                  kind: "upsert_port",
+                                  station: targetSt,
+                                  name: portForm.name.trim(),
+                                  direction: portForm.direction,
+                                  type: portForm.type.trim() || "Bool",
+                                  label: portForm.label.trim(),
+                                  prompt: `新增或更新端口 ${targetSt}.${portForm.name.trim()}`,
+                                }),
+                              );
+                            }}
+                          >
+                            + 保存端口
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 3. Handshake Authoring */}
+                      <div style={{ marginTop: 14 }}>
+                        <strong>站间握手协议 (Handshakes)</strong>
+                        <div className="bp-chip-row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                          {Object.entries(graphProject.handshakes || {}).map(([hsId, hs]) => (
+                            <span key={hsId} className="bp-badge" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <strong>{hsId}</strong>
+                              <code>{hs.request} ↔ {hs.ack}</code>
+                              <button
+                                type="button"
+                                className="bp-mini-btn"
+                                disabled={busy || Boolean(proposal) || !conversation}
+                                aria-label={`删除握手 ${hsId}`}
+                                onClick={() =>
+                                  void run(() =>
+                                    makeProposal({
+                                      kind: "delete_handshake",
+                                      id: hsId,
+                                      prompt: `删除握手协议 ${hsId}`,
+                                    }),
+                                  )
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="bp-inline-row" style={{ marginTop: 6, flexWrap: "wrap", gap: 6 }}>
+                          <input
+                            aria-label="握手 ID"
+                            placeholder="握手 ID"
+                            value={hsForm.id}
+                            onChange={(e) => setHsForm((f) => ({ ...f, id: e.target.value }))}
+                            style={{ maxWidth: 110 }}
+                          />
+                          <input
+                            aria-label="握手关系"
+                            placeholder="关系名"
+                            value={hsForm.relation}
+                            onChange={(e) => setHsForm((f) => ({ ...f, relation: e.target.value }))}
+                            style={{ maxWidth: 120 }}
+                          />
+                          <input
+                            aria-label="请求端口"
+                            placeholder="请求端口 ST00.Req"
+                            value={hsForm.request}
+                            onChange={(e) => setHsForm((f) => ({ ...f, request: e.target.value }))}
+                            style={{ maxWidth: 140 }}
+                          />
+                          <input
+                            aria-label="应答端口"
+                            placeholder="应答端口 ST01.Ack"
+                            value={hsForm.ack}
+                            onChange={(e) => setHsForm((f) => ({ ...f, ack: e.target.value }))}
+                            style={{ maxWidth: 140 }}
+                          />
+                          <button
+                            type="button"
+                            className="bp-chip-btn"
+                            disabled={busy || Boolean(proposal) || !conversation || !hsForm.request.trim() || !hsForm.ack.trim()}
+                            onClick={() =>
+                              void run(() =>
+                                makeProposal({
+                                  kind: "upsert_handshake",
+                                  id: hsForm.id.trim() || `HS_${Date.now().toString(36)}`,
+                                  relation: hsForm.relation.trim() || "工站协作",
+                                  request: hsForm.request.trim(),
+                                  ack: hsForm.ack.trim(),
+                                  request_hold: hsForm.request_hold,
+                                  request_reset: hsForm.request_reset,
+                                  ack_reset: hsForm.ack_reset,
+                                  next_accept: hsForm.next_accept,
+                                  prompt: `配置握手协议 ${hsForm.request.trim()} ↔ ${hsForm.ack.trim()}`,
+                                }),
+                              )
+                            }
+                          >
+                            + 保存握手
+                          </button>
+                        </div>
+                      </div>
                     </section>
                   )}
+
+                  {showGuardsVars && currentStation && (
+                    <section className="bp-card" aria-label="工站常驻监视与变量编辑器">
+                      <h3>{stationText(currentStation.station)} · 常驻监视 (guards) 与局部变量 (vars)</h3>
+                      <div style={{ marginTop: 8 }}>
+                        <strong>局部变量 (vars)</strong>
+                        <div className="bp-chip-row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                          {Object.entries(currentStation.vars || {}).map(([vname, vtype]) => (
+                            <span key={vname} className="bp-badge" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <code>{vname}: {vtype}</code>
+                              <button
+                                type="button"
+                                className="bp-mini-btn"
+                                disabled={busy || Boolean(proposal) || !conversation}
+                                aria-label={`删除变量 ${vname}`}
+                                onClick={() =>
+                                  void run(() =>
+                                    makeProposal({
+                                      kind: "delete_var",
+                                      station: currentStation.station,
+                                      name: vname,
+                                      prompt: `删除 ${currentStation.station} 变量 ${vname}`,
+                                    }),
+                                  )
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="bp-inline-row" style={{ marginTop: 6, gap: 6 }}>
+                          <input
+                            aria-label="变量名"
+                            placeholder="变量名 (如 RetryCnt)"
+                            value={varForm.name}
+                            onChange={(e) => setVarForm((f) => ({ ...f, name: e.target.value }))}
+                          />
+                          <select
+                            aria-label="变量类型"
+                            value={varForm.type}
+                            onChange={(e) => setVarForm((f) => ({ ...f, type: e.target.value }))}
+                          >
+                            <option value="Bool">Bool</option>
+                            <option value="Int">Int</option>
+                            <option value="DInt">DInt</option>
+                            <option value="Real">Real</option>
+                            <option value="Time">Time</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="bp-chip-btn"
+                            disabled={busy || Boolean(proposal) || !conversation || !varForm.name.trim()}
+                            onClick={() =>
+                              void run(() =>
+                                makeProposal({
+                                  kind: "upsert_var",
+                                  station: currentStation.station,
+                                  name: varForm.name.trim(),
+                                  type: varForm.type,
+                                  prompt: `新增或更新 ${currentStation.station} 变量 ${varForm.name.trim()}`,
+                                }),
+                              )
+                            }
+                          >
+                            + 保存变量
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={{ marginTop: 12 }}>
+                        <strong>常驻监视 (guards)</strong>
+                        <div className="bp-chip-row" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                          {(currentStation.guards || []).map((g, idx) => (
+                            <span key={`${g.if}:${idx}`} className="bp-badge" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              <code>{g.if}</code>
+                              {g.goto != null && <span>→ 步 {g.goto}</span>}
+                              {g.alarm && <span>报警: {g.alarm.problem}</span>}
+                              <button
+                                type="button"
+                                className="bp-mini-btn"
+                                disabled={busy || Boolean(proposal) || !conversation}
+                                aria-label={`删除常驻监视 ${idx}`}
+                                onClick={() =>
+                                  void run(() =>
+                                    makeProposal({
+                                      kind: "delete_guard",
+                                      station: currentStation.station,
+                                      index: idx,
+                                      prompt: `删除 ${currentStation.station} 第 ${idx + 1} 条常驻监视`,
+                                    }),
+                                  )
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="bp-inline-row" style={{ marginTop: 6, gap: 6, flexWrap: "wrap" }}>
+                          <input
+                            aria-label="监视条件表达式"
+                            placeholder="条件 if (如 NOT SafeDoor.Active)"
+                            value={guardForm.ifExpr}
+                            onChange={(e) => setGuardForm((f) => ({ ...f, ifExpr: e.target.value }))}
+                          />
+                          <input
+                            aria-label="触发跳转步号"
+                            placeholder="跳转步号 (可选)"
+                            value={guardForm.goto}
+                            onChange={(e) => setGuardForm((f) => ({ ...f, goto: e.target.value }))}
+                            style={{ maxWidth: 110 }}
+                          />
+                          <input
+                            aria-label="监视报警原因"
+                            placeholder="报警原因 (可选)"
+                            value={guardForm.problem}
+                            onChange={(e) => setGuardForm((f) => ({ ...f, problem: e.target.value }))}
+                            style={{ maxWidth: 150 }}
+                          />
+                          <button
+                            type="button"
+                            className="bp-chip-btn"
+                            disabled={busy || Boolean(proposal) || !conversation || !guardForm.ifExpr.trim()}
+                            onClick={() => {
+                              const guard: Record<string, unknown> = { if: guardForm.ifExpr.trim() };
+                              if (guardForm.goto.trim() && Number.isFinite(Number(guardForm.goto))) {
+                                guard.goto = Number(guardForm.goto);
+                              }
+                              if (guardForm.problem.trim()) {
+                                guard.alarm = {
+                                  component: "Safety",
+                                  problem: guardForm.problem.trim(),
+                                };
+                              }
+                              void run(() =>
+                                makeProposal({
+                                  kind: "upsert_guard",
+                                  station: currentStation.station,
+                                  guard,
+                                  prompt: `添加 ${currentStation.station} 常驻监视 ${guardForm.ifExpr.trim()}`,
+                                }),
+                              );
+                            }}
+                          >
+                            + 保存监视
+                          </button>
+                        </div>
+                      </div>
+                    </section>
+                  )}
+
+                  {showParamsEditor && project.spec_hash && (() => {
+                    const paramKeys = Array.from(
+                      new Set([
+                        ...Object.keys(graphProject.params || {}),
+                        ...Object.keys(graphProject.references || {})
+                          .filter((r) => r.startsWith("Param."))
+                          .map((r) => r.slice("Param.".length)),
+                        ...(selectedParamKey ? [selectedParamKey] : []),
+                      ]),
+                    );
+                    return (
+                      <section className="bp-card" aria-label="单元参数 cell.yaml params">
+                        <h3>单元参数 (cell.yaml params)</h3>
+                        <div className="bp-chip-row" style={{ flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+                          {paramKeys.map((pk) => {
+                            const spec = graphProject.params?.[pk];
+                            return (
+                              <button
+                                key={pk}
+                                type="button"
+                                className={selectedParamKey === pk ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                                onClick={() => {
+                                  setSelectedParamKey(pk);
+                                  setParamForm({
+                                    name: pk,
+                                    type: spec?.type || "Real",
+                                    default: spec?.default || "0",
+                                    label: spec?.label || "",
+                                  });
+                                }}
+                              >
+                                <code>Param.{pk}</code>
+                                {spec ? ` = ${spec.default} (${spec.type})` : ""}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="bp-inline-row" style={{ flexWrap: "wrap", gap: 6 }}>
+                          <input
+                            aria-label="参数名称"
+                            placeholder="参数名 (如 TargetPos)"
+                            value={paramForm.name}
+                            onChange={(e) => setParamForm((f) => ({ ...f, name: e.target.value }))}
+                          />
+                          <select
+                            aria-label="参数类型"
+                            value={paramForm.type}
+                            onChange={(e) => setParamForm((f) => ({ ...f, type: e.target.value }))}
+                          >
+                            <option value="Real">Real</option>
+                            <option value="Int">Int</option>
+                            <option value="DInt">DInt</option>
+                            <option value="Bool">Bool</option>
+                            <option value="Time">Time</option>
+                          </select>
+                          <input
+                            aria-label="参数默认值"
+                            placeholder="默认值 (如 100.0)"
+                            value={paramForm.default}
+                            onChange={(e) => setParamForm((f) => ({ ...f, default: e.target.value }))}
+                          />
+                          <input
+                            aria-label="参数说明"
+                            placeholder="参数说明 (可选)"
+                            value={paramForm.label}
+                            onChange={(e) => setParamForm((f) => ({ ...f, label: e.target.value }))}
+                          />
+                          <button
+                            type="button"
+                            className="bp-primary"
+                            disabled={busy || Boolean(proposal) || !conversation || !paramForm.name.trim() || !activeYamlFiles["cell.yaml"]}
+                            onClick={() => {
+                              const nextCell = upsertCellYamlParam(activeYamlFiles["cell.yaml"] || "", paramForm.name, paramForm);
+                              void run(() =>
+                                makeProposal({
+                                  kind: "import_files",
+                                  files: { ...activeYamlFiles, "cell.yaml": nextCell },
+                                  prompt: `更新单元参数 Param.${paramForm.name.trim()} = ${paramForm.default}`,
+                                }),
+                              );
+                            }}
+                          >
+                            预览参数修订
+                          </button>
+                        </div>
+                      </section>
+                    );
+                  })()}
 
                   {showTargetConfig && project.spec_hash && (
                     <section className="bp-card">
                       <h3>离线构建目标与只读监控</h3>
-                      <p className="bp-muted">为新版本生成程序指纹和心跳。填入预期地址不会建立连接。已归档的程序保持原样。</p>
+                      <p className="bp-muted">为新版本生成程序指纹和心跳。填入预期地址不会建立连接（CPU 型号留空可清除）。已归档的程序保持原样。</p>
                       <form key={project.spec_hash} onSubmit={e=>{
                         e.preventDefault();
                         const data=new FormData(e.currentTarget);
@@ -3089,7 +4592,27 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         const delivery_address=String(data.get("delivery_address")).trim();
                         void run(()=>makeProposal({kind:"monitor_endpoint",endpoint,cpu,delivery_address,prompt:"核对离线 CPU、交付地址与监控地址 "+endpoint}));
                       }}>
-                        <label>V19 CPU 型号 <input name="cpu" size={38} placeholder="OrderNumber:订货号/V固件版本" defaultValue={project.project.profile?.cpu_type_id||""}/></label>
+                        <label>V19 CPU 型号 <input name="cpu" size={38} placeholder="OrderNumber:订货号/V固件版本（留空清除）" defaultValue={project.project.profile?.cpu_type_id||""}/></label>
+                        {project.project.profile?.cpu_type_id && (
+                          <button
+                            type="button"
+                            className="bp-chip-btn"
+                            disabled={busy || Boolean(proposal) || !conversation}
+                            onClick={() =>
+                              void run(() =>
+                                makeProposal({
+                                  kind: "monitor_endpoint",
+                                  cpu: "",
+                                  endpoint: project.project.profile?.monitor_endpoint || "",
+                                  delivery_address: project.project.profile?.delivery_address || "",
+                                  prompt: "清除离线 CPU 型号配置",
+                                }),
+                              )
+                            }
+                          >
+                            清空 CPU 型号
+                          </button>
+                        )}
                         <label>预期 OPC UA 地址（留空关闭标识） <input name="endpoint" placeholder="opc.tcp://主机:端口" defaultValue={project.project.profile?.monitor_endpoint||""}/></label>
                         <label>真机交付地址（留空仅供离线） <input name="delivery_address" placeholder="目标 PLC IPv4 地址" defaultValue={project.project.profile?.delivery_address||""}/></label>
                         <button disabled={busy||!!proposal||!conversation}>预览目标变更</button>
@@ -3099,48 +4622,95 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
                   {showSource && (
                     <section className="bp-source">
-                      <h3>工作区 YAML 规格源码</h3>
-                      <label className="bp-file-button">
-                        载入规格修订，预览差异
-                        <input type="file" accept=".json" hidden disabled={busy || !!proposal || !conversation}
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            event.target.value = "";
-                            if (!file) return;
-                            void run(async () => {
-                              const patch = JSON.parse(await file.text());
-                              if (patch.project_id !== project.project_id || patch.base_hash !== project.spec_hash) {
-                                throw new Error("修订文件不属于本项目当前版本。");
-                              }
-                              const files = { ...project.files };
-                              if (!patch.files || !Object.keys(patch.files).length) throw new Error("缺少规格修订。");
-                              for (const [path, text] of Object.entries(patch.files)) {
-                                if (typeof text !== "string" || !(path in files) ||
-                                  !/^(cell|stations\/[A-Za-z0-9_]+)\.yaml$/.test(path)) {
-                                  throw new Error("仅允许修订当前项目已有的 cell.yaml 和工站 YAML。");
+                      <div className="bp-card__header">
+                        <h3>工作区 YAML 规格源码</h3>
+                        {proposal?.files && <span className="bp-pill bp-pill--warn">显示候选草案 YAML</span>}
+                      </div>
+                      <div className="bp-card__actions" style={{ marginBottom: 8 }}>
+                        <label className="bp-file-button">
+                          载入 JSON 规格修订
+                          <input type="file" accept=".json" hidden disabled={busy || !!proposal || !conversation}
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              event.target.value = "";
+                              if (!file) return;
+                              void run(async () => {
+                                const patch = JSON.parse(await file.text());
+                                if (patch.project_id !== project.project_id || patch.base_hash !== project.spec_hash) {
+                                  throw new Error("修订文件不属于本项目当前版本。");
                                 }
-                                files[path] = text;
-                              }
-                              await makeProposal({kind:"import_files", files, prompt:"核对已有工站与信号的规格修订"});
-                            });
-                          }}/>
-                      </label>
+                                const files = { ...activeYamlFiles };
+                                if (!patch.files || !Object.keys(patch.files).length) throw new Error("缺少规格修订。");
+                                for (const [path, text] of Object.entries(patch.files)) {
+                                  if (typeof text !== "string" || !(path in files) ||
+                                    !/^(cell|stations\/[A-Za-z0-9_]+)\.yaml$/.test(path)) {
+                                    throw new Error("仅允许修订当前项目已有的 cell.yaml 和工站 YAML。");
+                                  }
+                                  files[path] = text;
+                                }
+                                await makeProposal({kind:"import_files", files, prompt:"核对已有工站与信号的规格修订"});
+                              });
+                            }}/>
+                        </label>
+                        <button
+                          type="button"
+                          className="bp-primary"
+                          disabled={busy || Boolean(proposal) || !conversation || !activeYamlFileKey}
+                          onClick={() =>
+                            void run(async () => {
+                              await makeProposal({
+                                kind: "import_files",
+                                files: { ...activeYamlFiles, [activeYamlFileKey]: yamlEditText },
+                                prompt: `在线修订 ${activeYamlFileKey}`,
+                              });
+                              setYamlEditDirty(false);
+                            })
+                          }
+                        >
+                          预览 YAML 修订草案
+                        </button>
+                      </div>
                       <div className="bp-chip-row" style={{ marginBottom: "8px" }}>
-                        {Object.keys(project.files || {}).map((fname) => (
+                        {Object.keys(activeYamlFiles).map((fname) => (
                           <button
                             key={fname}
                             type="button"
-                            className={sourceFile === fname ? "bp-chip-btn is-active" : "bp-chip-btn"}
-                            onClick={() => setSourceFile(fname)}
+                            className={activeYamlFileKey === fname ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                            onClick={() => {
+                              setSourceFile(fname);
+                              setYamlEditText(activeYamlFiles[fname] || "");
+                              setYamlEditDirty(false);
+                            }}
                           >
                             {fname}
                           </button>
                         ))}
                       </div>
-                      <pre>{project.files[sourceFile || Object.keys(project.files)[0] || ""] || ""}</pre>
+                      <textarea
+                        aria-label="YAML 规格编辑器"
+                        rows={16}
+                        style={{ width: "100%", fontFamily: "IBM Plex Mono, Consolas, monospace", fontSize: 12, padding: 8 }}
+                        value={yamlEditText}
+                        onChange={(e) => {
+                          setYamlEditText(e.target.value);
+                          setYamlEditDirty(true);
+                        }}
+                      />
                     </section>
                   )}
                 </div>
+              )}
+
+              {offlineAnalysisOpen && analysisStation && (
+                <section className="bp-card" aria-label="单站离线波形与双回放对比" style={{ marginTop: 12 }}>
+                  <div className="bp-card__header">
+                    <strong>单站离线波形与回放对比 · {stationText(analysisStation.station)}</strong>
+                    <button type="button" className="bp-chip-btn" onClick={() => setOfflineAnalysisOpen(false)}>
+                      关闭波形面板
+                    </button>
+                  </div>
+                  {deviceView(false)}
+                </section>
               )}
             </div>
           </section>
@@ -3148,65 +4718,93 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
 
         {activeStep === "binding" && (
           <BlueprintStepBinding
+            key={project.project_id}
             hasBlueprint={Boolean(project.spec_hash)}
+            projectId={project.project_id}
+            project={graphProject}
             stationText={stationText}
             bindingView={bindingView}
             busy={busy}
             activeSubTab={bindingSubTab}
             onSubTabChange={setBindingSubTab}
-            onRefresh={(useLlm) => run(() => handleRefreshBindings(useLlm))}
-            onAutoBind={(useLlm) => run(() => handleAutoBind(useLlm))}
+            onRefresh={async (useLlm) => { await run(() => handleRefreshBindings(useLlm)); }}
+            onAutoBind={async (useLlm) => { await run(() => handleAutoBind(useLlm)); }}
             onApplyBindings={(items, allowManual) =>
               run(() => handleApplyBindings(items, allowManual))
             }
             onApplyHostComm={(items) => run(() => handleApplyHostComm(items))}
+            onBindDbBlocks={async (blocks) => {
+              return await run(async () => {
+                await bindDbBlocks(project.project_id, blocks);
+                await open(project.project_id, "binding");
+                setNotice("已将博途 DB 绑定为外部 DB 契约。");
+              });
+            }}
             onGoStep={(step) => selectStep(step)}
           />
         )}
 
         {activeStep === "delivery" && (
-          <BlueprintStepDelivery
-            project={project}
-            proposal={proposal}
-            conversation={conversation}
-            versions={versions}
-            jobs={jobs}
-            bindingView={bindingView}
-            replays={applicableReplay}
-            scanIndex={scanIndex}
-            busy={busy}
-            activeSubTab={deliverySubTab}
-            onSubTabChange={setDeliverySubTab}
-            onScanIndexChange={setScanIndex}
-            onReplaysChange={(res) => setReplays(res)}
-            onDrill={(sid,no)=>{openAnalysis(sid,no);selectStep("blueprint")}}
-            anchor={resourceAnchor?.pid===project.project_id&&resourceAnchor.hash===analysisHash?resourceAnchor:undefined}
-            onAnchor={(nextAnchor) => {
-              setResourceAnchor(nextAnchor);
-              if (nextAnchor) setDeliverySubTab("resources");
-            }}
-            onCoordinate={busy||proposal?undefined:proposeCoordination}
-            onUpgrade={()=>void run(()=>makeProposal({kind:"capture_quality",prompt:"分离采集窗口结束与数据有效状态"}))}
-            onPin={expected=>void run(()=>makeProposal({kind:"pin_methods",expected,prompt:"核对并锁定现有工程方法版本"}))}
-            onBuild={(targetHash,confirmation) => run(() => build(targetHash,confirmation))}
-            onDownload={(job) => run(() => download(job))}
-            onLocateStep={(sid, step) => {
-              setOriginView(view);
-              openStep(sid, step);
-              selectStep("blueprint");
-            }}
-            onLocateProvider={(provider: ReplayProviderRef) => {
-              setOriginView(view);
-              const sid = provider.source.split(".")[0];
-              const port = provider.source.split(".")[1] || "";
-              if (allStationIds.includes(sid)) {
-                locatePortOnOverview(sid, port);
-              }
-              selectStep("blueprint");
-            }}
-            onGoStep={(step) => selectStep(step)}
-            onError={(msg) => setError(msg)}
-          />
+          <>
+            <BlueprintStepDelivery
+              project={project}
+              proposal={proposal}
+              conversation={conversation}
+              versions={versions}
+              jobs={jobs}
+              bindingView={bindingView}
+              replays={applicableReplay}
+              scanIndex={scanIndex}
+              busy={busy}
+              activeSubTab={deliverySubTab}
+              onSubTabChange={setDeliverySubTab}
+              onScanIndexChange={setScanIndex}
+              onReplaysChange={(res) => setReplays(res)}
+              onDrill={(sid,no)=>{openAnalysis(sid,no);setOfflineAnalysisOpen(true);}}
+              onOpenWaveform={() => setOfflineAnalysisOpen(true)}
+              anchor={resourceAnchor?.pid===project.project_id&&resourceAnchor.hash===analysisHash?resourceAnchor:undefined}
+              onAnchor={(nextAnchor) => {
+                setResourceAnchor(nextAnchor);
+                if (nextAnchor) setDeliverySubTab("resources");
+              }}
+              onCoordinate={busy||proposal?undefined:proposeCoordination}
+              onUpgrade={()=>void run(()=>makeProposal({kind:"capture_quality",prompt:"分离采集窗口结束与数据有效状态"}))}
+              onPin={expected=>void run(()=>makeProposal({kind:"pin_methods",expected,prompt:"核对并锁定现有工程方法版本"}))}
+              onBuild={async (targetHash, confirmation) => { await run(() => build(targetHash, confirmation)); }}
+              onDownload={async (job) => { await run(() => download(job)); }}
+              onLocateStep={(sid, step) => {
+                setOriginView(view);
+                openStep(sid, step);
+                selectStep("blueprint");
+              }}
+              onLocateProvider={(provider: ReplayProviderRef) => {
+                setOriginView(view);
+                const sid = provider.source.split(".")[0];
+                const port = provider.source.split(".")[1] || "";
+                if (allStationIds.includes(sid)) {
+                  locatePortOnOverview(sid, port);
+                }
+                selectStep("blueprint");
+              }}
+              onGoStep={(step) => selectStep(step)}
+              onError={(msg) => setError(msg)}
+            />
+            {project.spec_hash && analysisStation && (
+              <section className="bp-card" aria-label="Step 4 单站波形与回放对比" style={{ marginTop: 12 }}>
+                <div className="bp-card__header">
+                  <strong>离线单站波形与双回放对比 (DeviceAnalysis)</strong>
+                  <button
+                    type="button"
+                    className={offlineAnalysisOpen ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                    onClick={() => setOfflineAnalysisOpen((v) => !v)}
+                  >
+                    {offlineAnalysisOpen ? "收起波形对比" : "打开单站波形与对比 ↗"}
+                  </button>
+                </div>
+                {offlineAnalysisOpen && deviceView(false)}
+              </section>
+            )}
+          </>
         )}
 
         {activeStep === "runtime" && (
@@ -3264,12 +4862,12 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                         {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)}
                         branchFilter={stationBranchFilter}
                         scan={liveScan}
-                        replayMeta={liveScan ? { live: true } : null}
+                        replayMeta={memoLiveReplayMeta}
                       />
                     )
                   ) : (
                     <>
-                      <BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} scan={liveScan} replayMeta={liveScan?{live:true}:null} />
+                      <BlueprintCanvas {...(canvasProps as React.ComponentProps<typeof BlueprintCanvas>)} scan={liveScan} replayMeta={memoLiveReplayMeta} />
                       {liveFrames.length > 0 && (
                         <MiniTimingBar
                           frames={liveFrames}
@@ -3333,24 +4931,24 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={editorMode === "flow"}
-                  className={editorMode === "flow" ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                  aria-selected={showFlowTab}
+                  className={showFlowTab ? "bp-chip-btn is-active" : "bp-chip-btn"}
                   onClick={() => setEditorMode("flow")}
                 >
-                  流程模板微调
+                  {stationFlowNodes.length > 0 ? "流程模板微调" : "模板与保存"}
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={editorMode === "raw"}
-                  className={editorMode === "raw" ? "bp-chip-btn is-active" : "bp-chip-btn"}
+                  aria-selected={!showFlowTab}
+                  className={!showFlowTab ? "bp-chip-btn is-active" : "bp-chip-btn"}
                   onClick={() => setEditorMode("raw")}
                 >
                   单步详情 · {currentStep.step}
                 </button>
               </div>
             )}
-            {hasFlowTuner && (!currentStep || editorMode === "flow") ? (
+            {showFlowTab ? (
               <FlowNodeTuner
                 projectId={project.project_id}
                 station={currentStation}
@@ -3426,6 +5024,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             onResetIntake={() => void run(handleResetIntake)}
             onGenerateFromIntake={() => void run(handleGenerateFromIntake)}
             canGenerateFromIntake={canGenerateFromIntake}
+            coordinationNeedsConfirm={coordinationNeedsConfirm}
             conversations={conversations}
             activeConversation={conversation}
             pendingUserMessage={
@@ -3453,9 +5052,10 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
             rebasedFrom={rebasedFrom}
             rebaseReviewed={rebaseReviewed}
             onRebaseReviewedChange={setRebaseReviewed}
-            onApplyProposal={() => void run(applyProposal)}
+            onApplyProposal={(safetyConfirmation) => void run(() => applyProposal(safetyConfirmation))}
             onRebaseProposal={() => void run(rebaseProposal)}
             onDiscardProposal={() => void run(discardProposal)}
+            onAckAssumption={(id, status) => void run(() => handleAckAssumptions([id], status))}
             activeConfirmPlan={activeConfirmPlan}
             onConfirmPlan={(planId) =>
               void run(() => makeProposal({ kind: "confirm_plan", plan_id: planId }))
@@ -3476,6 +5076,7 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 : `调整 ${station} 步 ${step}`;
               const activeChatId = conversation?.id || "";
               if (activeChatId) setPendingUserMessage({ chatId: activeChatId, text: nextPrompt });
+              const useLlm = !(llmStatus && !llmStatus.configured);
               void run(async () => {
                 try {
                   await makeProposal({
@@ -3483,8 +5084,8 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                     station,
                     step,
                     prompt: nextPrompt,
-                    use_llm: true,
-                    require_llm: true,
+                    use_llm: useLlm,
+                    require_llm: false,
                   });
                 } finally {
                   setPendingUserMessage(null);
@@ -3520,6 +5121,22 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
         }
       />
 
+      <LlmProviderModal
+        open={llmModalOpen}
+        llmStatus={llmStatus}
+        onClose={() => setLlmModalOpen(false)}
+        onStatusUpdated={(nextStatus, nextProviders) => {
+          if (nextStatus) setLlmStatus(nextStatus);
+          setLlmProviders(nextProviders);
+          if (nextStatus?.configured) {
+            setLlmGuideOpen(false);
+            setNotice(`已启用 LLM：${nextStatus.model || "已连接"}`);
+          } else if (nextStatus && !nextStatus.configured) {
+            setNotice("已切换为离线规则模式");
+          }
+        }}
+      />
+
       {/* Lightweight Version History Drawer */}
       {versionDrawerOpen && (
         <div className="bp-drawer-backdrop" onClick={() => setVersionDrawerOpen(false)}>
@@ -3540,27 +5157,35 @@ export function BlueprintWorkspace({ initialPrompt = "" }: Props) {
                 {versions.length === 0 ? (
                   <p className="bp-muted">暂无已保存的蓝图版本快照。</p>
                 ) : (
-                  versions.map((ver) => (
-                    <button
-                      key={ver.spec_hash}
-                      type="button"
-                      className="bp-mini-card"
-                      style={{ width: "100%", textAlign: "left" }}
-                      onClick={() =>
-                        void run(async () => {
-                          await makeProposal({
-                            kind: "restore",
-                            spec_hash: ver.spec_hash,
-                            prompt: `恢复历史版本 ${short(ver.spec_hash)}`,
-                          });
-                          setVersionDrawerOpen(false);
-                        })
-                      }
-                    >
-                      <div className="bp-mono">{short(ver.spec_hash)}</div>
-                      <div className="bp-muted">{ver.label}</div>
-                    </button>
-                  ))
+                  versions.map((ver) => {
+                    const isHead = ver.spec_hash === project.spec_hash;
+                    return (
+                      <button
+                        key={ver.spec_hash}
+                        type="button"
+                        className={`bp-mini-card${isHead ? " is-active" : ""}`}
+                        style={{ width: "100%", textAlign: "left" }}
+                        onClick={() =>
+                          void run(async () => {
+                            await makeProposal({
+                              kind: "restore",
+                              spec_hash: ver.spec_hash,
+                              prompt: `恢复历史版本 ${short(ver.spec_hash)}`,
+                            });
+                            setVersionDrawerOpen(false);
+                            setDockOpen(true);
+                            setDockTab("chat");
+                          })
+                        }
+                      >
+                        <div className="bp-chip-row" style={{ justifyContent: "space-between" }}>
+                          <span className="bp-mono">{short(ver.spec_hash)}</span>
+                          {isHead && <span className="bp-pill bp-pill--ok">HEAD</span>}
+                        </div>
+                        <div className="bp-muted">{ver.label}</div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>

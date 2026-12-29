@@ -187,12 +187,45 @@ export interface DownloadMessage {
   text?: string;
 }
 
+export interface LiveDriftResult {
+  status: "clean" | "drifted" | "unmanaged_plc" | "unreachable" | string;
+  reachable: boolean;
+  drifted: boolean;
+  requires_force_confirm: boolean;
+  identity_match: boolean;
+  expected_identity: string;
+  live_identity: string;
+  live_heartbeat?: number | null;
+  changed_blocks: string[];
+  extra_live_blocks: string[];
+  missing_live_blocks: string[];
+  summary: string;
+  error?: string;
+}
+
+export interface DriftCheckBody {
+  job_id?: string;
+  endpoint?: string;
+  binding_id?: string;
+  live_block_hashes?: Record<string, string>;
+}
+
 export interface DownloadResult {
   ok: boolean;
   /** 失败发生在哪一段：仿真器 / 编译 / 打开工程 / 下载前的准备 / 下载。 */
-  stage?: "plcsim" | "compile" | "open" | "simulationSupport" | "simulationAddress" | "opcUa" | "hardwareCompile";
+  stage?:
+    | "plcsim"
+    | "compile"
+    | "open"
+    | "simulationSupport"
+    | "simulationAddress"
+    | "opcUa"
+    | "hardwareCompile"
+    | "drift_check"
+    | "preflight";
   code?: string;
   message?: string;
+  drift?: LiveDriftResult;
   plcsim?: PlcSimOperation;
   compile?: { ok: boolean; error?: RuntimeErrorInfo; messages?: unknown[] };
   simulationSupport?: { ok: boolean; enabled?: boolean; changed?: boolean; error?: string | RuntimeErrorInfo };
@@ -338,13 +371,13 @@ export interface MonitorValue {
 
 /**
  * 网关的调试接口在 HTTP 200 里也会用 `{ok:false, data|error}` 报业务失败，
- * requestPlc 会把它当异常抛出——这里把载荷原样取出交给调用方，真正的 HTTP 错误照常抛 GatewayError。
+ * requestPlc 会把它当异常抛出——这里只对 HTTP 200 把载荷原样取出交给调用方，真正的非 2xx HTTP 错误照常抛 GatewayError。
  */
-async function runtimePayload<T>(path: string, init?: RequestInit): Promise<T> {
+export async function runtimePayload<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     return await requestPlc<T>(path, init);
   } catch (err) {
-    if (err instanceof GatewayError) {
+    if (err instanceof GatewayError && err.status === 200) {
       const body = err.body as { data?: T; error?: T; reason?: string } | null;
       if (body && typeof body === "object") {
         if ("data" in body && body.data !== undefined) return body.data;
@@ -402,10 +435,15 @@ export function fetchOnlineScan(projectId: string, jobId: string): Promise<unkno
   return runtimePayload<unknown>([projectPath(projectId, "online"), "scan"].join("/") + "?" + query);
 }
 
-export type DeliveryReview={project_id:string;job_id:string;spec_hash:string;source:string;archive:string;digest:string;unbound:string[];blockers:string[];notices:string[];ticket?:string;expires_in?:number};
+export type DeliveryReview={project_id:string;job_id:string;spec_hash:string;source:string;archive:string;digest:string;unbound:string[];blockers:string[];notices:string[];ticket?:string;expires_in?:number;drift?:LiveDriftResult};
 export function reviewDelivery(projectId:string, body:Omit<DownloadToPlcBody,"confirm">):Promise<DeliveryReview>{
  return runtimePayload<DeliveryReview>(projectPath(projectId,"delivery-check"),post(body));
 }
+
+export function checkLiveDrift(projectId: string, body: DriftCheckBody = {}): Promise<LiveDriftResult> {
+  return runtimePayload<LiveDriftResult>(projectPath(projectId, "drift-check"), post(body));
+}
+
 export interface DownloadToPlcBody {
   ticket?:string;
   instance_name?:string;
@@ -413,6 +451,8 @@ export interface DownloadToPlcBody {
   /** 下载会改写 PLC，只能由人触发：类型上强制调用方显式写出 confirm: true。 */
   confirm: true;
   target?: "plcsim" | "device";
+  acknowledge_drift?: boolean;
+  drift_endpoint?: string;
   pc_interface?: string;
   target_interface?: string;
   target_address?: string;

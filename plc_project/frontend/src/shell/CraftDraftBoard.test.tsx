@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { CraftDraftBoard } from "./CraftDraftBoard";
-import type { CraftDraft } from "../state/stationWorkspace";
+import { cloneFlows, CraftDraftBoard, createDraftPatchQueue, nextStationId } from "./CraftDraftBoard";
+import { BlueprintStepIntake } from "./BlueprintStepIntake";
+import type { CraftDraft, CraftDraftFlow } from "../state/stationWorkspace";
 
 describe("CraftDraftBoard", () => {
   it("renders stations, folded step conditions, gap + buttons, hints, and direct-to-canvas CTA", () => {
@@ -50,5 +51,92 @@ describe("CraftDraftBoard", () => {
     expect(html).toContain("软提示");
     expect(html).toContain("撤销");
     expect(html).toContain("在请求取工具开头插入节点");
+  });
+
+  it("generates non-duplicate station IDs using maxId + 1 instead of length + 1", () => {
+    expect(nextStationId([])).toBe("ST01");
+    expect(nextStationId([{ id: "ST01" }, { id: "ST03" }])).toBe("ST04");
+    expect(nextStationId([{ id: "tool_rest" }, { id: "ST02" }])).toBe("ST03");
+  });
+
+  it("never drops rapid keystrokes while a PATCH is in flight and keeps clean deep-cloned undo snapshots", async () => {
+    const sent: Record<string, unknown>[] = [];
+    let releaseFirst!: () => void;
+    const firstInFlight = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const sendPatch = vi.fn(async (patch: Record<string, unknown>) => {
+      sent.push(patch);
+      if (sent.length === 1) await firstInFlight;
+    });
+
+    const queue = createDraftPatchQueue(sendPatch);
+    queue.enqueue({ flows: [{ id: "f1", title: "A", steps: [] }] }, 0);
+    // 正在保存期间连续输入，绝不能因为 saving===true 丢弃后续改动
+    queue.enqueue({ flows: [{ id: "f1", title: "AB", steps: [] }] }, 0);
+    queue.enqueue({ flows: [{ id: "f1", title: "ABC", steps: [] }] }, 0);
+
+    expect(queue.hasPending()).toBe(true);
+    releaseFirst();
+    await queue.flush();
+
+    expect(sent).toHaveLength(2);
+    expect((sent[1].flows as CraftDraftFlow[])[0].title).toBe("ABC");
+
+    // 撤销栈快照深拷贝：改原数组不会污染快照
+    const flows: CraftDraftFlow[] = [
+      { id: "f1", title: "Flow", steps: [{ id: "s1", kind: "check", label: "初始" }] },
+    ];
+    const snap = cloneFlows(flows);
+    flows[0].steps[0].label = "已修改";
+    expect(snap[0].steps[0].label).toBe("初始");
+  });
+
+  it("separates hasUnsent from inFlight so server-computed parse_flow_text syncs and debounced edits flush cleanly", async () => {
+    let sawUnsentInsideSend = true;
+    const sent: Record<string, unknown>[] = [];
+    const queue = createDraftPatchQueue(async (patch) => {
+      sawUnsentInsideSend = queue.hasUnsent();
+      sent.push(patch);
+    });
+
+    queue.enqueue({ parse_flow_text: "A -> B" }, 0);
+    await queue.flush();
+    expect(sent).toEqual([{ parse_flow_text: "A -> B" }]);
+    // 发送最后一批时 hasUnsent() 为 false，服务端返回的新 craft_draft 才不会被错误拦截
+    expect(sawUnsentInsideSend).toBe(false);
+
+    // 防抖中的待发改动调用 flush() 时应立即发出，不被 cancel() 清空
+    queue.enqueue({ flows: [{ id: "f1", title: "Debounced", steps: [] }] }, 300);
+    expect(queue.hasUnsent()).toBe(true);
+    await queue.flush();
+    expect(queue.hasUnsent()).toBe(false);
+    expect(sent).toHaveLength(2);
+    expect((sent[1].flows as CraftDraftFlow[])[0].title).toBe("Debounced");
+  });
+
+  it("renders inline errors passed to BlueprintStepIntake cleanly", () => {
+    const html = renderToStaticMarkup(
+      <BlueprintStepIntake
+        prompt=""
+        onPromptChange={vi.fn()}
+        answers={{}}
+        onSelectAnswer={vi.fn()}
+        analysis={null}
+        documents={[]}
+        facts={null}
+        busy={false}
+        hasBlueprint={false}
+        onAnalyze={vi.fn(async () => {})}
+        onGenerate={vi.fn(async () => {})}
+        onUploadDocument={vi.fn(async () => {})}
+        onDeleteDocument={vi.fn(async () => {})}
+        onGoStep={vi.fn()}
+        error="白板保存失败：网络超时"
+        onError={vi.fn()}
+      />,
+    );
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("白板保存失败：网络超时");
   });
 });

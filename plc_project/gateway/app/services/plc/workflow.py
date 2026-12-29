@@ -28,6 +28,8 @@ class Part(Strict):
     id: str
     label: str
     driver: str
+    params: dict[str, bool | int | float | str] = Field(default_factory=dict)
+    thresholds: dict[str, float] | None = None
 
 
 class Group(Strict):
@@ -272,6 +274,7 @@ def plan_for(raw, base, prompt, facts, answers, registry):
         if op.action == "invoke":
             from .capabilities import validate
 
+            require(len(op.devices) == 1, f"{op.label} 仅支持单台元件调用")
             validate(op, drives[0], catalog[drives[0]]["capabilities"])
         else:
             require(
@@ -300,6 +303,12 @@ def plan_for(raw, base, prompt, facts, answers, registry):
             }
         )
     require(not pending, "机器人取放请求缺少夹紧或松开确认")
+    for key, g in groups.items():
+        for d in g["devices"]:
+            if d["driver"] == "analog_in" and any(
+                k in (d.get("params") or {}) for k in ("i_rHiHi", "i_rHi", "i_rLo", "i_rLoLo")
+            ):
+                used.add((key, d["id"]))
     missing = [
         d["label"] for key, g in groups.items() for d in g["devices"] if (key, d["id"]) not in used
     ]
@@ -395,15 +404,25 @@ def check_coverage(spec, text):
             "未提出归位要求，请核对额外的归位动作",
         )
     if "pick" in actions and "place" in actions and "run" in actions:
-        require(
-            actions.index("pick") < actions.index("run") < actions.index("place"),
-            "核对取出、作业与放回顺序",
-        )
+        picked = False
+        saw_run_while_picked = False
+        for act in actions:
+            if act == "pick":
+                picked = True
+            elif act == "run":
+                require(picked, "核对取出、作业与放回顺序")
+                saw_run_while_picked = True
+            elif act == "place":
+                require(picked, "核对取出、作业与放回顺序")
+                picked = False
+        require(saw_run_while_picked and not picked, "核对取出、作业与放回顺序")
 
 
 def check_types(op, drivers):
     kind = op.action
-    if kind in ("all_on", "all_off"):
+    if kind == "invoke":
+        valid = len(drivers) == 1
+    elif kind in ("all_on", "all_off"):
         valid = set(drivers) == {"digital_sensor"}
     elif kind in ("lock_ack", "release_ack"):
         valid = (
@@ -441,6 +460,10 @@ def alarm(component, reaction, problem="动作超时"):
 
 def station_logic(group, devices, instances, reaction, selector, status, registry=None):
     """Expand each service locally. Requests and acknowledgements are the only inter-EM writes."""
+    if registry is None:
+        from . import blueprint_synthesizer as synth
+
+        registry = synth.load_driver_catalog(synth.default_registry_text())["drivers"]
     idle = {"step": 0, "name": "等待请求", "when": []}
     steps = [idle]
     by_name = {dev["id"]: dev for dev in devices}
@@ -457,6 +480,25 @@ def station_logic(group, devices, instances, reaction, selector, status, registr
                     alarm=alarm(dev["component"], reaction, "外部故障"),
                 )
             )
+        elif dev["driver"] == "analog_in":
+            p = dev.get("params") or {}
+            cond_parts = []
+            if "i_rHiHi" in p:
+                cond_parts.append(f"{dev['id']}.HiHi")
+            if "i_rLoLo" in p:
+                cond_parts.append(f"{dev['id']}.LoLo")
+            if not cond_parts:
+                if "i_rHi" in p:
+                    cond_parts.append(f"{dev['id']}.Hi")
+                if "i_rLo" in p:
+                    cond_parts.append(f"{dev['id']}.Lo")
+            if cond_parts:
+                guards.append(
+                    when(
+                        " OR ".join(cond_parts),
+                        alarm=alarm(dev["component"], reaction, "数据非法"),
+                    )
+                )
     for svc in group["services"]:
         op = Operation.model_validate(svc["operation"])
         kind, (actor, *others) = op.action, op.devices
@@ -500,11 +542,14 @@ def station_logic(group, devices, instances, reaction, selector, status, registr
                     ("" if value else "NOT ") + actor + "." + key for key, value in items.items()
                 )
 
+            require(len(op.devices) == 1, f"{op.label} 仅支持单台元件调用")
+            require(actor in by_name, f"{op.label} 引用了未定义元件 {actor}")
             if op.requires:
                 step("核对" + op.label + "前提", predicate(op.requires))
             from .capabilities import validate
 
             driver = by_name[actor]["driver"]
+            require(driver in registry, f"{op.label} 使用了未知驱动 {driver}")
             args = validate(op, driver, registry[driver]["capabilities"])
             step(op.label, predicate(op.feedback), [invoke(actor, op.command, *args)])
         elif kind in ("all_on", "all_off"):

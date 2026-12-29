@@ -46,7 +46,13 @@ def parse_arrow_flows(text: str) -> list[dict[str, Any]]:
     flows: list[dict[str, Any]] = []
     for idx, raw_line in enumerate(text.splitlines(), 1):
         line = raw_line.strip()
-        if not line or line.startswith("["):
+        if not line:
+            continue
+        if line.startswith("[工位运行逻辑完整重写"):
+            line = re.sub(r"^\[工位运行逻辑完整重写[^\]]*\]\s*", "", line).strip()
+            if not line:
+                continue
+        elif line.startswith("["):
             continue
         if not re.search(r"-{1,4}>|→|=>", line):
             continue
@@ -73,13 +79,24 @@ def parse_arrow_flows(text: str) -> list[dict[str, Any]]:
         if title.startswith("流程 ") and first.startswith(("请求", "当", "取", "放")) and len(first) <= 10:
             title = first
             raw_parts = raw_parts[1:]
-        steps = [
-            normalize_step(
-                {"label": part.replace("移动人移动", "机器人移动").replace("快还盘", "快换盘")},
-                f"f{idx}_s{s_idx}",
-            )
-            for s_idx, part in enumerate(raw_parts, 1)
-        ]
+        steps: list[dict[str, Any]] = []
+        for s_idx, part in enumerate(raw_parts, 1):
+            clean_part = part.replace("移动人移动", "机器人移动").replace("快还盘", "快换盘")
+            step_payload: dict[str, Any] = {"label": clean_part}
+            st_ms, to_ms = extract_ms(clean_part)
+            if st_ms is not None:
+                step_payload["stable_ms"] = st_ms
+            if to_ms is not None:
+                step_payload["timeout_ms"] = to_ms
+            if st_ms is None and any(k in clean_part for k in ("延时", "保持", "保压", "停留")):
+                m_dur = re.search(r"(\d+(?:\.\d+)?)\s*(ms|毫秒|s|秒)", clean_part, re.IGNORECASE)
+                if m_dur:
+                    val = float(m_dur.group(1))
+                    unit = m_dur.group(2).lower()
+                    ms = max(100, round(val * (1 if unit in ("ms", "毫秒") else 1000)))
+                    step_payload["stable_ms"] = ms
+                    step_payload["timeout_ms"] = ms
+            steps.append(normalize_step(step_payload, f"f{idx}_s{s_idx}"))
         steps = fold_outcome_tokens(steps)
         flows.append({"id": f"flow_{len(flows) + 1}", "title": title, "steps": steps})
     return flows
@@ -109,9 +126,16 @@ def suggest_nodes_from_text(
     chat_fn: Any = None,
 ) -> dict[str, Any]:
     """Generate 1–3 structured preview nodes for a single flow gap (never mutates draft)."""
+    from gateway.app.services.plc import patch_dsl
+    from plc_engine.af.station.spec import SpecError
+
     text = (instruction or "").strip()
     if not text:
         return {"nodes": [], "source": "empty", "notice": "请输入想插入的动作或检测描述。"}
+    try:
+        patch_dsl.assert_no_plc_code(text, field_path="suggest_nodes.instruction")
+    except ValueError as exc:
+        raise SpecError(str(exc), code="codegen_guard_rejected") from exc
 
     if re.search(r"-{1,4}>|→|=>", text):
         parsed = parse_arrow_flows(f"片段：{text}")
@@ -141,23 +165,27 @@ def suggest_nodes_from_text(
                 max_tokens=450,
                 json_mode=True,
             )
+            patch_dsl.assert_no_plc_code(raw or "", field_path="suggest_nodes.llm_raw")
             parsed_json = json.loads(raw or "{}")
-            raw_nodes = parsed_json.get("nodes") if isinstance(parsed_json, dict) else None
-            if isinstance(raw_nodes, list) and raw_nodes:
-                nodes = [
-                    normalize_step(item, f"ai_{uuid.uuid4().hex[:6]}_{idx}")
-                    for idx, item in enumerate(raw_nodes[:3], 1)
-                    if isinstance(item, dict) and str(item.get("label") or "").strip()
-                ]
-                if nodes:
-                    for n in nodes:
-                        if stable_ms is not None and n["stable_ms"] is None:
-                            n["stable_ms"] = stable_ms
-                        if timeout_ms is not None:
-                            n["timeout_ms"] = timeout_ms
-                    return {"nodes": nodes, "source": "llm", "notice": "已按上下文生成候选节点，请核对后确认插入。"}
+            patch_dsl.assert_no_plc_code(parsed_json, field_path="suggest_nodes.llm_json")
+        except ValueError as exc:
+            raise SpecError(str(exc), code="codegen_guard_rejected") from exc
         except Exception:  # noqa: BLE001
-            pass
+            parsed_json = {}
+        raw_nodes = parsed_json.get("nodes") if isinstance(parsed_json, dict) else None
+        if isinstance(raw_nodes, list) and raw_nodes:
+            nodes = [
+                normalize_step(item, f"ai_{uuid.uuid4().hex[:6]}_{idx}")
+                for idx, item in enumerate(raw_nodes[:3], 1)
+                if isinstance(item, dict) and str(item.get("label") or "").strip()
+            ]
+            if nodes:
+                for n in nodes:
+                    if stable_ms is not None and n["stable_ms"] is None:
+                        n["stable_ms"] = stable_ms
+                    if timeout_ms is not None:
+                        n["timeout_ms"] = timeout_ms
+                return {"nodes": nodes, "source": "llm", "notice": "已按上下文生成候选节点，请核对后确认插入。"}
 
     chunks = [c.strip() for c in _COMMA_SPLIT_RE.split(text) if c.strip()][:3]
     nodes = [

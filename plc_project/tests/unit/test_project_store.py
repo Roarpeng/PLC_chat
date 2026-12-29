@@ -231,3 +231,50 @@ def test_migrate_from_sessions_and_idempotent(tmp_path, monkeypatch):
         "conversations_migrated": 0,
     }
     assert len(project_store.list_projects()) == 2
+
+
+def test_restore_project_requires_exact_id_and_safe_conversations(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
+    project_store.put_project(_proj("bar-foo", "BarFoo"))
+    project_store.put_conversation(_conv("cv-barfoo1", "bar-foo"))
+    assert project_store.delete_project("bar-foo") == 1
+
+    # Suffix match "foo" must NOT restore "bar-foo"
+    assert project_store.restore_project("foo") is False
+    assert project_store.get_project("foo") is None
+    assert project_store.get_project("bar-foo") is None
+
+    # Exact id restores cleanly; existing destination conversation is skipped safely
+    assert project_store.restore_project("bar-foo") is True
+    assert project_store.get_project("bar-foo") is not None
+    assert project_store.get_conversation("cv-barfoo1") is not None
+
+
+def test_base_dir_and_sessions_root_consult_settings_when_env_unset(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from gateway.app import config
+
+    monkeypatch.delenv("PLC_WORK_DIR", raising=False)
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(plc_work_dir=str(tmp_path)))
+    assert project_store.projects_root() == tmp_path / "projects"
+    assert session_store.sessions_root() == tmp_path / "sessions"
+
+
+def test_atomic_write_retries_on_windows_permission_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLC_WORK_DIR", str(tmp_path))
+    target = tmp_path / "retry.json"
+    real_replace = project_store.os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(src, dst):
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise PermissionError("locked by antivirus")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(project_store.os, "replace", flaky_replace)
+    monkeypatch.setattr(project_store.time, "sleep", lambda _s: None)
+    project_store._atomic_write(target, '{"ok": true}')
+    assert target.read_text(encoding="utf-8") == '{"ok": true}'
+    assert attempts["count"] == 3

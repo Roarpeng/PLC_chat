@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bindingExportDownloadUrl,
   blueprintApi,
+  deleteBinding,
   deleteDocument,
+  exportForBinding,
+  listBindings,
   listDocuments,
+  saveBinding,
   uploadDocument,
   describeAutoBinding,
   documentParseSummary,
@@ -11,6 +16,7 @@ import {
   parseGatewayDetail,
   type BlueprintProject,
 } from "./stationWorkspace";
+import { TIA_MAX_FILES, TIA_MAX_FILE_CHARS, parseTiaXmlFiles } from "./tiaXmlImport";
 import {
   deriveObjectStates,
   detectConflictCollisions,
@@ -335,5 +341,57 @@ describe("IO picking order and auto-binding summary", () => {
     expect(describeAutoBinding({ applied: [ai, rule, rule], skipped: "", spec_hash: "h3" })).toBe(
       "已自动绑定 3 个（符号名匹配 2 个、AI 语义 1 个）",
     );
+  });
+
+  it("always sends HTTP method in blueprintApi even when body is undefined and encodes projectId", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ ok: true, data: { deleted: "cv-1" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await blueprintApi("prj/a b", "/conversations/cv-1", "DELETE");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/projects/prj%2Fa%20b/conversations/cv-1");
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+  });
+
+  it("exposes 1xN bindings API helpers with encoded IDs", async () => {
+    const fetchMock = vi
+      .fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { bindings: [] } }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, data: { binding: { binding_id: "b1", target: "codesys", controller_model_id: "codesys_v35_generic" }, fit: null } }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { files: ["project.xml"] } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { deleted: "b1" } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listBindings("p 1");
+    await saveBinding("p 1", "b/1", { target: "codesys", controller_model_id: "codesys_v35_generic" });
+    await exportForBinding("p 1", "b/1");
+    await deleteBinding("p 1", "b/1");
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/projects/p%201/bindings");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/projects/p%201/bindings/b%2F1");
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("PUT");
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("/projects/p%201/export?binding_id=b%2F1");
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("DELETE");
+    expect(bindingExportDownloadUrl("p 1", "b/1")).toContain("/projects/p%201/export/download?binding_id=b%2F1");
+  });
+
+  it("enforces file count and file size caps in parseTiaXmlFiles", async () => {
+    const oversized = { name: "huge.xml", text: "x".repeat(TIA_MAX_FILE_CHARS + 1) };
+    const many = Array.from({ length: TIA_MAX_FILES + 2 }, (_, i) => ({ name: `f${i}.xml`, text: "<Doc/>" }));
+
+    const resSize = await parseTiaXmlFiles([oversized], "CapTest");
+    expect(resSize.errors[0].message).toContain("单文件体积超过上限");
+
+    const resCount = await parseTiaXmlFiles(many, "CapTest");
+    expect(resCount.errors.some((e) => e.message.includes("文件数量超过上限"))).toBe(true);
   });
 });

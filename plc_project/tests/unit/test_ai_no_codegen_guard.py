@@ -45,7 +45,7 @@ def test_blueprint_synthesizer_and_nl_only_emit_structured_blueprint(monkeypatch
     assert res is None
     assert "安全回退" in str(info.get("error", ""))
 
-    # 2. 验证 _try_llm_repair 只接受 cell.yaml 与 stations/*.yaml，拒绝 .scl/.xml
+    # 2. 验证 _try_llm_repair 遇到任何原始 PLC 代码即整单拒绝；非 allowlist 路径也会被剥离
     monkeypatch.setattr(blueprint_synthesizer, "llm_settings", lambda: dummy_settings)
     monkeypatch.setattr(
         blueprint_synthesizer,
@@ -55,6 +55,22 @@ def test_blueprint_synthesizer_and_nl_only_emit_structured_blueprint(monkeypatch
                 {
                     "generated/scl/evil.scl": 'FUNCTION_BLOCK "Evil" END_FUNCTION_BLOCK',
                     "generated/ob/Main.xml": "<Document/>",
+                    "cell.yaml": "schema: cell/1",
+                }
+            ),
+            {},
+        ),
+    )
+    assert blueprint_synthesizer._try_llm_repair({"cell.yaml": "schema: cell/1"}, "err") is None
+
+    monkeypatch.setattr(
+        blueprint_synthesizer,
+        "chat_completion_raw",
+        lambda *args, **kwargs: (
+            json.dumps(
+                {
+                    "generated/scl/evil.scl": "harmless text",
+                    "stations/../evil.yaml": "schema: station/1",
                     "cell.yaml": "schema: cell/1",
                 }
             ),

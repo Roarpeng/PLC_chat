@@ -125,7 +125,7 @@ const outcomes: Record<string, string> = {
   wrong_point: "断点不匹配",
 };
 const bit = (v: boolean | null) => (v == null ? "未知" : v ? "1" : "0");
-function Member({
+export function ResourceMemberEditor({
   catalog,
   item,
   index,
@@ -141,40 +141,79 @@ function Member({
   const dev = catalog[item.station];
   const prefix = "参与方 " + (index + 1);
   const contacts = Object.entries(dev?.contacts || {});
-  const steps = (key: "request" | "hold", label: string) => (
-    <div className="rr-steps">
-      <label>
-        {label}
-        <select
-          aria-label={prefix + label}
-          value=""
-          onChange={(e) => {
-            if (e.target.value) update({ ...item, [key]: [...item[key], +e.target.value] });
-          }}
-        >
-          <option value="">＋ 选择步骤</option>
-          {dev.steps.map((s) => (
-            <option
-              key={s.number}
-              disabled={item.request.includes(s.number) || item.hold.includes(s.number)}
-              value={s.number}
+  const steps = (key: "request" | "hold", label: string) => {
+    if (key === "request") {
+      const current = item.request[0];
+      return (
+        <div className="rr-steps">
+          <label>
+            {label}（单步）
+            <select
+              aria-label={prefix + label}
+              value={current != null ? String(current) : ""}
+              onChange={(e) => {
+                const val = e.target.value;
+                update({ ...item, request: val ? [+val] : [] });
+              }}
             >
-              {s.number} · {s.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {item[key].map((n) => (
-        <button
-          type="button"
-          key={n}
-          onClick={() => update({ ...item, [key]: item[key].filter((v) => v !== n) })}
-        >
-          {n} · {dev.steps.find((s) => s.number === n)?.label || "步骤已变化"} ×
-        </button>
-      ))}
-    </div>
-  );
+              <option value="">＋ 选择唯一申请步</option>
+              {dev.steps.map((s) => (
+                <option
+                  key={s.number}
+                  disabled={item.hold.includes(s.number)}
+                  value={s.number}
+                >
+                  {s.number} · {s.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {current != null && (
+            <button
+              type="button"
+              onClick={() => update({ ...item, request: [] })}
+            >
+              {current} · {dev.steps.find((s) => s.number === current)?.label || "步骤已变化"} ×
+            </button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="rr-steps">
+        <label>
+          {label}
+          <select
+            aria-label={prefix + label}
+            value=""
+            onChange={(e) => {
+              if (e.target.value) update({ ...item, hold: [...item.hold, +e.target.value] });
+            }}
+          >
+            <option value="">＋ 选择步骤</option>
+            {dev.steps.map((s) => (
+              <option
+                key={s.number}
+                disabled={item.request.includes(s.number) || item.hold.includes(s.number)}
+                value={s.number}
+              >
+                {s.number} · {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {item.hold.map((n) => (
+          <button
+            type="button"
+            key={n}
+            onClick={() => update({ ...item, hold: item.hold.filter((v) => v !== n) })}
+          >
+            {n} · {dev.steps.find((s) => s.number === n)?.label || "步骤已变化"} ×
+          </button>
+        ))}
+      </div>
+    );
+  };
   return (
     <div className="rr-member">
       <div className="rr-between">
@@ -201,6 +240,12 @@ function Member({
       </div>
       {dev && (
         <>
+          <small>
+            调用方 / 分配关系 (clients)：
+            {dev.clients && dev.clients.length > 0
+              ? dev.clients.map((cid) => catalog[cid]?.label || cid).join("、")
+              : "无（独立或直连工站）"}
+          </small>
           <div className="rr-cols">
             {steps("request", "申请步骤")}
             {steps("hold", "占用步骤")}
@@ -262,6 +307,95 @@ function Member({
         </>
       )}
     </div>
+  );
+}
+
+export function ResourceDirectCoordination({
+  scenario,
+  coordinationReady,
+  configured,
+  hasRecord,
+  report,
+  snapshot,
+  scan,
+  onCoordinate,
+}: {
+  scenario: Scenario;
+  coordinationReady: boolean;
+  configured?: BlueprintRecord["project"]["coordination"];
+  hasRecord: boolean;
+  report?: Report;
+  snapshot?: History;
+  scan: number;
+  onCoordinate: (policy: Record<string, unknown>, source: string) => void;
+}) {
+  return (
+    <details className="rr-zone" open={!hasRecord}>
+      <summary>将资源声明用于蓝图与 AF 工程（可直接编排并送审，无需先跑回放）</summary>
+      <p>
+        按参与方列表排序。申请步需为单个无动作步骤并直接转到占用步，退出且全部反馈符合才释放。异常中止全单元，经人工复核回待命，不自动续作。
+      </p>
+      {report && snapshot && (
+        <p className={report.events.some((e) => e.kind === "conflict") ? "rr-warning" : "rr-good"}>
+          已结合回放 #{scan} 复核：
+          {report.events.some((e) => e.kind === "conflict")
+            ? "检测到逻辑占用冲突，请核对后再送审"
+            : "未发现逻辑占用冲突"}
+        </p>
+      )}
+      <form
+        className="rr-tools"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!coordinationReady) return;
+          const values = new FormData(e.currentTarget);
+          const restart = values.has("restart");
+          onCoordinate(
+            {
+              resources: scenario.resources,
+              timeout_ms: Number(values.get("timeout")),
+              priority: "listed",
+              recovery: "review_reset",
+              ...(restart ? { restart: "review_idle" } : {}),
+            },
+            String(values.get("basis")) +
+              (restart ? "。掉电后全部退出反馈复核，显式复位至待命。" : ""),
+          );
+        }}
+      >
+        <label>
+          <input type="checkbox" name="restart" defaultChecked={!!configured?.restart} /> 掉电后锁定，核对全部退出反馈并复位回待命
+        </label>
+        <label>
+          等待与释放超时（ms）
+          <input
+            required
+            name="timeout"
+            type="number"
+            min={1}
+            max={86400000}
+            defaultValue={configured?.timeout_ms ?? 5000}
+          />
+        </label>
+        <label>
+          编排依据
+          <input
+            name="basis"
+            required
+            maxLength={500}
+            defaultValue={configured?.source || "共享互斥区域防干涉编排"}
+          />
+        </label>
+        <button type="submit" className="bp-primary" disabled={!coordinationReady}>
+          送审资源互锁草案
+        </button>
+      </form>
+      {!coordinationReady && (
+        <small className="rr-warning">
+          请先填写共享资源名称，并为至少两个参与方选择唯一申请步、占用步与释放反馈。
+        </small>
+      )}
+    </details>
   );
 }
 
@@ -394,15 +528,17 @@ export function ResourceReview({
     tell("已保存本版的分析记录，可从需求与交接导出。");
     rerun((x) => x + 1);
   }
-  const enabled =
-    !!record &&
+  const coordinationReady =
+    scenario.resources.length > 0 &&
     scenario.resources.every(
       (z) =>
         z.name.trim() &&
+        z.members.length >= 2 &&
         z.members.every(
-          (m) => m.station && m.request.length && m.hold.length && Object.keys(m.release).length,
+          (m) => m.station && m.request.length === 1 && m.hold.length > 0 && Object.keys(m.release).length > 0,
         ),
     );
+  const enabled = !!record && coordinationReady;
   const review = report?.recovery;
   const feedback = (owner: Owner) => (
     <div className="rr-owner" key={owner.station}>
@@ -529,6 +665,17 @@ export function ResourceReview({
             <p>需要至少两台具有可观测布尔反馈的设备。</p>
           ) : (
             <>
+              <div className="rr-zone" aria-label="工站调用与分配概览">
+                <strong>工站可用布尔反馈与调用方 (clients)</strong>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                  {Object.entries(data).map(([sid, info]) => (
+                    <span key={sid} className="bp-badge">
+                      {info.label}（{sid}） · 调用方：
+                      {info.clients?.length ? info.clients.join("、") : "无"}
+                    </span>
+                  ))}
+                </div>
+              </div>
               {scenario.resources.map((z, i) => (
                 <section className="rr-zone" key={i}>
                   <div className="rr-between">
@@ -560,7 +707,7 @@ export function ResourceReview({
                   </div>
                   <div className="rr-members">
                     {z.members.map((m, j) => (
-                      <Member
+                      <ResourceMemberEditor
                         key={j}
                         catalog={data}
                         item={m}
@@ -740,19 +887,22 @@ export function ResourceReview({
                   </button>
                 )}
               </div>
+              {onCoordinate && !report?.hypothetical && (
+                <ResourceDirectCoordination
+                  scenario={scenario}
+                  coordinationReady={coordinationReady}
+                  configured={configured}
+                  hasRecord={!!record}
+                  report={report}
+                  snapshot={snapshot}
+                  scan={scan}
+                  onCoordinate={onCoordinate}
+                />
+              )}
             </>
           )}
           {report && snapshot && (
             <>
-              {!report.hypothetical&&onCoordinate&&<details className="rr-zone"><summary>将资源声明用于蓝图与 AF 工程</summary>
-                <p>按参与方列表排序。申请步需直接转到占用步，退出且全部反馈符合才释放。异常中止全单元，经人工复核回待命，不自动续作。演练事件和断点不会写入控制程序。</p>
-                <form className="rr-tools" onSubmit={e=>{e.preventDefault();const values=new FormData(e.currentTarget);const restart=values.has("restart");onCoordinate({resources:scenario.resources,timeout_ms:Number(values.get("timeout")),priority:"listed",recovery:"review_reset",...(restart?{restart:"review_idle"}:{})},String(values.get("basis"))+(restart?"。掉电后全部退出反馈复核，显式复位至待命。":""))}}>
-                  <label><input type="checkbox" name="restart" defaultChecked={!!configured?.restart}/> 掉电后锁定，核对全部退出反馈并复位回待命</label>
-                  <label>等待与释放超时（ms）<input required name="timeout" type="number" min={1} max={86400000}/></label>
-                  <label>编排依据<input name="basis" required maxLength={500}/></label>
-                  <button>送审资源互锁草案</button>
-                </form>
-              </details>}
               <div id="resource-results" className="rr-result">
                 <strong>
                   {report.hypothetical ? "延迟释放假设" : "原始扫描"} · #{scan}

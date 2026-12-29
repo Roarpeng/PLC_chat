@@ -52,6 +52,8 @@ class DownloadIn(BaseModel):
     job_id: str
     target: str = Field(default="plcsim", pattern="^(plcsim|device)$")
     confirm: bool = False
+    acknowledge_drift: bool = False
+    drift_endpoint: str = ""
     pc_interface: str = ""
     target_interface: str = ""
     target_address: str = ""
@@ -59,10 +61,21 @@ class DownloadIn(BaseModel):
     enable_opc_ua: bool | None = None
 
 
-class ConnectIn(BaseModel):
+class DriftCheckIn(BaseModel):
     job_id: str = ""
     endpoint: str = ""
-    namespace: int = 3
+    binding_id: str = ""
+    live_block_hashes: dict[str, str] | None = None
+
+
+class ConnectIn(BaseModel):
+    job_id: str = ""
+    binding_id: str = ""
+    endpoint: str = ""
+    namespace: int | None = None
+    address_style: str = ""
+    application_name: str = "Application"
+    device_prefix: str = ""
     username: str = ""
     password: str = ""
     interval_ms: int = Field(default=1000, ge=500, le=10000)
@@ -141,19 +154,40 @@ async def project_online_scan(project_id: str, job_id: str) -> dict[str, Any]:
 def _options(body: DownloadIn) -> dict:
     return {
         k: v
-        for k, v in body.model_dump(exclude={"job_id", "target", "ticket", "confirm"}).items()
+        for k, v in body.model_dump(exclude={"job_id", "target", "ticket", "confirm", "acknowledge_drift", "drift_endpoint"}).items()
         if v is not None and v != ""
     }
 
 
+@router.post("/projects/{project_id}/drift-check")
+async def project_drift_check(project_id: str, body: DriftCheckIn) -> dict[str, Any]:
+    try:
+        if body.endpoint.strip():
+            runtime.validate_opcua_endpoint(body.endpoint)
+        return _response(
+            await runtime.check_pre_download_drift(
+                project_id,
+                body.job_id,
+                endpoint=body.endpoint,
+                binding_id=body.binding_id,
+                live_block_hashes=body.live_block_hashes,
+            )
+        )
+    except (SpecError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/projects/{project_id}/delivery-check")
 async def delivery_check(project_id: str, body: DownloadIn) -> dict:
-    from gateway.app.services.plc import delivery_check as checks
-
     try:
         return _response(
-            await asyncio.to_thread(
-                checks.prepare, project_id, body.job_id, body.target, _options(body)
+            await runtime.prepare_delivery_check(
+                project_id,
+                body.job_id,
+                body.target,
+                _options(body),
+                acknowledge_drift=body.acknowledge_drift,
+                drift_endpoint=body.drift_endpoint,
             )
         )
     except (ValueError, OSError) as exc:
@@ -169,6 +203,8 @@ async def project_download(project_id: str, body: DownloadIn) -> dict[str, Any]:
             target=body.target,
             confirm=body.confirm,
             ticket=body.ticket,
+            acknowledge_drift=body.acknowledge_drift,
+            drift_endpoint=body.drift_endpoint,
             **_options(body),
         )
     except (SpecError, ValueError, OSError) as exc:
@@ -191,6 +227,7 @@ async def project_connect(project_id: str, body: ConnectIn) -> dict[str, Any]:
             status_code=422, detail="endpoint required（仿真实例未启动时无法推断 PLC 地址）"
         )
     try:
+        endpoint = runtime.validate_opcua_endpoint(endpoint)
         result = await runtime.connect(
             project_id,
             endpoint,
@@ -199,6 +236,10 @@ async def project_connect(project_id: str, body: ConnectIn) -> dict[str, Any]:
             password=body.password,
             interval_ms=body.interval_ms,
             job_id=body.job_id,
+            binding_id=body.binding_id,
+            address_style=body.address_style,
+            application_name=body.application_name,
+            device_prefix=body.device_prefix,
         )
     except (SpecError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -240,7 +281,8 @@ async def stream(socket: WebSocket) -> None:
     await socket.accept()
     try:
         while True:
-            await socket.send_json(runtime.snapshot())
+            snap = await asyncio.to_thread(runtime.snapshot)
+            await socket.send_json(snap)
             await asyncio.sleep(1.0)
     except WebSocketDisconnect:
         return

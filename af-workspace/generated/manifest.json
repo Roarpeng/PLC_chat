@@ -1,7 +1,7 @@
 {
   "schema": "af-manifest/1",
   "cell": "KUKA_ToolCell",
-  "spec_hash": "b0ed9b494c4e4a6b96d4704009a7bc2a228c12333dc5dd7e2eb39d6b145b9d92",
+  "spec_hash": "99e2de3817fbce4039231e7b76d1a348086aefdb730015ae2420d2c78089b4d9",
   "source_sha256": "e5203078bb550a91eea8b397836439c9df31a390b99f75f994854fb3f86215fe",
   "io_binding": "pending",
   "blocks": [
@@ -381,6 +381,6 @@
     "generated/scl/89_CentralFunctions_Init.scl": "c946c34a473d386d6e6273c1bf4b09338c622618a00effa0a4604189ae360d4b",
     "generated/scl/90_CentralFunctions.scl": "00709f8a286cc4816b6e536bdde769960941d4f72ecd060479dddbb0b4329c47",
     "generated/signals.csv": "4786f977bdbc480058b3c544a143d4cec66c6e56b91fcfe5db28bb3c440eff53",
-    "generated/source-map.json": "adac17e5aa5c5f7817c5c6efbd1b057c6227d0503a4c06b73b979b580d722f4f"
+    "generated/source-map.json": "a4965e296586e9f4d4367478f7175172f5f94555a13ee8a37bfd07d6aeddbd53"
   }
 }

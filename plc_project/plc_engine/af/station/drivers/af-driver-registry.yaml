@@ -148,7 +148,79 @@ drivers:
       ToolRun: o_bToolRun
       Segment: o_iSegment
       ErrorCode: o_iErrorCode
-      State: o_iState
+
+  pid_loop:
+    archetype: continuous
+    block: FB_AF_PidLoop
+    source: FB_AF_PidLoop.scl
+    pins_in:
+      i_bEnable: { type: Bool, kind: cmd }
+      i_bManual: { type: Bool, kind: cmd }
+      i_rSetpoint: { type: Real, kind: cmd }
+      i_rProcessValue: { type: Real, kind: io }
+      i_rManualOut: { type: Real, kind: cmd }
+      i_rKp: { type: Real, kind: param, init: "1.0" }
+      i_rTi: { type: Real, kind: param, init: "10.0" }
+      i_rTd: { type: Real, kind: param, init: "0.0" }
+      i_rOutMin: { type: Real, kind: param, init: "0.0" }
+      i_rOutMax: { type: Real, kind: param, init: "100.0" }
+      i_rSampleTimeS: { type: Real, kind: param, init: "0.01" }
+    pins_out:
+      o_rOutput: { type: Real, kind: io, optional: true }
+      o_rError: { type: Real, kind: status }
+      o_bSaturated: { type: Bool, kind: status }
+      o_bFault: { type: Bool, kind: status }
+    actions:
+      Enable: { cmd: { i_bEnable: true, i_bManual: false } }
+      Manual: { params: [out], cmd: { i_bEnable: true, i_bManual: true, i_rManualOut: "{out}" } }
+      SetTarget: { params: [sp], cmd: { i_bEnable: true, i_rSetpoint: "{sp}" } }
+      Disable: { cmd: { i_bEnable: false } }
+    status:
+      Error: o_rError
+      Saturated: o_bSaturated
+      Fault: o_bFault
+
+  motion_multiaxis:
+    archetype: motion_job
+    block: FB_AF_MotionMultiAxis
+    source: FB_AF_MotionMultiAxis.scl
+    home_action: Stop
+    pins_in:
+      i_bPower: { type: Bool, kind: cmd }
+      i_bHome: { type: Bool, kind: cmd }
+      i_bMoveAbs: { type: Bool, kind: cmd }
+      i_bSyncEnable: { type: Bool, kind: cmd }
+      i_bStop: { type: Bool, kind: cmd }
+      i_bReset: { type: Bool, kind: cmd }
+      i_rTargetPos: { type: Real, kind: cmd }
+      i_rVelocity: { type: Real, kind: cmd }
+      i_rMasterPos: { type: Real, kind: cmd }
+      i_rGearRatio: { type: Real, kind: cmd }
+      i_iMode: { type: Int, kind: param, init: "0" }
+    pins_out:
+      o_bPowered: { type: Bool, kind: status }
+      o_bHomed: { type: Bool, kind: status }
+      o_bInPosition: { type: Bool, kind: status }
+      o_bInSync: { type: Bool, kind: status }
+      o_bBusy: { type: Bool, kind: status }
+      o_bError: { type: Bool, kind: status }
+      o_rActPos: { type: Real, kind: status }
+    actions:
+      Power: { cmd: { i_bPower: true, i_bStop: false } }
+      Home: { cmd: { i_bPower: true, i_bHome: true, i_bStop: false }, oneshot: [i_bHome] }
+      MoveAbs: { params: [pos, vel], cmd: { i_bPower: true, i_rTargetPos: "{pos}", i_rVelocity: "{vel}", i_bMoveAbs: true, i_bStop: false }, oneshot: [i_bMoveAbs] }
+      SyncOn: { cmd: { i_bPower: true, i_bSyncEnable: true, i_bStop: false } }
+      SyncOff: { cmd: { i_bSyncEnable: false } }
+      Stop: { cmd: { i_bStop: true, i_bSyncEnable: false }, oneshot: [i_bStop] }
+      Reset: { cmd: { i_bReset: true }, oneshot: [i_bReset] }
+    status:
+      Powered: o_bPowered
+      Homed: o_bHomed
+      InPosition: o_bInPosition
+      InSync: o_bInSync
+      Busy: o_bBusy
+      Error: o_bError
+      ActPos: o_rActPos
 
   tool_id_pins:
     archetype: discrete

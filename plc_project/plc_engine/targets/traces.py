@@ -82,6 +82,7 @@ def audit_requests(rows: list[dict[str, Any]]) -> list[dict]:
             if owner not in active:
                 if not acknowledged:
                     issues.append("回执前撤销")
+                    owner, acknowledged, released = None, False, False
                 elif not ack:
                     owner, acknowledged, released = None, False, False
                 else:
@@ -97,6 +98,8 @@ def audit_requests(rows: list[dict[str, Any]]) -> list[dict]:
 
 
 def scenarios(model: Execution):
+    if not model.protocols:
+        return []
     _, request, ack = model.protocols[0]
     normal = [([request], False), ([request], True), ([], True), ([], False)]
     cases = {

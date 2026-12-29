@@ -14,6 +14,8 @@ type NavGroupId = "intake" | "blueprint" | "binding" | "delivery" | "runtime";
 
 const DELIVERY_ITEMS: { id: DeliverySubTab; label: string }[] = [
   { id: "native", label: "生成博途 V19" },
+  { id: "codesys", label: "导出 CODESYS (L1)" },
+  { id: "hardware", label: "硬件与平台绑定" },
   { id: "replay", label: "循环扫描仿真回放" },
   { id: "capabilities", label: "设备能力" },
   { id: "resources", label: "资源与恢复" },

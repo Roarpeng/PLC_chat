@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { BlueprintTrial, type Trial } from "./BlueprintTrial";
+import { CaptureQuality, type CaptureSummaryRecord } from "./CaptureQuality";
 import { blueprintApi, type BlueprintRecord } from "../state/stationWorkspace";
 
 type Quote = {
@@ -8,6 +9,9 @@ type Quote = {
   step: number;
   caption: string;
   quote: string;
+  match_basis?: string;
+  basis?: string;
+  matched_keywords?: string[];
   objects?: {
     ref: string;
     provider: string;
@@ -23,7 +27,11 @@ type Decision = {
   blocked: { index: number; reason: string }[];
   pending: boolean;
   events: unknown[];
+  station_capability_warning?: string | string[];
+  warnings?: string[];
 };
+type PendingEntry = string | { label?: string; title?: string; detail?: string; reason?: string };
+
 type Evidence = {
   resource_reviews?: {
     id: string;
@@ -34,7 +42,11 @@ type Evidence = {
     scenario: { resources: { name: string }[] };
   }[];
   trials: Trial[];
+  critical_omission_warnings?: string[];
   replays: { scenario_sha256: string; scenario_name?: string; replay_id: string }[];
+  sampling?: CaptureSummaryRecord[];
+  capture_quality?: CaptureSummaryRecord[];
+  capture_records?: CaptureSummaryRecord[];
   changes: { id: string; fields: Record<string, unknown> }[];
   spec_hash: string;
   parent: string;
@@ -52,15 +64,39 @@ type Evidence = {
   quotes: Quote[];
   builds: { job_id: string; state: string }[];
   unbound: string[];
-  pending: string[];
+  pending: PendingEntry[];
 };
-function Verdict({ result }: { result: Decision }) {
+
+function formatPendingEntry(item: PendingEntry): string {
+  if (typeof item === "string") return item;
+  const head = item.label || item.title || "待验收项";
+  const tail = item.detail || item.reason;
+  return tail ? `${head}（${tail}）` : head;
+}
+
+export function EvidenceVerdict({ result }: { result: Decision }) {
+  const capWarning = result.station_capability_warning;
+  const capWarnings = Array.isArray(capWarning)
+    ? capWarning.filter(Boolean)
+    : capWarning
+      ? [capWarning]
+      : [];
+  const extraWarnings = result.warnings?.filter(Boolean) || [];
+  const allWarnings = [...capWarnings, ...extraWarnings];
+
   return (
     <section>
       <strong>
         允许续作 {result.accepted.length} 次 · 拦截 {result.blocked.length} 条 ·{" "}
         {result.pending ? "请求待完成" : "无待处理请求"}
       </strong>
+      {allWarnings.length > 0 && (
+        <div className="bp-alert-banner" role="alert" style={{ marginTop: 6 }}>
+          {allWarnings.map((w, idx) => (
+            <div key={idx}>工站能力提醒：{w}</div>
+          ))}
+        </div>
+      )}
       {result.blocked.map((row) => (
         <p key={row.index}>
           第 {row.index} 条 · {row.reason}
@@ -81,6 +117,7 @@ export function BlueprintEvidence({
   pin?: (expected: Pin[]) => void;
 }) {
   const [data, show] = useState<Evidence>();
+  const [samplingFallback, setSamplingFallback] = useState<CaptureSummaryRecord[]>([]);
   const [error, fail] = useState("");
   const [busy, run] = useState(false);
   const [owner, setOwner] = useState("");
@@ -89,11 +126,28 @@ export function BlueprintEvidence({
   const [result, setResult] = useState<Decision>();
   const [refresh, update] = useState(0);
   const { project_id: pid, spec_hash: hash } = project;
+
   useEffect(() => {
     let cancel = false;
+    setSamplingFallback([]);
     blueprintApi<Evidence>(pid, "/evidence?spec_hash=" + hash)
       .then((d) => {
-        if (!cancel) show(d);
+        if (cancel) return;
+        show(d);
+        const inlineSampling = d.sampling || d.capture_quality || d.capture_records;
+        if (!inlineSampling?.length) {
+          blueprintApi<{ sampling?: CaptureSummaryRecord[] }>(pid, "/methods/review", "POST", {
+            spec_hash: hash,
+          })
+            .then((mr) => {
+              if (!cancel && Array.isArray(mr?.sampling) && mr.sampling.length > 0) {
+                setSamplingFallback(mr.sampling);
+              }
+            })
+            .catch(() => {
+              // 离线单测未 mock /methods/review 时静默忽略
+            });
+        }
       })
       .catch((e) => {
         if (!cancel) fail(e.message);
@@ -102,6 +156,7 @@ export function BlueprintEvidence({
       cancel = true;
     };
   }, [pid, hash, refresh]);
+
   async function decision(save: boolean) {
     run(true);
     fail("");
@@ -122,25 +177,54 @@ export function BlueprintEvidence({
       run(false);
     }
   }
-  const link = (q: Quote, i: number) => (
-    <span key={i} style={{ display: "block", marginBlock: 6 }}>
-      <button onClick={() => locate(q.station, q.step)}>
-        {q.name} · 第 {q.step} 步 {q.caption}
-      </button>
-      {q.objects?.map((obj) => (
-        <span key={obj.ref} style={{ display: "block", overflowWrap: "anywhere" }}>
-          {obj.ref} · {obj.provider}
-          {obj.pins.map((pin) => (
-            <span key={pin.id}>
-              　{pin.id} {pin.location}　
-              {pin.signals.map((s) => s.key + " " + (s.address || "待绑")).join("、")}
-            </span>
-          ))}
-        </span>
-      ))}
-    </span>
-  );
+
+  const link = (q: Quote, i: number) => {
+    const basis =
+      q.match_basis ||
+      q.basis ||
+      (q.matched_keywords?.length ? `关键词：${q.matched_keywords.join("、")}` : "");
+    return (
+      <span key={i} style={{ display: "block", marginBlock: 6 }}>
+        <button type="button" onClick={() => locate(q.station, q.step)}>
+          {q.name} · 第 {q.step} 步 {q.caption}
+        </button>
+        {basis && (
+          <span className="bp-badge" style={{ marginLeft: 8 }}>
+            匹配依据：{basis}
+          </span>
+        )}
+        {q.quote && (
+          <span style={{ display: "block", marginTop: 2, color: "var(--bp-muted, #536779)" }}>
+            原句引用：「{q.quote}」
+          </span>
+        )}
+        {q.objects?.map((obj) => (
+          <span key={obj.ref} style={{ display: "block", overflowWrap: "anywhere" }}>
+            {obj.ref} · {obj.provider}
+            {obj.pins.map((p) => (
+              <span key={p.id}>
+                　{p.id} {p.location}　
+                {p.signals.map((s) => s.key + " " + (s.address || "待绑")).join("、")}
+              </span>
+            ))}
+          </span>
+        ))}
+      </span>
+    );
+  };
+
   if (!data) return <p role="status">{error || "读取版本记录…"}</p>;
+
+  const criticalTrials = (data.trials || []).filter(
+    (t) => t.critical_omission || t.status === "需重测",
+  );
+  const captureRecords =
+    (data.sampling && data.sampling.length > 0 && data.sampling) ||
+    (data.capture_quality && data.capture_quality.length > 0 && data.capture_quality) ||
+    (data.capture_records && data.capture_records.length > 0 && data.capture_records) ||
+    samplingFallback;
+  const pendingItems = (data.pending || []).map(formatPendingEntry);
+
   return (
     <section className="bp-delivery">
       <h2>交接记录 · {hash.slice(0, 12)}</h2>
@@ -148,7 +232,38 @@ export function BlueprintEvidence({
         {data.builds.length} 项构建记录 · {data.unbound.length} 个信号待绑 · {data.decisions.length}{" "}
         份续作判断
       </p>
-      <p>另行验收　{data.pending.join("、")}</p>
+
+      {pendingItems.length > 0 ? (
+        <div className="bp-card" aria-label="动态待验收清单">
+          <strong>另行验收（{pendingItems.length} 项）</strong>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+            {pendingItems.map((item, idx) => (
+              <span key={idx} className="bp-badge">
+                {item}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p className="bp-text-ok">另行验收：当前版本暂无待补验收项</p>
+      )}
+
+      {(criticalTrials.length > 0 || (data.critical_omission_warnings?.length ?? 0) > 0) && (
+        <div className="bp-alert-banner" role="alert">
+          <strong>关键遗漏活动告警（交接阻塞）</strong>
+          {data.critical_omission_warnings?.map((w, i) => (
+            <div key={`cw-${i}`}>{w}</div>
+          ))}
+          {criticalTrials.map((t) => (
+            <div key={t.id}>
+              {t.observer} · {t.exercise}（{t.status}）— {t.finding}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {captureRecords.length > 0 && <CaptureQuality summary={captureRecords} />}
+
       <details>
         <summary>资源与恢复记录 · {data.resource_reviews?.length || 0} 份</summary>
         {data.resource_reviews?.map((r) => (
@@ -184,7 +299,7 @@ export function BlueprintEvidence({
             引用只能证明出处，仍需核对动作逻辑。
           </p>
           {data.requirements.map((row, i) => (
-            <details key={i}>
+            <details key={i} open={row.matches.length > 0}>
               <summary>
                 {row.matches.length ? row.matches.length + " 个引用" : "待核对"} · {row.text}
               </summary>
@@ -206,9 +321,7 @@ export function BlueprintEvidence({
       <details>
         <summary>查看全部原句引用 · {data.quotes.length}</summary>
         {data.quotes.map((q, i) => (
-          <p key={i}>
-            {q.quote}　{link(q, i)}
-          </p>
+          <div key={i}>{link(q, i)}</div>
         ))}
       </details>
       <h3>方法依赖</h3>
@@ -227,7 +340,9 @@ export function BlueprintEvidence({
         );
       })}
       {pin && JSON.stringify(data.methods) !== JSON.stringify(data.available) && (
-        <button onClick={() => pin(data.available)}>预览方法版本变更</button>
+        <button type="button" onClick={() => pin(data.available)}>
+          预览方法版本变更
+        </button>
       )}
       <h3>中断与续作核对</h3>
       <p>按任务号、请求号、工站实例和恢复步号检查事件。仅记录工程判断，不发送控制指令。</p>
@@ -310,6 +425,7 @@ export function BlueprintEvidence({
         }}
       />
       <button
+        type="button"
         disabled={busy || !owner || !reason.trim() || !events.trim()}
         onClick={() => void decision(false)}
       >
@@ -317,9 +433,9 @@ export function BlueprintEvidence({
       </button>
       {result && (
         <>
-          <Verdict result={result} />
+          <EvidenceVerdict result={result} />
           {!result.id && (
-            <button disabled={busy} onClick={() => void decision(true)}>
+            <button type="button" disabled={busy} onClick={() => void decision(true)}>
               保存本次判断
             </button>
           )}
@@ -327,11 +443,11 @@ export function BlueprintEvidence({
       )}
       {error && <p role="alert">{error}</p>}
       {data.decisions.map((d) => (
-        <details key={d.id}>
+        <details key={d.id} open={Boolean(d.station_capability_warning)}>
           <summary>
             {d.owner === "host" ? "上位机指定" : "控制器记录"} · {d.reason}
           </summary>
-          <Verdict result={d} />
+          <EvidenceVerdict result={d} />
           <pre>{JSON.stringify(d.events, null, 2)}</pre>
         </details>
       ))}

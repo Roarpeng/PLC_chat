@@ -22,11 +22,28 @@ FIXTURES_ROOT = str(Path(__file__).resolve().parent / "fixtures")
 
 
 @pytest.fixture(autouse=True)
-def _hermetic_no_live_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+def _hermetic_no_live_llm(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("RESEARCHOS_DISABLE_LLM", "1")
+    if not os.environ.get("OPENCONTROL_CONFIG_DIR"):
+        monkeypatch.setenv(
+            "OPENCONTROL_CONFIG_DIR",
+            str(tmp_path_factory.mktemp("opencontrol_cfg")),
+        )
+    if not os.environ.get("OPENCONTROL_SECRET_BACKEND"):
+        monkeypatch.setenv("OPENCONTROL_SECRET_BACKEND", "file")
     # Only cleared when the test did not set its own explicit value.
     if "LITELLM_BASE_URL" not in os.environ or os.environ["LITELLM_BASE_URL"] == "":
         monkeypatch.delenv("LITELLM_BASE_URL", raising=False)
+    for var in (
+        "PLC_LLM_BASE_URL",
+        "PLC_LLM_API_KEY",
+        "PLC_LLM_MODEL",
+        "DEEPSEEK_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.delenv("HYDE_ENABLED", raising=False)
 
 

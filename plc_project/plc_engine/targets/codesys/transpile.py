@@ -28,7 +28,10 @@ _NESTED_STRUCT_FIELD_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*:\s*(?:(Array\s*\[[^\]]+\]\s*of)\s+)?Struct\s*$",
     re.IGNORECASE,
 )
-_BIT_ACCESS_RE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.%X([0-7])\b")
+_BIT_ACCESS_RE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.%X([0-9]|[12][0-9]|3[01])\b")
+_BIT_ASSIGN_RE = re.compile(
+    r'^([#"]?[A-Za-z_]\w*"?(?:\."?[A-Za-z_]\w*"?)*)\.%X([0-9]|[12][0-9]|3[01])\s*:=\s*(.+?)\s*;\s*$'
+)
 _SIEMENS_BYTE_HEX_RE = re.compile(r"\bB#16#([0-9A-Fa-f]+)\b")
 _SIEMENS_WORD_HEX_RE = re.compile(r"\bW#16#([0-9A-Fa-f]+)\b")
 _SIEMENS_DWORD_HEX_RE = re.compile(r"\bDW#16#([0-9A-Fa-f]+)\b")
@@ -180,6 +183,25 @@ def _split_code_comment(line: str) -> tuple[str, str]:
     return line, ""
 
 
+def _bit_mask_literal(bit: int) -> str:
+    """Return an IEC 61131-3 typed bitstring mask literal for bit 0..31."""
+    if bit <= 7:
+        return f"BYTE#16#{1 << bit:02X}"
+    if bit <= 15:
+        return f"WORD#16#{1 << bit:04X}"
+    return f"DWORD#16#{1 << bit:08X}"
+
+
+def _natural_key(name: str) -> tuple[tuple[int, int | str], ...]:
+    """Natural numeric sort fallback key (e.g. Unit2 < Unit10)."""
+    parts = re.split(r"(\d+)", name)
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part.lower())
+        for part in parts
+        if part
+    )
+
+
 def _transform_expr_segment(seg: str) -> str:
     """Convert Siemens SCL expression tokens inside non-string code segments."""
     out = _QUOTED_REF_RE.sub(r"\1", seg)
@@ -188,7 +210,7 @@ def _transform_expr_segment(seg: str) -> str:
     out = _SIEMENS_WORD_HEX_RE.sub(r"WORD#16#\1", out)
     out = _SIEMENS_DWORD_HEX_RE.sub(r"DWORD#16#\1", out)
     out = _BIT_ACCESS_RE.sub(
-        lambda m: f"(({m.group(1)} AND BYTE#16#{1 << int(m.group(2)):02X}) <> 0)",
+        lambda m: f"(({m.group(1)} AND {_bit_mask_literal(int(m.group(2)))}) <> 0)",
         out,
     )
     return out
@@ -257,6 +279,22 @@ def normalize_st_line(line: str) -> str:
     fixed = _LTIME_TO_TIME_RE.sub(r"\1", fixed)
 
     leading = code[: len(code) - len(code.lstrip())]
+    bit_assign = _BIT_ASSIGN_RE.match(fixed)
+    if bit_assign:
+        target = _transform_code_preserving_strings(bit_assign.group(1)).strip()
+        bit = int(bit_assign.group(2))
+        rhs = _transform_code_preserving_strings(bit_assign.group(3)).strip()
+        mask = _bit_mask_literal(bit)
+        if rhs.upper() == "TRUE":
+            stmt = f"{target} := {target} OR {mask};"
+        elif rhs.upper() == "FALSE":
+            stmt = f"{target} := {target} AND NOT {mask};"
+        else:
+            stmt = f"IF ({rhs}) THEN {target} := {target} OR {mask}; ELSE {target} := {target} AND NOT {mask}; END_IF;"
+        if comment:
+            return f"{leading}{stmt}  // {comment}"
+        return f"{leading}{stmt}"
+
     transformed = _transform_code_preserving_strings(fixed).strip()
     if comment:
         return f"{leading}{transformed}  // {comment}"
@@ -492,6 +530,8 @@ def _parse_pou(block: RawBlock, folder: str) -> StructuredPou:
                     cur_vars.append(decl)
         else:
             st_line = normalize_st_line(raw)
+            if block.name == "CentralFunctions" and st_line.strip() == "IoMapping();":
+                st_line = "// I/O image read/write scheduled at scan boundaries in PRG_AF_Main (PRG_IoRead / PRG_IoWrite)."
             body.append(st_line)
     # Trim trailing blank lines while keeping internal vertical rhythm intact.
     while body and not body[-1].strip():
@@ -584,12 +624,16 @@ def _build_helper_pous() -> list[StructuredPou]:
     return pous
 
 
-def _build_io_layer(signals: dict[str, Any]) -> tuple[StructuredGvl, StructuredPou]:
-    """Emit standard CODESYS GVL_IO (only place holding %I/%Q) and IoMapping PRG."""
+def _build_io_layer(signals: dict[str, Any]) -> tuple[StructuredGvl, StructuredPou, StructuredPou]:
+    """Emit standard CODESYS GVL_IO (only place holding %I/%Q) plus scan-boundary PRG_IoRead / PRG_IoWrite."""
     io_vars: list[VarDecl] = []
-    body: list[str] = [
+    read_body: list[str] = [
         "// Physical I/O addresses exist ONLY in GVL_IO (AF-11 / CDS-04).",
-        "// Standard POUs access signals solely through IoImage.In / IoImage.Out.",
+        "// PRG_IoRead runs at scan start so all Units/EMs observe consistent inputs.",
+    ]
+    write_body: list[str] = [
+        "// Physical I/O addresses exist ONLY in GVL_IO (AF-11 / CDS-04).",
+        "// PRG_IoWrite runs at scan end so CallEquipment outputs flush in the same scan (0-scan delay).",
     ]
     for sig_name in sorted(signals):
         sig = signals[sig_name]
@@ -609,14 +653,40 @@ def _build_io_layer(signals: dict[str, Any]) -> tuple[StructuredGvl, StructuredP
                 VarDecl(name=sig_name, data_type=sig_type, address=cds_addr, comment=label)
             )
             if direction == "I":
-                body.append(f"IoImage.In.{sig_name} := GVL_IO.{sig_name};")
+                read_body.append(f"IoImage.In.{sig_name} := GVL_IO.{sig_name};")
             else:
-                body.append(f"GVL_IO.{sig_name} := IoImage.Out.{sig_name};")
+                write_body.append(f"GVL_IO.{sig_name} := IoImage.Out.{sig_name};")
         else:
-            body.append(f"// [Unbound] {sig_name} ({direction} {sig_type}) {label}".rstrip())
+            note = f"// [Unbound] {sig_name} ({direction} {sig_type}) {label}".rstrip()
+            if direction == "I":
+                read_body.append(note)
+            else:
+                write_body.append(note)
     gvl_io = StructuredGvl(name="GVL_IO", folder="00_Global", qualified_only=True, variables=io_vars)
-    prg_io = StructuredPou(name="IoMapping", pou_type="program", folder="00_Global", body=body)
-    return gvl_io, prg_io
+    prg_read = StructuredPou(name="PRG_IoRead", pou_type="program", folder="00_Global", body=read_body)
+    prg_write = StructuredPou(name="PRG_IoWrite", pou_type="program", folder="00_Global", body=write_body)
+    return gvl_io, prg_read, prg_write
+
+
+def _ordered_units(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        units,
+        key=lambda u: (
+            int(u.get("unit_index", u.get("index", 0))),
+            int(u.get("em_index", 0)),
+            str(u.get("station", "")),
+        ),
+    )
+
+
+def _dedup_ordered(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
 
 
 def _build_runtime_programs(
@@ -624,20 +694,38 @@ def _build_runtime_programs(
     units: list[dict[str, Any]],
     instance_names: set[str],
 ) -> tuple[StructuredPou, StructuredPou]:
-    """Synthesize PRG_AF_Startup and PRG_AF_Main replacing Siemens OBs."""
+    """Synthesize PRG_AF_Startup and PRG_AF_Main replacing Siemens OBs in deterministic (unit_index, em_index) order."""
+    ordered_units = _ordered_units(units)
     init_calls: list[str] = []
-    # Strict top-down AF Init order: CentralFunctions -> Unit -> EM (by AF folder depth).
+    # Strict top-down AF Init order: CentralFunctions -> Unit (unit_index) -> EM (unit_index, em_index).
     if "CentralFunctions_Init" in block_groups:
         init_calls.append("CentralFunctions_Init();")
-    unit_inits = sorted(
-        n for n, folder in block_groups.items()
-        if n.endswith("_Init") and n != "CentralFunctions_Init" and folder.count("/") <= 1
+
+    unit_init_candidates = [
+        str(u.get("unit_init") or "")
+        for u in ordered_units
+        if str(u.get("unit_init") or "") in block_groups
+    ]
+    unit_init_fallback = sorted(
+        (
+            n for n, folder in block_groups.items()
+            if n.endswith("_Init") and n != "CentralFunctions_Init" and folder.count("/") <= 1
+        ),
+        key=_natural_key,
     )
-    em_inits = sorted(
-        n for n, folder in block_groups.items()
-        if n.endswith("_Init") and n != "CentralFunctions_Init" and folder.count("/") >= 2
+    em_init_candidates = [
+        str(u.get("em_init") or "")
+        for u in ordered_units
+        if str(u.get("em_init") or "") in block_groups
+    ]
+    em_init_fallback = sorted(
+        (
+            n for n, folder in block_groups.items()
+            if n.endswith("_Init") and n != "CentralFunctions_Init" and folder.count("/") >= 2
+        ),
+        key=_natural_key,
     )
-    for name in [*unit_inits, *em_inits]:
+    for name in _dedup_ordered([*unit_init_candidates, *unit_init_fallback, *em_init_candidates, *em_init_fallback]):
         call_line = f"{name}();"
         if call_line not in init_calls:
             init_calls.append(call_line)
@@ -654,19 +742,42 @@ def _build_runtime_programs(
 
     main_body = [
         "// AF cyclic scheduler (replaces Siemens Main OB1 / [uu][ee]3/7).",
-        "// Strict order: First-scan Init -> CentralFunctions -> Unit CallUnit -> EM CallEquipment.",
+        "// Strict scan order: First-scan Init -> PRG_IoRead -> CentralFunctions -> Unit CallUnit -> EM CallEquipment -> PRG_IoWrite.",
         "IF NOT bInitialized THEN",
         "    PRG_AF_Startup();",
         "    bInitialized := TRUE;",
         "END_IF;",
         "",
+        "PRG_IoRead();",
     ]
-    if "CentralFunctions_DB" in instance_vars_or(instance_names):
+    if "CentralFunctions_DB" in instance_names:
         main_body.append("CentralFunctions_DB();")
-    for unit_name in sorted(n for n in instance_names if n.endswith("_CallUnit_DB")):
+
+    unit_db_candidates = [
+        f"{u.get('call_unit')}_DB"
+        for u in ordered_units
+        if u.get("call_unit") and f"{u.get('call_unit')}_DB" in instance_names
+    ]
+    unit_db_fallback = sorted(
+        (n for n in instance_names if n.endswith("_CallUnit_DB")),
+        key=_natural_key,
+    )
+    for unit_name in _dedup_ordered([*unit_db_candidates, *unit_db_fallback]):
         main_body.append(f"{unit_name}();")
-    for em_name in sorted(n for n in instance_names if n.endswith("_CallEquipment_DB")):
+
+    em_db_candidates = [
+        f"{u.get('call_equipment')}_DB"
+        for u in ordered_units
+        if u.get("call_equipment") and f"{u.get('call_equipment')}_DB" in instance_names
+    ]
+    em_db_fallback = sorted(
+        (n for n in instance_names if n.endswith("_CallEquipment_DB")),
+        key=_natural_key,
+    )
+    for em_name in _dedup_ordered([*em_db_candidates, *em_db_fallback]):
         main_body.append(f"{em_name}();")
+
+    main_body.append("PRG_IoWrite();")
 
     main_prg = StructuredPou(
         name="PRG_AF_Main",
@@ -724,9 +835,9 @@ def transpile_af_to_codesys(
                 continue
             pous.append(_parse_pou(block, folder))
 
-    gvl_io, prg_io = _build_io_layer(signals)
+    gvl_io, prg_io_read, prg_io_write = _build_io_layer(signals)
     gvls.insert(0, gvl_io)
-    pous.append(prg_io)
+    pous.extend([prg_io_read, prg_io_write])
 
     instance_gvl = StructuredGvl(
         name="GVL_AF_Instances",

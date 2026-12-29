@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   codesysDownloadUrl,
   exportCodesysL1,
@@ -9,11 +9,22 @@ interface CodesysExportPanelProps {
   projectId: string;
   specHash: string;
   onError: (msg: string) => void;
+  initialResult?: CodesysExportResult | null;
 }
 
-export function CodesysExportPanel({ projectId, specHash, onError }: CodesysExportPanelProps) {
+export function CodesysExportPanel({
+  projectId,
+  specHash,
+  onError,
+  initialResult = null,
+}: CodesysExportPanelProps) {
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<CodesysExportResult | null>(null);
+  const [result, setResult] = useState<CodesysExportResult | null>(initialResult);
+
+  useEffect(() => {
+    setBusy(false);
+    setResult(initialResult);
+  }, [projectId, specHash, initialResult]);
 
   async function runExport() {
     if (!projectId || busy) return;
@@ -28,6 +39,16 @@ export function CodesysExportPanel({ projectId, specHash, onError }: CodesysExpo
     }
   }
 
+  const lintViolations = result?.lint_report?.violations ?? [];
+  const lintPassed = result ? result.lint_report.passed && lintViolations.length === 0 : false;
+  const tc6Errors = result?.manifest.verification?.tc6_deep?.errors ?? [];
+  const tc6Passed = result?.manifest.verification?.tc6_deep ? result.manifest.verification.tc6_deep.passed : true;
+  const stErrors = result?.manifest.verification?.full_st_static?.errors ?? [];
+  const stPassed = result?.manifest.verification?.full_st_static?.checked
+    ? result.manifest.verification.full_st_static.passed
+    : true;
+  const hasVerificationErrors = Boolean(result && (!lintPassed || !tc6Passed || !stPassed));
+
   return (
     <div className="bp-card" style={{ border: "1px solid var(--line-subtle)", marginTop: 4 }}>
       <div className="bp-card__header">
@@ -39,10 +60,15 @@ export function CodesysExportPanel({ projectId, specHash, onError }: CodesysExpo
           <button type="button" className="bp-primary" disabled={busy || !specHash} onClick={() => void runExport()}>
             {busy ? "正在确定性编译…" : result ? "重新编译 CODESYS L1" : "编译 CODESYS V3.5 (L1)"}
           </button>
-          {result && (
+          {result && !hasVerificationErrors && (
             <a className="bp-chip-btn" href={codesysDownloadUrl(projectId)} download>
               下载 ZIP 工程包
             </a>
+          )}
+          {result && hasVerificationErrors && (
+            <button type="button" className="bp-chip-btn" disabled title="请先修复下方静态校验或合规门禁错误后再下载">
+              存在校验错误，已阻止下载
+            </button>
           )}
         </div>
       </div>
@@ -69,6 +95,17 @@ export function CodesysExportPanel({ projectId, specHash, onError }: CodesysExpo
 
       {result && (
         <div style={{ marginTop: 12 }}>
+          {result.manifest.sys_time_dependency?.uses_sys_time && (
+            <div className="bp-craft-warn" role="alert" style={{ marginBottom: 10 }}>
+              <strong>系统时间强警告（AF_ReadSysTime 依赖检测）</strong>
+              <p style={{ margin: "4px 0 0", fontSize: 12 }}>
+                以下生成的块调用了时间占位函数（返回固定值 <code>DT#1970-01-01-00:00:00</code>）：{" "}
+                <code>{result.manifest.sys_time_dependency.callers.join("、")}</code>。L2 实机前必须绑定{" "}
+                <code>SysTimeRtc.SysTimeRtcHighResGet</code> 或 <code>CAA DTUtil</code>。
+              </p>
+            </div>
+          )}
+
           <div className="bp-kpi-strip">
             <div className="bp-kpi">
               <span>CODESYS AF 门禁</span>
@@ -79,22 +116,31 @@ export function CodesysExportPanel({ projectId, specHash, onError }: CodesysExpo
               </strong>
             </div>
             <div className="bp-kpi">
-              <span>TC6 引用与 IronPLC</span>
+              <span>TC6 与全量 ST 静态校验</span>
               <strong
                 className={
                   result.manifest.verification?.tc6_deep?.passed &&
-                  (!result.manifest.verification?.ironplc?.checked ||
-                    result.manifest.verification?.ironplc?.passed)
+                  result.manifest.verification?.full_st_static?.passed
                     ? "bp-text-ok"
-                    : "bp-text-warn"
+                    : "bp-text-err"
                 }
               >
-                {result.manifest.verification?.tc6_deep?.passed ? "TC6 引用通过" : "待检"}
+                {result.manifest.verification?.tc6_deep?.passed ? "TC6 引用通过" : "TC6 待检"}
+                {result.manifest.verification?.full_st_static?.checked
+                  ? result.manifest.verification.full_st_static.passed
+                    ? ` · 全量 ST (${result.manifest.verification.full_st_static.files_checked ?? 0} 文件) 通过`
+                    : ` · 全量 ST 失败 (${result.manifest.verification.full_st_static.error_count ?? 0})`
+                  : ""}
+              </strong>
+            </div>
+            <div className="bp-kpi">
+              <span>IronPLC 探针 (helpers_only)</span>
+              <strong className="bp-text-warn">
                 {result.manifest.verification?.ironplc?.checked
                   ? result.manifest.verification.ironplc.passed
-                    ? " · IronPLC 通过"
-                    : " · IronPLC 提示"
-                  : ""}
+                    ? "仅辅助函数 (helpers_only) · 通过"
+                    : "仅辅助函数 (helpers_only) · 提示"
+                  : "仅辅助函数 (helpers_only) · 未安装"}
               </strong>
             </div>
             <div className="bp-kpi">
@@ -108,6 +154,29 @@ export function CodesysExportPanel({ projectId, specHash, onError }: CodesysExpo
               <strong>{result.file_count} / {result.alarm_count}</strong>
             </div>
           </div>
+
+          {hasVerificationErrors && (
+            <div className="bp-alert-banner" role="alert" style={{ marginTop: 10 }}>
+              <strong>CODESYS 静态校验 / AF 门禁未通过，暂不允许直接下载 ZIP：</strong>
+              <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                {lintViolations.map((v, idx) => (
+                  <li key={`lint-${idx}`}>
+                    <code>{v.rule}</code> {v.where ? `(${v.where})` : ""}：{v.message}
+                  </li>
+                ))}
+                {tc6Errors.map((err, idx) => (
+                  <li key={`tc6-${idx}`}>
+                    <code>TC6</code>：{err}
+                  </li>
+                ))}
+                {stErrors.map((err, idx) => (
+                  <li key={`st-${idx}`}>
+                    <code>ST-STATIC</code>：{err}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <details style={{ marginTop: 10 }}>
             <summary className="bp-mono" style={{ cursor: "pointer", fontSize: 12 }}>

@@ -19,11 +19,14 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAX_SESSION_BYTES = 20 * 1024 * 1024  # 单会话 20MB 上限,防异常画布撑爆磁盘
+_lock = threading.RLock()
 
 
 def sessions_root(settings: Any | None = None) -> Path:
@@ -32,6 +35,13 @@ def sessions_root(settings: Any | None = None) -> Path:
         work = str(getattr(settings, "plc_work_dir", "") or "").strip()
     if not work:
         work = os.getenv("PLC_WORK_DIR", "").strip()
+    if not work and settings is None:
+        try:
+            from gateway.app.config import get_settings
+
+            work = str(getattr(get_settings(), "plc_work_dir", "") or "").strip()
+        except Exception:  # noqa: BLE001
+            work = ""
     base = Path(work).expanduser() if work else Path(tempfile.gettempdir()) / "researchos_plc"
     root = base / "sessions"
     root.mkdir(parents=True, exist_ok=True)
@@ -44,14 +54,24 @@ def _valid_id(session_id: str) -> bool:
 
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    with _lock:
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def _meta_from_session(session: dict[str, Any]) -> dict[str, Any]:
@@ -94,17 +114,19 @@ def list_tombstones(settings: Any | None = None) -> dict[str, float]:
 def record_tombstone(session_id: str, settings: Any | None = None) -> None:
     if not _valid_id(session_id):
         return
-    tombstones = list_tombstones(settings)
-    tombstones[session_id] = _now_ts()
-    _atomic_write(_tombstones_path(settings), json.dumps(tombstones, ensure_ascii=False))
+    with _lock:
+        tombstones = list_tombstones(settings)
+        tombstones[session_id] = _now_ts()
+        _atomic_write(_tombstones_path(settings), json.dumps(tombstones, ensure_ascii=False))
 
 
 def clear_tombstone(session_id: str, settings: Any | None = None) -> None:
     """会话被重新创建(同 id 复活)时清除墓碑。"""
-    tombstones = list_tombstones(settings)
-    if session_id in tombstones:
-        tombstones.pop(session_id)
-        _atomic_write(_tombstones_path(settings), json.dumps(tombstones, ensure_ascii=False))
+    with _lock:
+        tombstones = list_tombstones(settings)
+        if session_id in tombstones:
+            tombstones.pop(session_id)
+            _atomic_write(_tombstones_path(settings), json.dumps(tombstones, ensure_ascii=False))
 
 
 def get_session(session_id: str, settings: Any | None = None) -> dict[str, Any] | None:
@@ -128,31 +150,31 @@ def put_session(session: dict[str, Any], settings: Any | None = None) -> dict[st
     payload = json.dumps(session, ensure_ascii=False)
     if len(payload.encode("utf-8")) > _MAX_SESSION_BYTES:
         raise ValueError("session too large (>20MB)")
-    root = sessions_root(settings) / sid
-    _atomic_write(root / "session.json", payload)
-    meta = _meta_from_session(session)
-    _atomic_write(root / "meta.json", json.dumps(meta, ensure_ascii=False))
-    # 同 id 重新创建 = 合法复活,清除墓碑
-    clear_tombstone(sid, settings)
-    return meta
+    with _lock:
+        root = sessions_root(settings) / sid
+        _atomic_write(root / "session.json", payload)
+        meta = _meta_from_session(session)
+        _atomic_write(root / "meta.json", json.dumps(meta, ensure_ascii=False))
+        # 同 id 重新创建 = 合法复活,清除墓碑
+        clear_tombstone(sid, settings)
+        return meta
 
 
 def _now_ts() -> float:
-    import time
-
     return time.time()
 
 
 def delete_session(session_id: str, settings: Any | None = None) -> bool:
     if not _valid_id(session_id):
         return False
-    # 先写墓碑再删目录:即使目录不存在(已在别处删过),墓碑也持续阻止
-    # 陈旧副本重新上传。
-    record_tombstone(session_id, settings)
     import shutil
 
-    path = sessions_root(settings) / session_id
-    if not path.is_dir():
+    with _lock:
+        # 先写墓碑再删目录:即使目录不存在(已在别处删过),墓碑也持续阻止
+        # 陈旧副本重新上传。
+        record_tombstone(session_id, settings)
+        path = sessions_root(settings) / session_id
+        if not path.is_dir():
+            return True
+        shutil.rmtree(path, ignore_errors=True)
         return True
-    shutil.rmtree(path, ignore_errors=True)
-    return True

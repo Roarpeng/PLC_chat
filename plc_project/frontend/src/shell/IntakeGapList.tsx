@@ -85,13 +85,13 @@ export function IntakeGapList({
   }
 
   function submitBatch() {
-    if (answeredCount === 0 || busy || llmUnconfigured) return;
+    if (answeredCount === 0 || busy) return;
     onSubmit("", mergedPayload);
   }
 
   function submitRedescribe() {
     const text = redescribeText.trim();
-    if (!text || busy || llmUnconfigured) return;
+    if (!text || busy) return;
     onSubmit(
       `[工位运行逻辑完整重写，请以此覆盖早期冲突条件]\n${text}`,
       {},
@@ -104,6 +104,11 @@ export function IntakeGapList({
   return (
     <div className="bp-clarify-list" aria-label="待细化的关键工艺逻辑">
       <div className="bp-gap-progress">
+        {llmUnconfigured && (
+          <span className="bp-badge" style={{ marginRight: 8 }}>
+            离线规则模式
+          </span>
+        )}
         {showRedescribe ? (
           <span>
             {interviewMode === "redescribe"
@@ -156,7 +161,7 @@ export function IntakeGapList({
                         type="button"
                         className={`bp-opt-btn${isSelected ? " is-selected" : ""}`}
                         aria-pressed={isMulti ? isSelected : undefined}
-                        disabled={busy || llmUnconfigured}
+                        disabled={busy}
                         onClick={() => handleOptionClick(gap, opt.value)}
                       >
                         <strong>{explain(opt.label)}</strong>
@@ -173,7 +178,7 @@ export function IntakeGapList({
                     className="bp-gap-custom-input"
                     aria-label={`${gap.question} 补充说明`}
                     placeholder="或直接输入补充（如：单路在位光电、双传感防矛盾、带常闭防尘盖）"
-                    disabled={busy || llmUnconfigured}
+                    disabled={busy}
                     value={noteVal}
                     onChange={(e) =>
                       setCustomNotes((prev) => ({ ...prev, [gap.id]: e.target.value }))
@@ -190,7 +195,7 @@ export function IntakeGapList({
                     <button
                       type="button"
                       className="bp-primary"
-                      disabled={busy || llmUnconfigured}
+                      disabled={busy}
                       onClick={() => onSubmit("", { [gap.id]: noteVal.trim() })}
                     >
                       提交
@@ -222,7 +227,7 @@ export function IntakeGapList({
             style={{ width: "100%", resize: "vertical", marginTop: 6, padding: "8px 10px" }}
             aria-label="重新描述具体工位运行逻辑"
             placeholder="请一次性写清：1) 有哪几个工位与专属规则；2) 正常动作顺序与到位条件；3) 互锁/双反馈防呆；4) 急停/断电/超时如何恢复（Ctrl+Enter 提交）"
-            disabled={busy || llmUnconfigured}
+            disabled={busy}
             value={redescribeText}
             onChange={(e) => setRedescribeText(e.target.value)}
             onKeyDown={(e) => {
@@ -236,7 +241,7 @@ export function IntakeGapList({
             <button
               type="button"
               className="bp-primary"
-              disabled={busy || llmUnconfigured || !redescribeText.trim()}
+              disabled={busy || !redescribeText.trim()}
               onClick={submitRedescribe}
             >
               {busy ? "正在按最新描述重算…" : "提交完整工位逻辑"}
@@ -259,7 +264,7 @@ export function IntakeGapList({
             <button
               type="button"
               className="bp-primary"
-              disabled={busy || llmUnconfigured || answeredCount === 0}
+              disabled={busy || answeredCount === 0}
               onClick={submitBatch}
             >
               {busy
@@ -270,7 +275,7 @@ export function IntakeGapList({
           <button
             type="button"
             className="bp-chip-btn"
-            disabled={busy || llmUnconfigured}
+            disabled={busy}
             onClick={() => setManualRedescribe(true)}
           >
             不用逐题问了，我直接描述工位逻辑

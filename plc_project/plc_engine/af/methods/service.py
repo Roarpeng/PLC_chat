@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,6 +74,54 @@ def evaluate(events: list[Event]) -> dict:
         if reason:
             blocked.append({"index": index, "reason": reason})
     return {"accepted": accepted, "blocked": blocked, "pending": active is not None}
+
+
+def project_task_events(ws: Workspace) -> dict[str, Any]:
+    """Construct project-specific pause/ack/resume events from ws.stations and evaluate them."""
+    hs_by_station: dict[str, str] = {}
+    for hs_id, hs in (ws.cell.handshakes or {}).items():
+        req_link = ws.cell.links.get(hs.request)
+        if req_link is not None:
+            for endpoint in (req_link.source, req_link.target):
+                sid = endpoint.split(".", 1)[0]
+                hs_by_station.setdefault(sid, hs_id)
+
+    all_events: list[Event] = []
+    traces: list[dict[str, Any]] = []
+    for sid, st in sorted(ws.stations.items()):
+        if st.reserved:
+            continue
+        task_name = st.task_var or f"Task_{st.number}"
+        req_name = f"{hs_by_station[sid]}@1" if sid in hs_by_station else (f"{st.request_var}@1" if st.request_var else f"{sid}_Cycle@1")
+        work_step = next(
+            (s.step for s in st.steps if s.step not in {st.initial_step, st.fault_step}),
+            st.initial_step,
+        )
+        point = str(work_step)
+        st_events = [
+            Event(kind="pause", task=task_name, request=req_name, instance=sid, point=point),
+            Event(kind="ack", task=task_name, request=req_name, instance=sid),
+            Event(kind="resume", task=task_name, request=req_name, instance=sid, point=point),
+        ]
+        all_events.extend(st_events)
+        st_eval = evaluate(st_events)
+        traces.append(
+            {
+                "label": f"{st.name or sid} ({sid}) 任务断点恢复",
+                "station": sid,
+                "events": [e.model_dump() for e in st_events],
+                **st_eval,
+            }
+        )
+    evaluation = evaluate(all_events)
+    return {
+        "events": [e.model_dump() for e in all_events],
+        "evaluation": evaluation,
+        "traces": traces,
+        "accepted": evaluation["accepted"],
+        "blocked": evaluation["blocked"],
+        "pending": evaluation["pending"],
+    }
 
 
 def instance_rows(ws: Workspace) -> list[dict]:

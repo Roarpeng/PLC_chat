@@ -17,7 +17,12 @@ from typing import Any
 
 import yaml
 
-from gateway.app.services.plc import blueprint_nl, project_store, station_review, station_workspace
+from gateway.app.services.plc import (
+    blueprint_nl,
+    project_store,
+    station_workspace,
+)
+from gateway.app.services.plc.file_lock import CrossProcessLock
 from plc_engine.af.methods import feedback, library, service
 from plc_engine.af.station import replay as replay_mod
 from plc_engine.af.station.replay import replay_cell, replay_scenario
@@ -33,22 +38,32 @@ _KUKA = Path(__file__).resolve().parents[5] / "af-workspace"
 _EXT_REF_RE = re.compile(r"\b(?:IO|Host|Param|Port)\.[A-Za-z_]\w*")
 
 
-def _project_lock(project_id: str) -> threading.RLock:
-    with _registry_lock:
-        return _project_locks.setdefault(project_id, threading.RLock())
+def _project_lock(project_id: str) -> CrossProcessLock:
+    safe_id = (
+        project_id
+        if _ID.fullmatch(project_id or "")
+        else hashlib.sha256((project_id or "").encode("utf-8")).hexdigest()[:32]
+    )
+    lock_path = project_store._base_dir() / ".locks" / f"project_{safe_id}.lock"
+    return CrossProcessLock(lock_path)
 
 
 def _root(project_id: str) -> Path:
     if not _ID.fullmatch(project_id):
-        raise SpecError("项目身份无效")
+        raise SpecError("项目身份无效", code="missing_project")
     root = project_store.projects_root() / project_id / "af_blueprint"
     if not (root / "meta.json").is_file():
-        raise SpecError("项目不存在或没有蓝图工作区")
+        raise SpecError("项目不存在或没有蓝图工作区", code="missing_project")
     return root
 
 
 def _read(path: Path, default: Any = None) -> Any:
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else default
+    if not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
 
 
 def _write(path: Path, payload: Any) -> None:
@@ -126,15 +141,23 @@ def extract_diagnostics(exc: Exception) -> list[dict[str, Any]]:
     return [diag]
 
 
+def _canvas_blocks_map(project_id: str) -> dict[str, Any]:
+    proj = project_store.get_project(project_id)
+    blocks = ((proj or {}).get("canvas") or {}).get("blocks")
+    return blocks if isinstance(blocks, dict) else {}
+
+
 def _build_object_states(
     files: dict[str, str],
     source: str,
     imported_objects: list[str],
     preview_data: dict[str, Any] | None = None,
     blocks_meta: dict[str, Any] | None = None,
+    converted_objects: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
     restored_names: set[str] = set()
+    converted_map = converted_objects or {}
     if preview_data:
         proj = preview_data.get("project") or {}
         for st in proj.get("stations") or []:
@@ -165,14 +188,40 @@ def _build_object_states(
             continue
         meta = blocks.get(obj) if isinstance(blocks.get(obj), dict) else {}
         kind = str(meta.get("block_type") or meta.get("af_role") or "block")
-        states.append({
+        converted_sid = converted_map.get(obj)
+        is_converted = bool(converted_sid and converted_sid in restored_names)
+        entry: dict[str, Any] = {
             "id": obj,
             "name": obj,
             "kind": kind,
-            "restored": False,
-            "editable": False,
-            "reason": "导入的 TIA 对象尚未还原为可执行 AF 规格，待人工确认",
-        })
+            "restored": is_converted,
+            "editable": is_converted,
+            "convertible": kind.upper() in {"FB", "FC", "OB", "XML", "BLOCK"},
+            "reason": (
+                f"已物化为可编辑 AF 工站骨架 {converted_sid}"
+                if is_converted
+                else "导入的 TIA 对象尚未还原为可执行 AF 规格，待人工确认"
+            ),
+        }
+        if converted_sid:
+            entry["station"] = converted_sid
+        if meta.get("source_file"):
+            entry["source_file"] = str(meta["source_file"])
+        if meta.get("language"):
+            entry["language"] = str(meta["language"])
+        if meta.get("interface_summary") is not None:
+            entry["interface_summary"] = meta["interface_summary"]
+        elif meta.get("interface") is not None:
+            entry["interface_summary"] = meta["interface"]
+        if meta.get("network_summary") is not None:
+            entry["network_summary"] = meta["network_summary"]
+        elif meta.get("networks") is not None or meta.get("network_count") is not None:
+            nets = meta.get("networks") or []
+            entry["network_summary"] = {
+                "count": int(meta.get("network_count") or len(nets)),
+                "titles": [str(n.get("title") or "") for n in nets if isinstance(n, dict) and n.get("title")],
+            }
+        states.append(entry)
     return states
 
 
@@ -187,6 +236,45 @@ def list_projects() -> list[dict[str, Any]]:
         if meta:
             result.append({**item, **meta, "spec_hash": _read(root / "head.json", {}).get("spec_hash", "")})
     return result
+
+
+def list_trashed_projects() -> list[dict[str, Any]]:
+    """List deleted projects sitting in `trash/projects/` so the UI can restore them."""
+    trash_projects = project_store.trash_root() / "projects"
+    if not trash_projects.is_dir():
+        return []
+    by_pid: dict[str, tuple[str, dict[str, Any]]] = {}
+    for entry in sorted(trash_projects.iterdir(), key=lambda p: p.name, reverse=True):
+        if not entry.is_dir():
+            continue
+        m = project_store._TRASH_NAME_RE.fullmatch(entry.name)
+        if not m:
+            continue
+        pid = m.group(1)
+        if not _ID.fullmatch(pid) or pid in by_pid:
+            continue
+        if project_store.get_project(pid) is not None:
+            continue
+        proj_meta = _read(entry / "meta.json", {}) or {}
+        bp_meta = _read(entry / "af_blueprint" / "meta.json", {}) or {}
+        if not proj_meta and not bp_meta:
+            continue
+        bp_head = _read(entry / "af_blueprint" / "head.json", {}) or {}
+        stamp = entry.name.split("-", 1)[0]
+        by_pid[pid] = (
+            entry.name,
+            {
+                **proj_meta,
+                **bp_meta,
+                "id": pid,
+                "project_id": pid,
+                "name": bp_meta.get("name") or proj_meta.get("name") or pid,
+                "spec_hash": bp_head.get("spec_hash", ""),
+                "deleted_at": stamp,
+                "trash_entry": entry.name,
+            },
+        )
+    return [payload for _, payload in sorted(by_pid.values(), key=lambda item: item[0], reverse=True)]
 
 
 def importable_projects() -> list[dict[str, Any]]:
@@ -242,6 +330,90 @@ def attach_project(project_id: str) -> dict[str, Any]:
         return read_project(project_id)
 
 
+def _xml_local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _extract_tia_block_details(blk: Any) -> dict[str, Any]:
+    """Extract language, interface sections/members, and network titles from TIA XML block element."""
+    language = ""
+    interface: dict[str, list[dict[str, str]]] = {}
+    networks: list[dict[str, str]] = []
+    for child in blk.iter():
+        lname = _xml_local_tag(child.tag)
+        if lname == "ProgrammingLanguage" and not language and (child.text or "").strip():
+            language = child.text.strip()
+        elif lname == "Section":
+            sec_name = str(child.attrib.get("Name") or "Static")
+            members = interface.setdefault(sec_name, [])
+            for sub in child:
+                if _xml_local_tag(sub.tag) == "Member":
+                    mname = str(sub.attrib.get("Name") or "").strip()
+                    mtype = str(sub.attrib.get("Datatype") or "Bool").strip()
+                    if mname:
+                        members.append({"name": mname, "data_type": mtype})
+        elif lname == "SW.Blocks.CompileUnit":
+            net_lang = ""
+            net_title = ""
+            for sub in child.iter():
+                sname = _xml_local_tag(sub.tag)
+                if sname == "ProgrammingLanguage" and not net_lang and (sub.text or "").strip():
+                    net_lang = sub.text.strip()
+                elif sname == "MultilingualText" and sub.attrib.get("CompositionName") == "Title":
+                    for t_el in sub.iter():
+                        if _xml_local_tag(t_el.tag) == "Text" and (t_el.text or "").strip():
+                            net_title = t_el.text.strip()
+                            break
+            networks.append({"title": net_title or f"Network {len(networks) + 1}", "language": net_lang or language})
+    return {
+        "language": language,
+        "interface": interface,
+        "interface_summary": {
+            "sections": {k: len(v) for k, v in interface.items()},
+            "inputs": interface.get("Input", []),
+            "outputs": interface.get("Output", []),
+            "inouts": interface.get("InOut", []),
+        },
+        "networks": networks,
+        "network_count": len(networks),
+        "network_summary": {
+            "count": len(networks),
+            "titles": [n["title"] for n in networks if n.get("title")],
+        },
+    }
+
+
+def _extract_tia_xml_tags(root_el: Any, filename: str) -> dict[str, dict[str, Any]]:
+    """Extract `<SW.Tags.PlcTag>` items from TIA Openness tag-table XML."""
+    parsed: dict[str, dict[str, Any]] = {}
+    for el in root_el.iter():
+        if not el.tag.endswith(".PlcTag"):
+            continue
+        tname = ""
+        dtype = "Bool"
+        addr = ""
+        comment = ""
+        for sub in el.iter():
+            sname = _xml_local_tag(sub.tag)
+            if sname == "Name" and not tname and (sub.text or "").strip():
+                tname = sub.text.strip()
+            elif sname == "DataTypeName" and (sub.text or "").strip():
+                dtype = sub.text.strip()
+            elif sname == "LogicalAddress" and (sub.text or "").strip():
+                addr = sub.text.strip()
+            elif sname == "Text" and not comment and (sub.text or "").strip():
+                comment = sub.text.strip()
+        if tname and addr:
+            parsed[tname] = {
+                "name": tname,
+                "address": addr,
+                "data_type": dtype,
+                "comment": comment,
+                "source_file": filename,
+            }
+    return parsed
+
+
 def import_tia_project(
     name: str,
     xml_files: dict[str, str] | None = None,
@@ -266,10 +438,17 @@ def import_tia_project(
             continue
         parsed_name = Path(filename).stem
         block_type = "XML"
+        extra_meta: dict[str, Any] = {}
+        handled_as_tag_table = False
         try:
             import defusedxml.ElementTree as _ET
 
             root = _ET.fromstring(content)
+            xml_tags = _extract_tia_xml_tags(root, filename)
+            if xml_tags:
+                tags.update(xml_tags)
+                if any(el.tag.endswith(".PlcTagTable") for el in root.iter()):
+                    handled_as_tag_table = True
             for tag_suffix, btype in (
                 (".OB", "OB"),
                 (".FB", "FB"),
@@ -283,12 +462,21 @@ def import_tia_project(
                     if name_el is not None and (name_el.text or "").strip():
                         parsed_name = name_el.text.strip()
                     block_type = btype
+                    extra_meta = _extract_tia_block_details(blk)
                     break
         except Exception:  # noqa: BLE001
             m = re.search(r"<Name>([^<]+)</Name>", content)
             if m:
                 parsed_name = m.group(1).strip()
-        blocks.setdefault(parsed_name, {"name": parsed_name, "block_type": block_type, "source_file": filename})
+        if not handled_as_tag_table or extra_meta:
+            existing_blk = blocks.get(parsed_name) if isinstance(blocks.get(parsed_name), dict) else {}
+            blocks[parsed_name] = {
+                "name": parsed_name,
+                "block_type": block_type,
+                "source_file": filename,
+                **extra_meta,
+                **existing_blk,
+            }
 
     pid = project_store.new_project_id()
     project_store.put_project({
@@ -324,6 +512,8 @@ def create_project(
     if source == "kuka":
         names = ["af-driver-registry.yaml", "cell.yaml"]
         names += [f"stations/{path.name}" for path in sorted((_KUKA / "stations").glob("*.yaml"))]
+        if (_KUKA / "bindings").is_dir():
+            names += [f"bindings/{path.name}" for path in sorted((_KUKA / "bindings").glob("*.yaml"))]
         files = {key: (_KUKA / key).read_text(encoding="utf-8") for key in names}
     files = files or {}
     preview = _preview(files)
@@ -379,8 +569,11 @@ def delete_project(project_id: str) -> dict[str, Any]:
 
 def restore_project(project_id: str) -> dict[str, Any]:
     """把误删的项目从回收站挪回来；项目还在、或回收站里没有时 restored 为 False。"""
-    restored = project_store.restore_project(project_id)
-    return {"restored": restored, "project": read_project(project_id) if restored else None}
+    if not _ID.fullmatch(project_id):
+        return {"restored": False, "project": None}
+    with _project_lock(project_id):
+        restored = project_store.restore_project(project_id)
+        return {"restored": restored, "project": read_project(project_id) if restored else None}
 
 
 def _release_blockers(preview: dict | None) -> list[str]:
@@ -405,7 +598,12 @@ def read_project(project_id: str) -> dict[str, Any]:
     preview = _preview(files)
     if "object_states" not in meta:
         meta["object_states"] = _build_object_states(
-            files, str(meta.get("source") or "blank"), meta.get("imported_objects") or [], preview
+            files,
+            str(meta.get("source") or "blank"),
+            meta.get("imported_objects") or [],
+            preview,
+            _canvas_blocks_map(project_id),
+            meta.get("converted_objects"),
         )
     return {
         **meta,
@@ -428,8 +626,8 @@ def read_project(project_id: str) -> dict[str, Any]:
             }
         ),
         "source_sha256": preview["source_sha256"] if preview else "",
-        "scl": preview["scl"] if preview else {},
-        "af_manifest": preview["manifest"]["af"] if preview else None,
+        "scl": (preview.get("scl") or preview.get("st") or {}) if preview else {},
+        "af_manifest": (preview.get("manifest") or {}).get("af") if preview else None,
         "release_blockers": _release_blockers(preview),
         "view": _read(root / "view.json", {}),
         "llm_status": blueprint_nl.llm_status(),
@@ -448,7 +646,11 @@ def save_view(project_id: str, view: dict[str, Any]) -> dict[str, Any]:
 
 def versions(project_id: str) -> list[dict[str, Any]]:
     root = _root(project_id)
-    records = [_read(path) for path in (root / "versions").glob("*.json")]
+    records = [
+        item
+        for path in (root / "versions").glob("*.json")
+        if isinstance((item := _read(path)), dict) and "created_at" in item
+    ]
     return [
         {key: value for key, value in item.items() if key != "files"}
         for item in sorted(records, key=lambda item: item["created_at"], reverse=True)
@@ -472,17 +674,35 @@ def method_review(
     root = _root(project_id)
     snapshot = version(project_id, spec_hash)
     refs = snapshot.get("method_lock")
-    methods = library.resolve(root, refs if refs is not None else library.lock(root))
+    available = library.lock(root)
+    methods = library.resolve(root, refs if refs is not None else available)
+    unlocked_new: list[dict[str, Any]] = []
+    if refs is not None:
+        pinned_keys = {(r.get("scope"), r.get("id"), r.get("version")) for r in refs}
+        unlocked_refs = [
+            entry for entry in available
+            if (entry.get("scope"), entry.get("id"), entry.get("version")) not in pinned_keys
+        ]
+        if unlocked_refs:
+            unlocked_new = library.resolve(root, unlocked_refs)
+
     ws = Workspace.from_files(snapshot["files"])
-    from .method_cases import applicable, pending
     from .capabilities import describe
+    from .method_cases import applicable, pending
     from .quality import sampling_report
+
+    project_task_res = (
+        service.project_task_events(ws)
+        if hasattr(service, "project_task_events")
+        else {"events": [], "evaluation": {"accepted": [], "blocked": [], "pending": False}, "traces": []}
+    )
+    project_traces = list(project_task_res.get("traces") or [])
 
     checks = feedback.targets(ws)
     for item in methods:
         kind = item["definition"]["check"]
-        if kind=="resource_recovery/1":
-            item["resources"]=item["definition"]["cases"]
+        if kind == "resource_recovery/1":
+            item["resources"] = item["definition"]["cases"]
             continue
         if kind == "instance_identity/1":
             item["instances"] = service.instance_rows(ws)
@@ -492,6 +712,8 @@ def method_review(
                 {**case, **service.evaluate(service.Trace.model_validate(case).events)}
                 for case in item["definition"]["cases"]
             ]
+            item["project_traces"] = project_traces
+            item["project_task_events"] = project_task_res
             continue
         cases = [library.Case.model_validate(case) for case in item["definition"]["cases"]]
         selected = applicable(checks, item)
@@ -520,7 +742,12 @@ def method_review(
         "project_id": project_id,
         "spec_hash": spec_hash,
         "locked": refs is not None,
+        "available": available,
+        "pinned": refs,
+        "unlocked_new": unlocked_new,
         "methods": methods,
+        "project_traces": project_traces,
+        "project_task_events": project_task_res,
         "capabilities": describe(ws),
         "sampling": sampling_report(ws),
         "drafts": pending(root, spec_hash),
@@ -685,954 +912,30 @@ def _diff(old: dict[str, str], new: dict[str, str]) -> str:
     )
 
 
-def _parsed_cell_and_stations(files: dict[str, str]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    """Station docs keyed by the station ids the engine knows.
-
-    工位类型（带 instances 的文件）不是工站：它的每个实例都记一份，步序的变化算在每个实例名下。
-    """
-    cell = yaml.safe_load(files["cell.yaml"]) if "cell.yaml" in files else {}
-    stations: dict[str, dict[str, Any]] = {}
-    for name, content in files.items():
-        if name.startswith("stations/") and name.endswith(".yaml"):
-            data = yaml.safe_load(content)
-            if isinstance(data, dict) and data.get("station"):
-                instances = [item for item in (data.get("instances") or []) if isinstance(item, dict) and item.get("id")]
-                if instances:
-                    for item in instances:
-                        stations[str(item["id"])] = {**data, "instance":item}
-                else:
-                    stations[str(data["station"])] = data
-    return cell if isinstance(cell, dict) else {}, stations
 
 
-def _station_path(files: dict[str, str], station_id: str) -> str:
-    """A station's YAML file. Instances of a station type all live in their type's file."""
-    for name, content in files.items():
-        if not (name.startswith("stations/") and name.endswith(".yaml")):
-            continue
-        try:
-            doc = yaml.safe_load(content)
-        except yaml.YAMLError:
-            continue
-        if not isinstance(doc, dict):
-            continue
-        if doc.get("station") == station_id or any(
-            isinstance(item, dict) and item.get("id") == station_id for item in (doc.get("instances") or [])
-        ):
-            return name
-    raise SpecError(f"工站 {station_id} 不存在")
 
 
-def _compute_graph_diff(
-    old_files: dict[str, str],
-    new_files: dict[str, str],
-    preview_result: dict[str, Any],
-) -> dict[str, Any]:
-    old_cell, old_stations = _parsed_cell_and_stations(old_files)
-    new_cell, new_stations = _parsed_cell_and_stations(new_files)
-
-    added_stations = sorted(set(new_stations) - set(old_stations))
-    removed_stations = sorted(set(old_stations) - set(new_stations))
-    added_steps: list[dict[str, Any]] = []
-    removed_steps: list[dict[str, Any]] = []
-    modified_steps: list[dict[str, Any]] = []
-    touched_stations: set[str] = set(added_stations) | set(removed_stations)
-    # The common abort changes every EM, including non-participants.
-    if old_cell.get("coordination") != new_cell.get("coordination"):
-        touched_stations.update(old_stations)
-        touched_stations.update(new_stations)
-
-    for sid in sorted(set(old_stations) & set(new_stations)):
-        old_steps = {s["step"]: s for s in (old_stations[sid].get("steps") or []) if isinstance(s, dict)}
-        new_steps = {s["step"]: s for s in (new_stations[sid].get("steps") or []) if isinstance(s, dict)}
-        for sno in sorted(set(new_steps) - set(old_steps)):
-            touched_stations.add(sid)
-            added_steps.append({"station": sid, "step": sno, "name": new_steps[sno].get("name", "")})
-        for sno in sorted(set(old_steps) - set(new_steps)):
-            touched_stations.add(sid)
-            removed_steps.append({"station": sid, "step": sno, "name": old_steps[sno].get("name", "")})
-        for sno in sorted(set(old_steps) & set(new_steps)):
-            o_s, n_s = old_steps[sno], new_steps[sno]
-            for field in sorted(set(o_s) | set(n_s)):
-                if o_s.get(field) != n_s.get(field):
-                    touched_stations.add(sid)
-                    modified_steps.append({
-                        "station": sid,
-                        "step": sno,
-                        "field": field,
-                        "before": o_s.get(field),
-                        "after": n_s.get(field),
-                    })
-        # 设备的增删改也算：工位类型的设备写在共用文件里，这份文件的每个实例都被触及
-        if any(
-            (old_stations[sid].get(part) or {}) != (new_stations[sid].get(part) or {})
-            for part in ("ports", "devices", "instance")
-        ) or (old_stations[sid].get("guards") or []) != (new_stations[sid].get("guards") or []):
-            touched_stations.add(sid)
-
-    old_links = old_cell.get("links") or {}
-    new_links = new_cell.get("links") or {}
-    added_links: list[dict[str, Any]] = []
-    removed_links: list[dict[str, Any]] = []
-    modified_links: list[dict[str, Any]] = []
-
-    for lid in sorted(set(new_links) - set(old_links)):
-        lk = new_links[lid]
-        added_links.append({"id": lid, **lk})
-        for ep in (lk.get("source", ""), lk.get("target", "")):
-            touched_stations.add(ep.split(".")[0])
-    for lid in sorted(set(old_links) - set(new_links)):
-        lk = old_links[lid]
-        removed_links.append({"id": lid, **lk})
-        for ep in (lk.get("source", ""), lk.get("target", "")):
-            touched_stations.add(ep.split(".")[0])
-    for lid in sorted(set(old_links) & set(new_links)):
-        if old_links[lid] != new_links[lid]:
-            modified_links.append({"id": lid, "before": old_links[lid], "after": new_links[lid]})
-            for lk in (old_links[lid], new_links[lid]):
-                for ep in (lk.get("source", ""), lk.get("target", "")):
-                    touched_stations.add(ep.split(".")[0])
-
-    touched_stations = {s for s in touched_stations if s in new_stations or s in old_stations}
-    diff_text = _diff(old_files, new_files)
-    touched_refs: set[str] = set()
-    for line in diff_text.splitlines():
-        if line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
-            touched_refs.update(_EXT_REF_RE.findall(line))
-
-    return {
-        "added_stations": added_stations,
-        "removed_stations": removed_stations,
-        "added_steps": added_steps,
-        "removed_steps": removed_steps,
-        "modified_steps": modified_steps,
-        "added_links": added_links,
-        "removed_links": removed_links,
-        "modified_links": modified_links,
-        "touched_stations": sorted(touched_stations),
-        "touched_external_refs": sorted(touched_refs),
-        "validation": {"ok": True, "diagnostics": []},
-        "spec_hash": preview_result.get("spec_hash", ""),
-    }
 
 
-def port_check(
-    project_id: str,
-    source: str,
-    target: str | None = None,
-    role: str | None = None,
-    relation: str | None = None,
-) -> dict[str, Any]:
-    root = _root(project_id)
-    files = _files(root)
-    if not files:
-        raise SpecError("项目尚无可执行工站规格")
-    with tempfile.TemporaryDirectory(prefix="af-port-check-") as scratch:
-        ws = Workspace(station_workspace._snapshot(files, Path(scratch)))
-        return station_review.port_check(ws, source, target, role, relation)
 
 
-def _candidate(project_id: str, files: dict[str, str], operation: dict[str, Any]) -> dict[str, Any]:
-    kind = operation.get("kind", "step")
-    if kind == "import_files":
-        return operation["files"]
-    if kind == "restore":
-        return version(project_id, operation["spec_hash"])["files"]
-    if kind=="coordinate":
-        from .coordination import bind
-        return bind(files,operation.get("policy"),str(operation.get("source") or ""))
-    if kind == "capture_quality":
-        from .quality import upgrade_sampling
-        return upgrade_sampling(files)
-    if kind == "pin_methods":
-        pins = library.lock(_root(project_id))
-        if pins != operation.get("expected"):
-            raise SpecError("可用方法已变化，请刷新后重新核对")
-        cell = yaml.safe_load(files["cell.yaml"])
-        cell["method_lock"] = pins
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "simple_transfer":
-        if files:
-            raise SpecError("仅空项目可以使用双站起步流程")
-        from .blueprint_synthesizer import default_registry_text
-        from .blueprint_docs import get_facts
-
-        facts = get_facts(project_id)
-        if facts.get("io_entries") or facts.get("host_comm"):
-            raise SpecError("已有接口资料，请用工艺分析核对")
-        return blueprint_nl.simple_transfer(
-            _read(_root(project_id) / "meta.json")["name"],
-            operation["prompt"],
-            default_registry_text(),
-        )
-    if kind == "create_stations":
-        from gateway.app.services.plc import blueprint_docs, blueprint_synthesizer
-
-        registry = blueprint_synthesizer.default_registry_text()
-        meta = _read(_root(project_id) / "meta.json")
-        facts = blueprint_docs.get_facts(project_id)
-        return blueprint_nl.build_multi_station_craft(
-            meta["name"], operation.get("prompt", ""), registry, operation, facts=facts
-        )
-    if kind == "add_device":
-        from gateway.app.services.plc import blueprint_synthesizer
-
-        return blueprint_synthesizer.add_device_to_workspace(
-            files,
-            station_id=str(operation["station"]),
-            prompt=str(operation.get("prompt") or ""),
-            driver_override=str(operation.get("driver") or ""),
-            label_override=str(operation.get("label") or ""),
-            device_id=str(operation.get("device_id") or ""),
-            location=str(operation.get("location") or ""),
-        )
-    if kind == "monitor_endpoint":
-        endpoint = str(operation.get("endpoint", "")).strip()
-        from urllib.parse import urlsplit
-
-        if endpoint and (
-            not re.fullmatch(r"opc\.tcp://[\w.\-\[\]:]+(?:/[\w./-]*)?", endpoint)
-            or not urlsplit(endpoint).hostname
-            or not urlsplit(endpoint).port
-        ):
-            raise SpecError("请填写不含凭证的 OPC UA 地址和端口")
-        cell = yaml.safe_load(files["cell.yaml"])
-        profile = cell.setdefault("profile", {})
-        cpu = str(operation.get("cpu", "")).strip()
-        if cpu:
-            if not re.fullmatch(r"OrderNumber:[A-Za-z0-9 ._-]+/V[0-9.]+", cpu):
-                raise SpecError("CPU 型号需包括完整订货号和固件版本")
-            profile["cpu_type_id"] = cpu
-            profile.setdefault("tia_version","V19")
-        if "delivery_address" in operation:
-            from .delivery_check import check_address
-            dest=str(operation["delivery_address"]).strip()
-            if dest: profile["delivery_address"]=check_address(dest)
-            else: profile.pop("delivery_address",None)
-        if endpoint:
-            profile["monitor_endpoint"] = endpoint
-        elif "endpoint" in operation:
-            profile.pop("monitor_endpoint", None)
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "reserve_position":
-        from .blueprint_positions import reserve_position
-
-        return reserve_position(files,str(operation.get("station","")),str(operation.get("location","")).strip())
-    if kind == "instantiate_flow_node":
-        from gateway.app.services.plc import flow_template_service
-
-        meta = _read(_root(project_id) / "meta.json", {})
-        return flow_template_service.instantiate_flow_node(
-            files,
-            str(meta.get("name") or project_id),
-            operation,
-        )
-    if kind == "tune_flow_node":
-        from gateway.app.services.plc import flow_template_service
-
-        return flow_template_service.tune_flow_node(files, operation)
-    if kind == "detach_flow_node":
-        from gateway.app.services.plc import flow_template_service
-
-        return flow_template_service.detach_flow_node(files, operation)
-    if kind == "update_device":
-        from gateway.app.services.plc import blueprint_synthesizer
-
-        return blueprint_synthesizer.update_device_metadata(
-            files,
-            station_id=str(operation["station"]),
-            device_name=str(operation["device"]),
-            device_id=operation.get("device_id"),
-            location=operation.get("location"),
-            label=operation.get("label"),
-        )
-    if kind == "step":
-        from gateway.app.services.plc import flow_template_service
-
-        path = _station_path(files, operation["station"])
-        flow_template_service.assert_step_mutation_allowed(
-            yaml.safe_load(files[path]),
-            int(operation["step"]),
-            kind="step",
-            changes=operation.get("changes"),
-        )
-        result = station_workspace.propose(
-            files,
-            operation["station"],
-            int(operation["step"]),
-            operation.get("prompt", ""),
-            operation.get("changes"),
-        )
-        if result["kind"] != "proposal":
-            raise SpecError(result["message"])
-        return result["files"]
-    if kind == "edit_step":
-        from gateway.app.services.plc import flow_template_service
-
-        station_id = operation["station"]
-        path = _station_path(files, station_id)
-        changes = operation.get("changes") or {}
-        flow_template_service.assert_step_mutation_allowed(
-            yaml.safe_load(files[path]),
-            int(operation["step"]),
-            kind="edit_step",
-            changes=changes,
-        )
-        updated_files = dict(files)
-        if "guards" in operation:
-            data = yaml.safe_load(updated_files[path])
-            data["guards"] = operation["guards"]
-            updated_files[path] = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
-        if changes:
-            with tempfile.TemporaryDirectory(prefix="af-edit-step-") as scratch:
-                ws = Workspace(station_workspace._snapshot(updated_files, Path(scratch)))
-                res = station_review.patch_step_extended(
-                    ws, updated_files, station_id, int(operation["step"]), changes
-                )
-                return res["files"]
-        return updated_files
-    if kind == "insert_step":
-        station_id = operation["station"]
-        path = _station_path(files, station_id)
-        data = yaml.safe_load(files[path])
-        new_step = operation.get("new_step")
-        if not isinstance(new_step, dict) or type(new_step.get("step")) is not int:
-            raise SpecError("新增步骤需要有效步号")
-        if any(step["step"] == new_step["step"] for step in data["steps"]):
-            raise SpecError(f"{station_id}: 步号 {new_step['step']} 已存在")
-        after_step = operation.get("after_step")
-        if after_step is not None:
-            prior = next((step for step in data["steps"] if step["step"] == int(after_step)), None)
-            if prior is None or prior.get("next") is None:
-                raise SpecError(f"{path}: 插入位置需要明确的顺序出口")
-        # 按文本插入并接上顺序出口，工站文件里的注释原样保留
-        return {
-            **files,
-            path: station_review.insert_step_text(
-                files[path], int(after_step) if after_step is not None else None, new_step
-            ),
-        }
-    if kind == "delete_step":
-        from gateway.app.services.plc import flow_template_service
-
-        station_id = operation["station"]
-        step_no = int(operation["step"])
-        path = _station_path(files, station_id)
-        data = yaml.safe_load(files[path])
-        flow_template_service.assert_step_mutation_allowed(data, step_no, kind="delete_step")
-        initial_step = data.get("initial_step", 0)
-        fault_step = data.get("fault_step", 999)
-        if step_no == initial_step or step_no == fault_step:
-            raise SpecError(f"{station_id}: 步骤 {step_no} 是初始或故障步骤，不能删除")
-        if step_no in (data.get("sequences") or {}).values():
-            raise SpecError(f"{station_id}: 步骤 {step_no} 是子流程入口，不能删除")
-        target = next((s for s in data["steps"] if s["step"] == step_no), None)
-        if target is None:
-            raise SpecError(f"{station_id}: 步骤 {step_no} 不存在")
-        bridge = bool(operation.get("bridge_next", True)) and target.get("next") is not None
-        return {
-            **files,
-            path: station_review.delete_step_text(
-                files[path], step_no, bridge_next=target.get("next"), bridge=bridge
-            ),
-        }
-    if kind == "set_step_exits":
-        station_id = operation["station"]
-        path = _station_path(files, station_id)
-        edits = operation.get("edits")
-        if not isinstance(edits, list) or not edits:
-            raise SpecError("批量改顺序出口至少需要一项")
-        return station_review.patch_step_exits(files, station_id, edits)
-    if kind == "reorder_steps":
-        station_id = operation["station"]
-        order = operation.get("order") or []
-        path = _station_path(files, station_id)
-        data = yaml.safe_load(files[path])
-        by_no = {s["step"]: s for s in data["steps"]}
-        if set(order) != set(by_no):
-            raise SpecError(f"{station_id}: 重排步骤列表必须包含全部现有步号")
-        data["steps"] = [by_no[sno] for sno in order]
-        return {**files, path: yaml.safe_dump(data, allow_unicode=True, sort_keys=False)}
-    if kind == "link":
-        cell = yaml.safe_load(files["cell.yaml"])
-        link_id = str(operation["id"])
-        cell.setdefault("links", {})[link_id] = {
-            "source": operation["source"],
-            "target": operation["target"],
-            "relation": operation.get("relation") or "工件交接",
-            "role": operation.get("role") or "data",
-        }
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "unlink":
-        cell = yaml.safe_load(files["cell.yaml"])
-        link_id = str(operation["id"])
-        links = cell.get("links") or {}
-        if link_id not in links:
-            raise SpecError(f"关系 {link_id} 不存在")
-        links.pop(link_id)
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "update_link":
-        cell = yaml.safe_load(files["cell.yaml"])
-        link_id = str(operation["id"])
-        links = cell.get("links") or {}
-        if link_id not in links:
-            raise SpecError(f"关系 {link_id} 不存在")
-        for key in ("source", "target", "relation", "role"):
-            if key in operation and operation[key] is not None:
-                links[link_id][key] = operation[key]
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "upsert_port":
-        station_id = operation["station"]
-        path = _station_path(files, station_id)
-        data = yaml.safe_load(files[path])
-        port_name = str(operation["name"])
-        data.setdefault("ports", {})[port_name] = {
-            "direction": operation["direction"],
-            "type": operation.get("type") or "Bool",
-            "label": operation.get("label") or "",
-        }
-        return {**files, path: yaml.safe_dump(data, allow_unicode=True, sort_keys=False)}
-    if kind == "delete_port":
-        station_id = operation["station"]
-        path = _station_path(files, station_id)
-        data = yaml.safe_load(files[path])
-        port_name = str(operation["name"])
-        ports = data.get("ports") or {}
-        if port_name not in ports:
-            raise SpecError(f"{station_id}: 端口 {port_name} 不存在")
-        ports.pop(port_name)
-        return {**files, path: yaml.safe_dump(data, allow_unicode=True, sort_keys=False)}
-    if kind == "upsert_handshake":
-        cell = yaml.safe_load(files["cell.yaml"])
-        hs_id = str(operation["id"])
-        cell.setdefault("handshakes", {})[hs_id] = {
-            "relation": operation["relation"],
-            "request": operation["request"],
-            "ack": operation["ack"],
-            "request_hold": operation.get("request_hold") or "until_ack",
-            "request_reset": operation.get("request_reset") or "after_ack",
-            "ack_reset": operation.get("ack_reset") or "after_request_low",
-            "next_accept": operation.get("next_accept") or "after_ack_low",
-        }
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "delete_handshake":
-        cell = yaml.safe_load(files["cell.yaml"])
-        hs_id = str(operation["id"])
-        handshakes = cell.get("handshakes") or {}
-        if hs_id not in handshakes:
-            raise SpecError(f"握手 {hs_id} 不存在")
-        handshakes.pop(hs_id)
-        return {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-    if kind == "bind_io":
-        cell = yaml.safe_load(files["cell.yaml"])
-        sig_name = str(operation["signal"])
-        signals = cell.setdefault("signals", {})
-        if sig_name in signals:
-            for key in ("dir", "type", "station", "component", "label", "owner_station", "address", "tag_name", "source_file", "source_row"):
-                if key in operation and operation[key] is not None:
-                    signals[sig_name][key] = operation[key]
-        else:
-            signals[sig_name] = {
-                "dir": operation.get("dir") or "I",
-                "type": operation.get("type") or "Bool",
-                "station": int(operation["station"]),
-                "component": str(operation["component"]),
-                "label": operation.get("label") or "",
-                **({"owner_station": operation["owner_station"]} if operation.get("owner_station") else {}),
-                **({"address": operation["address"]} if operation.get("address") else {}),
-                **({"tag_name": operation["tag_name"]} if operation.get("tag_name") else {}),
-                **({"source_file": operation["source_file"]} if operation.get("source_file") else {}),
-                **({"source_row": operation["source_row"]} if operation.get("source_row") is not None else {}),
-            }
-        updated = {**files, "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False)}
-        dev_bind = operation.get("device_bind")
-        if isinstance(dev_bind, dict) and dev_bind.get("station") and dev_bind.get("device") and dev_bind.get("pin"):
-            bind_station = str(dev_bind["station"])
-            device = str(dev_bind["device"])
-            pin = str(dev_bind["pin"])
-            st_path = _station_path(updated, bind_station)
-            st_data = yaml.safe_load(updated[st_path])
-            if device not in (st_data.get("devices") or {}):
-                raise SpecError(f"设备 {bind_station}.{device} 不存在")
-            inst_doc = next(
-                (item for item in (st_data.get("instances") or []) if isinstance(item, dict) and item.get("id") == bind_station),
-                None,
-            )
-            if inst_doc is not None:
-                # 实例工站的接线写在该实例自己的 io 里，同类型的其它实例不受影响；没写过的引脚沿用类型里的接线
-                base = (st_data["devices"][device] or {}).get("io", {})
-                own = [dict(item) for item in base] if isinstance(base, list) else dict(base)
-                io: Any = inst_doc.setdefault("io", {}).setdefault(device, own)
-            else:
-                io = st_data["devices"][device].setdefault("io", {})
-            if isinstance(io, list):
-                io[int(dev_bind.get("index", 0))][pin] = sig_name
-            else:
-                io[pin] = sig_name
-            updated[st_path] = yaml.safe_dump(st_data, allow_unicode=True, sort_keys=False)
-        return updated
-    if kind == "batch":
-        ops = operation.get("operations")
-        if not isinstance(ops, list) or not ops:
-            raise SpecError("批量操作必须包含至少一项子操作")
-        working = dict(files)
-        for sub_op in ops:
-            working = _candidate(project_id, working, sub_op)
-        return working
-    raise SpecError(f"不支持的提案操作：{kind}")
 
 
-def propose(
-    project_id: str,
-    conversation_id: str,
-    base_hash: str,
-    operation: dict[str, Any],
-) -> dict[str, Any]:
-    with _project_lock(project_id):
-        root = _root(project_id)
-        conv = conversation(project_id, conversation_id)
-        current = _read(root / "head.json", {}).get("spec_hash", "")
-        if base_hash != current:
-            raise SpecError(f"草稿基准已过期：当前版本 {current}")
-        files = _files(root)
-        meta = _read(root / "meta.json", {})
-        sidecar_path = root / "conversations" / f"{conversation_id}.json"
-
-        op_kind = str(operation.get("kind") or "")
-        if op_kind == "review_scope" or (op_kind == "nl" and files and "工具" in str(operation.get("prompt"))):
-            from .tool_expansion import review_expansion
-
-            previous = conv.get("capacity_review") or {}
-            text = str(operation.get("prompt") or "").strip()
-            choice = ""
-            if op_kind == "review_scope":
-                if (previous.get("review") or {}).get("base_hash") != current:
-                    raise SpecError("项目版本已更新，请重新核对扩展需求。")
-                choice = str(operation.get("choice") or "")
-                if choice not in {"position", "tool"}:
-                    raise SpecError("请选择扩展范围。")
-                text = previous["understood_summary"]
-            review = review_expansion(Workspace.from_files(files), text, current, choice)
-            if review:
-                detail = _read(sidecar_path, {})
-                detail.pop("pending_plan", None)
-                detail.pop("pending_intent", None)
-                detail["capacity_review"] = review
-                _write(sidecar_path, detail)
-                answer = {"position": "只增加存放位置", "tool": "同时新增工具"}.get(choice, text)
-                _append_message(project_id, conversation_id, "user", answer)
-                _append_message(project_id, conversation_id, "assistant", review["questions"][0], extra=review)
-                return review
-            if op_kind == "review_scope":
-                raise SpecError("找不到原核对条件，请重新提交需求。")
-
-        if op_kind == "close_review":
-            detail = _read(sidecar_path, {})
-            detail.pop("capacity_review", None)
-            _write(sidecar_path, detail)
-            return {"kind": "cancelled", "message": "核对记录已保留在当前对话中，工程未改动。"}
-
-        if op_kind == "cancel_plan":
-            detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
-            detail.pop("pending_plan", None)
-            detail.pop("pending_intent", None)
-            _write(sidecar_path, detail)
-            _append_message(project_id, conversation_id, "assistant", "已取消待确认的修改计划，请补充或重新描述需求。")
-            return {"kind": "cancelled", "message": "已取消待确认的修改计划。"}
-
-        if op_kind == "confirm_plan":
-            pending_plan = conv.get("pending_plan")
-            if not isinstance(pending_plan, dict) or not pending_plan.get("operations"):
-                raise SpecError("当前对话没有待确认的变更计划或计划已失效")
-            plan_id = str(operation.get("plan_id") or "")
-            if plan_id and plan_id != str(pending_plan.get("plan_id") or ""):
-                raise SpecError("待确认计划编号不匹配，请重新发起修改")
-            detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
-            detail.pop("pending_plan", None)
-            detail.pop("pending_intent", None)
-            _write(sidecar_path, detail)
-            ops = list(pending_plan["operations"])
-            resolved = {
-                "status": "resolved",
-                "operation": (
-                    ops[0]
-                    if len(ops) == 1
-                    else {"kind": "batch", "operations": ops, "prompt": str(pending_plan.get("prompt") or "")}
-                ),
-                "llm_status": blueprint_nl.llm_status(),
-            }
-        else:
-            ws_obj: Workspace | None = None
-            if files:
-                with tempfile.TemporaryDirectory(prefix="af-propose-ws-") as scratch:
-                    ws_obj = Workspace(station_workspace._snapshot(files, Path(scratch)))
-
-            resolved = blueprint_nl.resolve_nl_intent(
-                ws_obj,
-                files,
-                meta.get("name", ""),
-                operation,
-                scope=conv.get("scope", "project"),
-                history=list(conv.get("messages") or [])[-8:],
-                pending_intent=conv.get("pending_intent"),
-            )
-
-        if resolved["status"] == "llm_required":
-            return {
-                "kind": "llm_required",
-                "message": resolved["message"],
-                "llm_status": resolved.get("llm_status"),
-            }
-
-        if resolved["status"] == "confirm_plan":
-            prompt_text = str(operation.get("prompt") or operation.get("kind") or "请求")
-            plan_id = uuid.uuid4().hex[:12]
-            plan_record = {
-                "plan_id": plan_id,
-                "base_hash": base_hash,
-                "prompt": prompt_text,
-                "understood_summary": resolved["understood_summary"],
-                "operations": resolved["operations"],
-                "impact_level": resolved.get("impact_level", "high"),
-                "impact_reasons": resolved.get("impact_reasons", []),
-                "affected_stations": resolved.get("affected_stations", []),
-                "message": resolved["message"],
-            }
-            detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
-            detail["pending_plan"] = plan_record
-            detail.pop("pending_intent", None)
-            _write(sidecar_path, detail)
-            _append_message(project_id, conversation_id, "user", prompt_text)
-            _append_message(
-                project_id,
-                conversation_id,
-                "assistant",
-                f"【待确认执行计划】{resolved['understood_summary']}（{resolved['message']}）",
-                extra={"kind": "confirm_plan", **plan_record, "llm_status": resolved.get("llm_status")},
-            )
-            return {"kind": "confirm_plan", **plan_record, "llm_status": resolved.get("llm_status")}
-
-        if resolved["status"] == "clarify":
-            prompt_text = str(operation.get("prompt") or operation.get("kind") or "请求")
-            if resolved.get("pending_intent") is not None:
-                detail = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
-                detail["pending_intent"] = resolved["pending_intent"]
-                _write(sidecar_path, detail)
-            clarify_payload = {
-                "kind": "clarify",
-                "message": resolved["message"],
-                "understood_summary": resolved.get("understood_summary", ""),
-                "questions": resolved.get("questions", []),
-                "ambiguities": resolved.get("ambiguities", []),
-                "missing_slots": resolved.get("missing_slots", []),
-                "unmapped_clauses": resolved.get("unmapped_clauses", []),
-                "candidates": resolved.get("candidates", []),
-                "unresolved": resolved.get("unresolved", []),
-                "llm_status": resolved.get("llm_status"),
-            }
-            _append_message(project_id, conversation_id, "user", prompt_text)
-            _append_message(
-                project_id,
-                conversation_id,
-                "assistant",
-                resolved["message"],
-                extra={
-                    "kind": "clarify",
-                    "understood_summary": clarify_payload["understood_summary"],
-                    "questions": clarify_payload["questions"],
-                    "unmapped_clauses": clarify_payload["unmapped_clauses"],
-                    "candidates": clarify_payload["candidates"],
-                    "unresolved": clarify_payload["unresolved"],
-                    "llm_status": clarify_payload["llm_status"],
-                },
-            )
-            return clarify_payload
-
-        # 已进入确定提案阶段：清空挂起的澄清/待确认状态
-        detail_clear = _read(sidecar_path, {"scope": conv.get("scope", "project"), "status": "open", "drafts": []})
-        if "pending_plan" in detail_clear or "pending_intent" in detail_clear:
-            detail_clear.pop("pending_plan", None)
-            detail_clear.pop("pending_intent", None)
-            _write(sidecar_path, detail_clear)
-
-        effective_op = resolved["operation"]
-        candidate = _candidate(project_id, files, effective_op)
-        preview = _preview(candidate)
-        if preview is None:
-            raise SpecError("候选规格为空")
-        graph_diff = _compute_graph_diff(files, candidate, preview)
-        proposal_id = uuid.uuid4().hex
-        record = {
-            "proposal_id": proposal_id,
-            "project_id": project_id,
-            "conversation_id": conversation_id,
-            "base_hash": base_hash,
-            "candidate_hash": preview["spec_hash"],
-            "operation": effective_op,
-            "files": candidate,
-            "diff": _diff(files, candidate),
-            "graph_diff": graph_diff,
-            "partial": resolved["status"] == "partial",
-            "unresolved": resolved.get("unresolved", []),
-            "llm_status": resolved.get("llm_status"),
-            "created_at": station_workspace._now(),
-            "state": "draft",
-        }
-        _write(root / "proposals" / f"{proposal_id}.json", record)
-        sidecar = root / "conversations" / f"{conversation_id}.json"
-        detail = _read(sidecar, {"scope": "project", "status": "open", "drafts": []})
-        detail.setdefault("drafts", []).append(proposal_id)
-        _write(sidecar, detail)
-        _append_message(
-            project_id,
-            conversation_id,
-            "user",
-            str(operation.get("prompt", effective_op.get("kind", "step"))),
-        )
-        _append_message(
-            project_id,
-            conversation_id,
-            "assistant",
-            "部分确定变更已生成草案，尚有未决项待确认" if record["partial"] else "候选变更已生成，等待审查应用",
-            proposal_id,
-            extra={
-                "kind": "proposal",
-                "graph_diff": graph_diff,
-                **({"unresolved": record["unresolved"]} if record["unresolved"] else {}),
-            },
-        )
-        return {**record, "preview": preview}
 
 
-def proposal(project_id: str, conversation_id: str, proposal_id: str) -> dict[str, Any]:
-    root = _root(project_id)
-    if not _ID.fullmatch(proposal_id):
-        raise SpecError("提案不存在")
-    record = _read(root / "proposals" / f"{proposal_id}.json")
-    if not record or record.get("conversation_id") != conversation_id or record.get("project_id") != project_id:
-        raise SpecError("提案不属于该项目或对话")
-    return record
 
 
-def proposals(project_id: str, conversation_id: str) -> list[dict[str, Any]]:
-    root = _root(project_id)
-    conversation(project_id, conversation_id)
-    items: list[dict[str, Any]] = []
-    for path in (root / "proposals").glob("*.json"):
-        rec = _read(path)
-        if rec and rec.get("conversation_id") == conversation_id and rec.get("project_id") == project_id:
-            items.append({k: v for k, v in rec.items() if k != "files"})
-    items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
-    return items
 
 
-def discard_proposal(project_id: str, conversation_id: str, proposal_id: str) -> dict[str, Any]:
-    with _project_lock(project_id):
-        root = _root(project_id)
-        record = proposal(project_id, conversation_id, proposal_id)
-        if record["state"] == "applied":
-            raise SpecError("已应用的提案不能关闭或丢弃")
-        record["state"] = "discarded"
-        record["discarded_at"] = station_workspace._now()
-        _write(root / "proposals" / f"{proposal_id}.json", record)
-        sidecar_path = root / "conversations" / f"{conversation_id}.json"
-        sidecar = _read(sidecar_path, {"scope": "project", "status": "open", "drafts": []})
-        sidecar["drafts"] = [pid for pid in (sidecar.get("drafts") or []) if pid != proposal_id]
-        _write(sidecar_path, sidecar)
-        return {"proposal_id": proposal_id, "state": "discarded"}
 
 
-def _compute_conflict_details(
-    base_files: dict[str, str],
-    current_files: dict[str, str],
-    proposal_files: dict[str, str],
-) -> list[dict[str, Any]]:
-    """Identify field/step/link-level overlaps and differences between current and proposal."""
-    b_cell, b_st = _parsed_cell_and_stations(base_files)
-    c_cell, c_st = _parsed_cell_and_stations(current_files)
-    p_cell, p_st = _parsed_cell_and_stations(proposal_files)
-    details: list[dict[str, Any]] = []
-
-    for sid in sorted(set(b_st) | set(c_st) | set(p_st)):
-        bs = {s["step"]: s for s in ((b_st.get(sid) or {}).get("steps") or [])}
-        cs = {s["step"]: s for s in ((c_st.get(sid) or {}).get("steps") or [])}
-        ps = {s["step"]: s for s in ((p_st.get(sid) or {}).get("steps") or [])}
-        for sno in sorted(set(bs) | set(cs) | set(ps)):
-            b_step, c_step, p_step = bs.get(sno) or {}, cs.get(sno) or {}, ps.get(sno) or {}
-            for field in sorted(set(b_step) | set(c_step) | set(p_step)):
-                bv, cv, pv = b_step.get(field), c_step.get(field), p_step.get(field)
-                if cv != bv and pv != bv:
-                    details.append({
-                        "kind": "step",
-                        "station": sid,
-                        "step": sno,
-                        "field": field,
-                        "collision": cv != pv,
-                        "base_value": bv,
-                        "current_value": cv,
-                        "proposal_value": pv,
-                    })
-
-    bl, cl, pl = b_cell.get("links") or {}, c_cell.get("links") or {}, p_cell.get("links") or {}
-    for lid in sorted(set(bl) | set(cl) | set(pl)):
-        bv, cv, pv = bl.get(lid), cl.get(lid), pl.get(lid)
-        if cv != bv and pv != bv:
-            details.append({
-                "kind": "link",
-                "link_id": lid,
-                "collision": cv != pv,
-                "base_value": bv,
-                "current_value": cv,
-                "proposal_value": pv,
-            })
-    return details
 
 
-def apply(project_id: str, conversation_id: str, proposal_id: str) -> dict[str, Any]:
-    with _project_lock(project_id):
-        root = _root(project_id)
-        record = proposal(project_id, conversation_id, proposal_id)
-        current = _read(root / "head.json", {}).get("spec_hash", "")
-        if record["state"] == "applied":
-            return {"state": "applied", "spec_hash": record["candidate_hash"], "idempotent": True}
-        if record["state"] in {"discarded", "superseded"}:
-            raise SpecError("该提案已关闭或已被重算版本替代，请使用最新草案")
-        if current != record["base_hash"]:
-            before = version(project_id, record["base_hash"])["files"] if record["base_hash"] else {}
-            current_files = _files(root)
-            return {
-                "state": "conflict",
-                "base_hash": record["base_hash"],
-                "current_hash": current,
-                "current_diff": _diff(before, current_files),
-                "proposal_diff": record.get("diff") or _diff(before, record["files"]),
-                "conflict_details": _compute_conflict_details(before, current_files, record["files"]),
-                "proposal_id": proposal_id,
-            }
-        preview = _preview(record["files"])
-        if preview is None or preview["spec_hash"] != record["candidate_hash"]:
-            raise SpecError("提案内容与预检指纹不一致")
-        _version(root, record["files"], str(record["operation"].get("prompt") or "蓝图变更"), current)
-        _write(root / "current.json", record["files"])
-        _write(root / "head.json", {"spec_hash": record["candidate_hash"]})
-        if record["operation"].get("kind")=="simple_transfer":
-            from .blueprint_evidence import remember
-            remember(root,record["candidate_hash"],[{"role":"user","content":record["operation"]["prompt"]}])
-        meta = _read(root / "meta.json", {})
-        meta["object_states"] = _build_object_states(
-            record["files"], str(meta.get("source") or "blank"), meta.get("imported_objects") or [], preview
-        )
-        _write(root / "meta.json", meta)
-        _touch_project_store(project_id)
-        record["state"] = "applied"
-        record["applied_at"] = station_workspace._now()
-        _write(root / "proposals" / f"{proposal_id}.json", record)
-        sidecar_path = root / "conversations" / f"{conversation_id}.json"
-        sidecar = _read(sidecar_path, {"scope": "project", "status": "open", "drafts": []})
-        sidecar["drafts"] = [pid for pid in (sidecar.get("drafts") or []) if pid != proposal_id]
-        _write(sidecar_path, sidecar)
-        _append_message(
-            project_id,
-            conversation_id,
-            "assistant",
-            f"已应用到版本 {record['candidate_hash'][:12]}",
-            proposal_id,
-        )
-        return {"state": "applied", "spec_hash": record["candidate_hash"], "idempotent": False}
 
 
-def _three_way_import_merge(
-    base_files: dict[str, str],
-    current_files: dict[str, str],
-    proposal_files: dict[str, str],
-) -> dict[str, str]:
-    merged = dict(current_files)
-    for fname in sorted(set(base_files) | set(current_files) | set(proposal_files)):
-        b = base_files.get(fname)
-        c = current_files.get(fname)
-        p = proposal_files.get(fname)
-        if p == b:
-            continue
-        if c == b:
-            if p is None:
-                merged.pop(fname, None)
-            else:
-                merged[fname] = p
-        elif c != p and p is not None:
-            merged[fname] = p
-    return merged
 
 
-def rebase(project_id: str, conversation_id: str, proposal_id: str) -> dict[str, Any]:
-    with _project_lock(project_id):
-        root = _root(project_id)
-        old = proposal(project_id, conversation_id, proposal_id)
-        if old["state"] == "applied":
-            raise SpecError("已应用的提案不能重算")
-        if old["state"] in {"discarded", "superseded"}:
-            raise SpecError("该提案已关闭或已被替代")
-        base_hash = old["base_hash"]
-        base_files = version(project_id, base_hash)["files"] if base_hash else {}
-        current = read_project(project_id)
-        current_hash = current["spec_hash"]
-        current_files = current["files"]
-
-        collisions = _compute_conflict_details(base_files, current_files, old["files"])
-        op = old["operation"]
-        if op.get("kind") == "import_files":
-            candidate = _three_way_import_merge(base_files, current_files, op["files"])
-            rebased_op = {**op, "files": candidate}
-        else:
-            rebased_op = op
-            candidate = _candidate(project_id, current_files, rebased_op)
-
-        preview = _preview(candidate)
-        if preview is None:
-            raise SpecError("重算后的候选规格为空")
-
-        new_diff = _diff(current_files, candidate)
-        graph_diff = _compute_graph_diff(current_files, candidate, preview)
-        new_proposal_id = uuid.uuid4().hex
-        rebased_from = {
-            "proposal_id": proposal_id,
-            "base_hash": base_hash,
-            "current_hash": current_hash,
-            "previous_diff": old.get("diff", ""),
-            "new_diff": new_diff,
-            "collisions": collisions,
-        }
-        new_record = {
-            "proposal_id": new_proposal_id,
-            "project_id": project_id,
-            "conversation_id": conversation_id,
-            "base_hash": current_hash,
-            "candidate_hash": preview["spec_hash"],
-            "operation": rebased_op,
-            "files": candidate,
-            "diff": new_diff,
-            "graph_diff": graph_diff,
-            "rebased_from": rebased_from,
-            "created_at": station_workspace._now(),
-            "state": "draft",
-        }
-        _write(root / "proposals" / f"{new_proposal_id}.json", new_record)
-        old["state"] = "superseded"
-        old["superseded_by"] = new_proposal_id
-        _write(root / "proposals" / f"{proposal_id}.json", old)
-
-        sidecar_path = root / "conversations" / f"{conversation_id}.json"
-        detail = _read(sidecar_path, {"scope": "project", "status": "open", "drafts": []})
-        detail["drafts"] = [pid for pid in (detail.get("drafts") or []) if pid != proposal_id] + [new_proposal_id]
-        _write(sidecar_path, detail)
-        _append_message(
-            project_id,
-            conversation_id,
-            "assistant",
-            f"已基于最新版本 {current_hash[:12]} 重算草案，请核对差异后确认应用",
-            new_proposal_id,
-            extra={"kind": "proposal", "graph_diff": graph_diff, "rebased_from": rebased_from},
-        )
-        return {**new_record, "preview": preview}
 
 
 def _persist_replay(root: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -1649,9 +952,9 @@ def _persist_replay(root: Path, record: dict[str, Any]) -> dict[str, Any]:
     return saved
 
 
-def _replay_summary(row: dict) -> dict | None:
+def _replay_summary(row: dict | None) -> dict | None:
     """Only whole-cell traces of a saved version can be selected as evidence."""
-    if row.get("station") or row.get("proposal_id"):
+    if not isinstance(row, dict) or row.get("station") or row.get("proposal_id"):
         return None
     result = row.get("base") if row.get("kind") == "compare" else row
     if not result or result.get("schema") != "af-cell-replay/1" or not result.get("trace"):
@@ -1710,29 +1013,39 @@ def replay(
     proposal_id: str = "",
     scenario_name: str = "",
 ) -> dict[str, Any]:
-    root = _root(project_id)
-    prop = proposal(project_id, conversation_id, proposal_id) if proposal_id else None
-    replay_version = prop.get("base_hash") if prop else _read(root / "head.json", {}).get("spec_hash", "")
-    saved = version(project_id, replay_version) if replay_version else {}
-    pins = saved.get("method_lock")
-    if pins is not None:
-        library.resolve(root, pins)
-    files = prop["files"] if prop else saved.get("files")
-    if not files:
-        raise SpecError("项目尚无可执行工站规格")
-    with tempfile.TemporaryDirectory(prefix="af-cell-replay-") as scratch:
-        ws = Workspace(station_workspace._snapshot(files, Path(scratch)))
-        result = replay_scenario(ws, station, scans) if station else replay_cell(ws, scans)
-    payload = {
-        **result,
-        "kind": "single",
-        "method_lock": pins,
-        "project_id": project_id,
-        "proposal_id": proposal_id,
-        "scenario_name": scenario_name or ("单站回放" if station else "整机协同回放"),
-        "scenario_sha256": hashlib.sha256(json.dumps(scans, sort_keys=True).encode()).hexdigest(),
-    }
-    return _persist_replay(root, payload)
+    with _project_lock(project_id):
+        root = _root(project_id)
+        prop = proposal(project_id, conversation_id, proposal_id) if proposal_id else None
+        replay_version = prop.get("base_hash") if prop else _read(root / "head.json", {}).get("spec_hash", "")
+        saved = version(project_id, replay_version) if replay_version else {}
+        pins = saved.get("method_lock")
+        if pins is not None:
+            library.resolve(root, pins)
+        files = prop["files"] if prop else saved.get("files")
+        if not files:
+            raise SpecError("项目尚无可执行工站规格")
+        with tempfile.TemporaryDirectory(prefix="af-cell-replay-") as scratch:
+            ws = Workspace(station_workspace._snapshot(files, Path(scratch)))
+            use_packml = (
+                True
+                if getattr(replay_mod, "workspace_uses_packml", lambda *_: False)(ws, station)
+                else None
+            )
+            result = (
+                replay_scenario(ws, station, scans, packml=use_packml)
+                if station
+                else replay_cell(ws, scans, packml=use_packml)
+            )
+        payload = {
+            **result,
+            "kind": "single",
+            "method_lock": pins,
+            "project_id": project_id,
+            "proposal_id": proposal_id,
+            "scenario_name": scenario_name or ("单站回放" if station else "整机协同回放"),
+            "scenario_sha256": hashlib.sha256(json.dumps(scans, sort_keys=True).encode()).hexdigest(),
+        }
+        return _persist_replay(root, payload)
 
 
 def _fallback_compare_replays(base_res: dict[str, Any], cand_res: dict[str, Any], station: str = "") -> dict[str, Any]:
@@ -1847,8 +1160,19 @@ def replay_compare(
     with tempfile.TemporaryDirectory(prefix="af-cmp-base-") as bdir, tempfile.TemporaryDirectory(prefix="af-cmp-cand-") as cdir:
         base_ws = Workspace(station_workspace._snapshot(base_files, Path(bdir)))
         cand_ws = Workspace(station_workspace._snapshot(cand_files, Path(cdir)))
-        base_res = replay_scenario(base_ws, station, scans) if station else replay_cell(base_ws, scans)
-        cand_res = replay_scenario(cand_ws, station, scans) if station else replay_cell(cand_ws, scans)
+        packml_checker = getattr(replay_mod, "workspace_uses_packml", lambda *_: False)
+        base_packml = True if packml_checker(base_ws, station) else None
+        cand_packml = True if packml_checker(cand_ws, station) else None
+        base_res = (
+            replay_scenario(base_ws, station, scans, packml=base_packml)
+            if station
+            else replay_cell(base_ws, scans, packml=base_packml)
+        )
+        cand_res = (
+            replay_scenario(cand_ws, station, scans, packml=cand_packml)
+            if station
+            else replay_cell(cand_ws, scans, packml=cand_packml)
+        )
 
     cmp_fn = getattr(replay_mod, "compare_replays", None)
     if callable(cmp_fn):
@@ -1963,12 +1287,13 @@ def _native(root: Path, files: dict[str, str], record: dict[str, Any]) -> None:
     except Exception as exc:  # noqa: BLE001
         record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
     record["finished_at"] = station_workspace._now()
-    for _ in range(10):
-        try:
-            _write(root / "jobs" / record["job_id"] / "job.json", record)
-            break
-        except PermissionError:
-            time.sleep(0.02)
+    with _project_lock(record["project_id"]):
+        for _ in range(10):
+            try:
+                _write(root / "jobs" / record["job_id"] / "job.json", record)
+                break
+            except PermissionError:
+                time.sleep(0.02)
 
 
 def _map_digest(table: dict) -> str:
@@ -1981,6 +1306,22 @@ def saved_monitor_map(project_id: str, job_id: str) -> dict:
     if not table or record.get("state") != "done" or _map_digest(table) != record.get("monitor_map_sha256"):
         raise SpecError("此构建没有可核验的监控映射。", code="monitor_map_unavailable")
     return table
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 def copy_project(project_id: str, spec_hash: str) -> dict:
@@ -2004,7 +1345,20 @@ def copy_project(project_id: str, spec_hash: str) -> dict:
             and _preview(snapshot["files"])["source_sha256"] != snapshot["source_sha256"]
         ):
             raise SpecError("当前驱动或生成器与快照不同，无法创建等价副本")
-        return create_project(name, source="yaml", files=snapshot["files"])
+        copied = create_project(name, source="yaml", files=snapshot["files"])
+        if (root / "hardware_profile.json").is_file():
+            save_hardware_profile(copied["project_id"], _read(root / "hardware_profile.json"))
+        bdir = _bindings_dir(root)
+        if bdir.is_dir():
+            copied_root = _root(copied["project_id"])
+            (_bindings_dir(copied_root)).mkdir(parents=True, exist_ok=True)
+            for item in bdir.iterdir():
+                if item.is_file():
+                    (_bindings_dir(copied_root) / item.name).write_text(
+                        item.read_text(encoding="utf-8"),
+                        encoding="utf-8",
+                    )
+        return copied
 
 
 def release_scope(project_id: str, spec_hash: str, *, preview=None, table=None) -> dict:
@@ -2015,24 +1369,30 @@ def release_scope(project_id: str, spec_hash: str, *, preview=None, table=None) 
     files = ver["files"]
     preview = preview or _preview(files)
     ws = Workspace.from_files(files)
+    profile = ws.effective_profile()
     blockers = _release_blockers(preview)
-    if not ws.cell.profile.get("cpu_type_id") or ws.cell.profile.get("tia_version")!="V19":
+    if not profile.get("cpu_type_id") or profile.get("tia_version") != "V19":
         blockers.append("请先在逻辑蓝图中核对 V19 离线工程 CPU 型号与固件版本")
     if ver.get("source_sha256") and ver["source_sha256"] != preview["source_sha256"]:
         blockers.append("源码已变化，请重新核对驱动和生成器")
     if ver.get("method_lock") is not None:
         from .method_cases import blockers as method_blockers
         blockers.extend(method_blockers(ws,library.resolve(root, ver["method_lock"])))
+    hw_fit = check_project_hardware_fit(project_id, ws)
+    for finding in hw_fit["findings"]:
+        if finding.get("severity") == "error":
+            blockers.append(f"硬件适配门禁阻塞 [{finding['code']}]: {finding['message']}")
     review = {
         "project_id": project_id,
         "spec_hash": spec_hash,
         "head": _read(root / "head.json", {}).get("spec_hash"),
         "source": preview["source_sha256"],
-        "target": ws.cell.profile,
+        "target": profile,
         "generator": preview.get("generator", "legacy"),
         "map_digest": _map_digest(table if table is not None else map_for_files(files)),
         "drivers": {k: v for k, v in preview["manifest"]["files"].items() if "/02_lib_" in k},
         "methods": ver.get("method_lock"),
+        "hardware_fit": hw_fit,
         **({"coordination": preview["manifest"]["coordination"]} if ws.coordination else {}),
         "unbound": sorted(k for k, v in ws.cell.signals.items() if not v.address.strip()),
         "blockers": blockers,
@@ -2093,7 +1453,7 @@ def start_native(
             "spec_hash": spec_hash,
             "version_label": ver.get("label", ""),
             "method_lock": ver.get("method_lock"),
-            "target_profile": ws_obj.cell.profile,
+            "target_profile": ws_obj.effective_profile(),
             "driver_hashes": {
                 path: digest
                 for path, digest in preview_info["manifest"]["files"].items()
@@ -2135,36 +1495,38 @@ def _annotate_job(root: Path, record: dict[str, Any], current_head: str) -> dict
 
 
 def job(project_id: str, job_id: str) -> dict[str, Any]:
-    root = _root(project_id)
-    if not _ID.fullmatch(job_id):
-        raise SpecError("构建任务不存在")
-    job_file = root / "jobs" / job_id / "job.json"
-    record = _read(job_file)
-    if not record or record.get("project_id") != project_id:
-        raise SpecError("构建任务不属于该项目")
-    if record["state"] == "running":
-        fut = _native_futures.get(job_id)
-        if fut is not None and fut.done():
-            exc = fut.exception()
-            if exc is not None:
-                record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
+    with _project_lock(project_id):
+        root = _root(project_id)
+        if not _ID.fullmatch(job_id):
+            raise SpecError("构建任务不存在")
+        job_file = root / "jobs" / job_id / "job.json"
+        record = _read(job_file)
+        if not record or record.get("project_id") != project_id:
+            raise SpecError("构建任务不属于该项目")
+        if record["state"] == "running":
+            fut = _native_futures.get(job_id)
+            if fut is not None and fut.done():
+                exc = fut.exception()
+                if exc is not None:
+                    record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
+                    _write(job_file, record)
+                else:
+                    record = _read(job_file, record)
+            elif record.get("owner_pid") != os.getpid():
+                record.update(state="failed", error="网关重启中断了任务，请重新构建")
                 _write(job_file, record)
-            else:
-                record = _read(job_file, record)
-        elif record.get("owner_pid") != os.getpid():
-            record.update(state="failed", error="网关重启中断了任务，请重新构建")
-            _write(job_file, record)
-    current_head = _read(root / "head.json", {}).get("spec_hash", "")
-    return _annotate_job(root, record, current_head)
+        current_head = _read(root / "head.json", {}).get("spec_hash", "")
+        return _annotate_job(root, record, current_head)
 
 
 def jobs(project_id: str) -> list[dict[str, Any]]:
-    root = _root(project_id)
-    return sorted(
-        (job(project_id, path.parent.name) for path in (root / "jobs").glob("*/job.json")),
-        key=lambda item: item["created_at"],
-        reverse=True,
-    )
+    with _project_lock(project_id):
+        root = _root(project_id)
+        return sorted(
+            (job(project_id, path.parent.name) for path in (root / "jobs").glob("*/job.json")),
+            key=lambda item: item["created_at"],
+            reverse=True,
+        )
 
 
 def archive(project_id: str, job_id: str) -> Path:
@@ -2177,18 +1539,93 @@ def archive(project_id: str, job_id: str) -> Path:
     owned = (_native_output(project_id, job_id).resolve(), (_root(project_id) / "jobs" / job_id).resolve())
     if not any(path.is_relative_to(folder) for folder in owned) or not path.is_file():
         raise SpecError("归档不属于该任务")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != receipt.get("archive_sha256"):
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != receipt.get("archive_sha256"):
         raise SpecError("归档文件校验失败")
     return path
 
 
+def _canvas_tag_io_entries(project_id: str) -> list[dict[str, Any]]:
+    """Convert %I/%Q physical tags from `canvas.tags` into Step 3 `io_entries`."""
+    from gateway.app.services.plc import blueprint_docs
+
+    proj = project_store.get_project(project_id)
+    tags = ((proj or {}).get("canvas") or {}).get("tags")
+    if not isinstance(tags, dict) or not tags:
+        return []
+    entries: list[dict[str, Any]] = []
+    for idx, (key, raw) in enumerate(sorted(tags.items()), 1):
+        if isinstance(raw, str):
+            raw_addr = raw.strip()
+            tname = str(key).strip()
+            dtype = ""
+            comment = ""
+            station_hint = ""
+            source_file = "tia_xml_tags"
+        elif isinstance(raw, dict):
+            raw_addr = str(raw.get("logical_address") or raw.get("address") or raw.get("addr") or "").strip()
+            tname = str(raw.get("name") or raw.get("tag_name") or key).strip()
+            dtype = str(raw.get("data_type") or raw.get("type") or raw.get("DataTypeName") or "").strip()
+            comment = str(raw.get("comment") or raw.get("label") or "").strip()
+            station_hint = str(raw.get("station_hint") or raw.get("station") or "").strip()
+            source_file = str(raw.get("source_file") or "tia_xml_tags").strip() or "tia_xml_tags"
+        else:
+            continue
+        if not raw_addr or not tname:
+            continue
+        upper_addr = raw_addr.upper().replace(" ", "")
+        if upper_addr in {"%I*", "%Q*"}:
+            norm_addr, direction, width = upper_addr, upper_addr[1], "*"
+        else:
+            normed = blueprint_docs._normalize_io_address(raw_addr)
+            if normed is None:
+                continue
+            norm_addr, direction, width = normed
+        canon_dtype = blueprint_docs._canon_type(dtype) or blueprint_docs._infer_type_from_addr(width)
+        entries.append({
+            "id": f"tia_tag_{idx}_{tname}",
+            "name": tname,
+            "logical_address": norm_addr,
+            "dir": direction,
+            "data_type": canon_dtype,
+            "comment": comment,
+            "station_hint": station_hint,
+            "source_file": source_file,
+            "source_row": idx,
+        })
+    return entries
+
+
+def _project_facts(project_id: str) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_docs
+
+    facts = dict(blueprint_docs.get_facts(project_id))
+    tag_entries = _canvas_tag_io_entries(project_id)
+    if tag_entries:
+        existing_entries = list(facts.get("io_entries") or [])
+        seen = {
+            (str(e.get("logical_address") or "").upper(), str(e.get("name") or "").casefold())
+            for e in existing_entries
+        }
+        for item in tag_entries:
+            key = (str(item["logical_address"]).upper(), str(item["name"]).casefold())
+            if key not in seen:
+                existing_entries.append(item)
+                seen.add(key)
+        facts["io_entries"] = existing_entries
+    return facts
+
+
 def get_io_bindings(project_id: str, *, use_llm: bool = False) -> dict[str, Any]:
-    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder
+    from gateway.app.services.plc import blueprint_io_binder
 
     with _project_lock(project_id):
         root = _root(project_id)
         files = _files(root)
-        facts = blueprint_docs.get_facts(project_id)
+        facts = _project_facts(project_id)
         if not files:
             return {
                 "summary": {"total": 0, "bound": 0, "pending": 0, "suggested_high": 0, "conflicts": 0},
@@ -2197,6 +1634,10 @@ def get_io_bindings(project_id: str, *, use_llm: bool = False) -> dict[str, Any]
                 "host_comm": facts.get("host_comm") or [],
                 "db_blocks": facts.get("db_blocks") or [],
                 "collisions": facts.get("collisions") or [],
+                "host_status": {},
+                "host_cmds": {},
+                "params": {},
+                "external_dbs": {},
             }
         ws = Workspace.from_files(files)
         view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=use_llm)
@@ -2218,18 +1659,21 @@ def auto_bind_io_to_project(
     *,
     use_llm: bool = True,
     label: str = "自动 IO 绑定",
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
 ) -> dict[str, Any]:
     """IO 表解析后自动绑定，不需要人再点推荐和采纳。
 
     只绑拿得准的：规则里的高置信匹配（符号名一致）和 AI 语义推荐。仍然一对一、方向和数据类型兼容，
     已经绑过的不动；剩下的留给人在第 ③ 步处理。
     """
-    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder
+    from gateway.app.services.plc import blueprint_io_binder
 
     with _project_lock(project_id):
         root = _root(project_id)
         files = _files(root)
-        facts = blueprint_docs.get_facts(project_id)
+        facts = _project_facts(project_id)
         current = _read(root / "head.json", {}).get("spec_hash", "")
         meta = _read(root / "meta.json", {})
         if not files:
@@ -2255,7 +1699,15 @@ def auto_bind_io_to_project(
             for row, suggestion in picks
         ]
         updated = blueprint_io_binder.apply_io_bindings(files, bindings, facts)
-        new_hash, preview = _commit_project_files(project_id, root, updated, label)
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            updated,
+            label,
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
 
         items = {
             row["signal"]: {
@@ -2307,21 +1759,234 @@ def _commit_project_files(
     root: Path,
     updated_files: dict[str, str],
     label: str,
+    *,
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
 ) -> tuple[str, dict[str, Any]]:
     current = _read(root / "head.json", {}).get("spec_hash", "")
+    old_files = _files(root)
     preview = _preview(updated_files)
     if preview is None:
         raise SpecError("更新后的项目规格预检失败")
+    safety_ticket: dict[str, Any] | None = None
+    if old_files and "cell.yaml" in old_files:
+        from gateway.app.services.plc import proposal_engine, semantic_diff
+
+        graph_diff = proposal_engine._compute_graph_diff(old_files, updated_files, preview)
+        risk_assessment = semantic_diff.classify_graph_diff(old_files, updated_files, graph_diff)
+        if risk_assessment.get("requires_second_confirmation"):
+            if not confirm_safety:
+                reasons = risk_assessment.get("reasons") or []
+                raise SpecError(
+                    "该变更属于 SAFETY_CRITICAL 安全关键变更，需人工显式二次确认（confirm_safety=true）后方可提交。",
+                    code="safety_confirmation_required",
+                    diagnostics=[
+                        {
+                            "code": "safety_confirmation_required",
+                            "message": str(r.get("message") or "安全关键变更需二次确认"),
+                        }
+                        for r in reasons
+                    ]
+                    or [{"code": "safety_confirmation_required", "message": "安全关键变更需二次确认"}],
+                )
+            safety_ticket = semantic_diff.build_safety_audit_ticket(
+                project_id,
+                "direct_commit",
+                current,
+                preview["spec_hash"],
+                risk_assessment,
+                confirmed_by=confirmed_by,
+                reason=safety_ack_reason,
+            )
     new_hash = _version(root, updated_files, label, current)
     _write(root / "current.json", updated_files)
     _write(root / "head.json", {"spec_hash": new_hash})
+    if safety_ticket is not None:
+        audit_path = root / "audit" / "safety_confirmations.jsonl"
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with audit_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(safety_ticket, ensure_ascii=False) + "\n")
     meta = _read(root / "meta.json", {})
     meta["object_states"] = _build_object_states(
-        updated_files, str(meta.get("source") or "blank"), meta.get("imported_objects") or [], preview
+        updated_files,
+        str(meta.get("source") or "blank"),
+        meta.get("imported_objects") or [],
+        preview,
+        _canvas_blocks_map(project_id),
+        meta.get("converted_objects"),
     )
     _write(root / "meta.json", meta)
     _touch_project_store(project_id)
     return new_hash, preview
+
+
+def convert_imported_object_to_station(
+    project_id: str,
+    block_name: str,
+    *,
+    station_name: str = "",
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
+) -> dict[str, Any]:
+    """Materialize an imported TIA block into an editable AF station skeleton."""
+    from gateway.app.services.plc import blueprint_synthesizer
+    from plc_engine.af.station.spec import RESERVED, SCL_TYPES, check_identifier
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        meta = _read(root / "meta.json", {})
+        blocks = _canvas_blocks_map(project_id)
+        imported = list(meta.get("imported_objects") or [])
+        if block_name not in blocks and block_name not in imported:
+            raise SpecError(f"导入对象 {block_name} 不存在", code="not_found")
+        blk_meta = blocks.get(block_name) if isinstance(blocks.get(block_name), dict) else {}
+
+        converted = dict(meta.get("converted_objects") or {})
+        files = dict(_files(root))
+        if block_name in converted and files:
+            existing_sid = converted[block_name]
+            try:
+                ws_chk = Workspace.from_files(files)
+                if existing_sid in ws_chk.stations:
+                    return {
+                        "project": read_project(project_id),
+                        "station": existing_sid,
+                        "block_name": block_name,
+                        "spec_hash": _read(root / "head.json", {}).get("spec_hash", ""),
+                        "already_converted": True,
+                    }
+            except SpecError:
+                pass
+
+        if not files:
+            files = {
+                "af-driver-registry.yaml": blueprint_synthesizer.default_registry_text(),
+                "cell.yaml": yaml.safe_dump(
+                    {
+                        "schema": "cell/1",
+                        "af_version": "3.0",
+                        "name": f"AF_{uuid.uuid4().hex[:8]}",
+                        "title": str(meta.get("name") or block_name),
+                        "profile": {"tia_version": "V19"},
+                        "stations": {},
+                        "components": {},
+                        "problems": {},
+                        "signals": {},
+                        "host": {"status": {}, "fault_rule": "any"},
+                        "links": {},
+                        "handshakes": {},
+                    },
+                    allow_unicode=True,
+                    sort_keys=False,
+                ),
+            }
+
+        cell = yaml.safe_load(files["cell.yaml"])
+        stations_tbl = cell.setdefault("stations", {})
+        num = max([int(k) for k in stations_tbl if isinstance(k, int) or str(k).isdigit()] or [0]) + 1
+        sid = f"ST{num:02d}"
+        while f"stations/{sid}.yaml" in files:
+            num += 1
+            sid = f"ST{num:02d}"
+        clean_st_name = (station_name or block_name).strip()[:60] or sid
+        stations_tbl[num] = clean_st_name
+
+        # Map simple Input/Output interface members to optional AF ports when valid
+        ports: dict[str, dict[str, str]] = {}
+        iface = blk_meta.get("interface") if isinstance(blk_meta.get("interface"), dict) else {}
+        for sec, direction in (("Input", "in"), ("Output", "out")):
+            for member in iface.get(sec) or []:
+                if not isinstance(member, dict):
+                    continue
+                pname = str(member.get("name") or "").strip()
+                ptype = str(member.get("data_type") or "Bool").strip()
+                if not pname or ptype not in SCL_TYPES or pname in RESERVED:
+                    continue
+                try:
+                    check_identifier(pname, f"{sid} 端口 {pname}", station=sid)
+                except SpecError:
+                    continue
+                if pname not in ports:
+                    ports[pname] = {"direction": direction, "type": ptype, "label": pname}
+
+        networks = [n for n in (blk_meta.get("networks") or []) if isinstance(n, dict)]
+        steps: list[dict[str, Any]] = [
+            {"step": 0, "name": "待命", "when": [{"if": "Host.Start", "goto": 10}]},
+        ]
+        if networks:
+            for idx, net in enumerate(networks[:20]):
+                sno = (idx + 1) * 10
+                nxt = (idx + 2) * 10 if idx + 1 < min(len(networks), 20) else 0
+                net_title = str(net.get("title") or f"{block_name} 网络 {idx + 1}")[:60]
+                steps.append({
+                    "step": sno,
+                    "name": net_title,
+                    "requirement": f"TIA 导入块 {block_name}: {net_title}",
+                    "next": nxt,
+                })
+        else:
+            steps.append({
+                "step": 10,
+                "name": f"执行 {clean_st_name}",
+                "requirement": f"从 TIA 块 {block_name} 转换的可编辑工站骨架",
+                "next": 0,
+            })
+        steps.append({
+            "step": 999,
+            "name": "故障等待复位",
+            "no_guard": True,
+            "when": [{"if": "Host.Reset AND NOT Alarm.Active", "goto": 0}],
+        })
+
+        station_doc: dict[str, Any] = {
+            "schema": "station/1",
+            "station": sid,
+            "number": num,
+            "name": clean_st_name,
+            "initial_step": 0,
+            "fault_step": 999,
+            **({"ports": ports} if ports else {}),
+            "steps": steps,
+        }
+        updated_files = {
+            **files,
+            "cell.yaml": yaml.safe_dump(cell, allow_unicode=True, sort_keys=False),
+            f"stations/{sid}.yaml": yaml.safe_dump(station_doc, allow_unicode=True, sort_keys=False),
+        }
+
+        meta_pre = _read(root / "meta.json", {})
+        converted[block_name] = sid
+        meta_pre["converted_objects"] = converted
+        _write(root / "meta.json", meta_pre)
+
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            updated_files,
+            f"转换导入块 {block_name} 为工站 {sid}",
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
+        meta_after = _read(root / "meta.json", {})
+        remaining_unrestored = [
+            obj["name"]
+            for obj in (meta_after.get("object_states") or [])
+            if not obj.get("restored") and obj.get("kind") != "interface"
+        ]
+        meta_after["pending_relations"] = (
+            [f"未还原的 TIA 对象: {', '.join(remaining_unrestored)}"] if remaining_unrestored else []
+        )
+        _write(root / "meta.json", meta_after)
+        return {
+            "project": read_project(project_id),
+            "station": sid,
+            "block_name": block_name,
+            "spec_hash": new_hash,
+            "manifest": preview["manifest"],
+        }
 
 
 def apply_io_bindings_to_project(
@@ -2330,22 +1995,33 @@ def apply_io_bindings_to_project(
     *,
     allow_manual: bool = False,
     label: str = "应用实体 IO 绑定",
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
 ) -> dict[str, Any]:
-    from gateway.app.services.plc import blueprint_docs, blueprint_io_binder
+    from gateway.app.services.plc import blueprint_io_binder
 
     with _project_lock(project_id):
         root = _root(project_id)
         files = _files(root)
-        facts = blueprint_docs.get_facts(project_id)
+        facts = _project_facts(project_id)
         updated = blueprint_io_binder.apply_io_bindings(files, bindings, facts, allow_manual=allow_manual)
-        new_hash, preview = _commit_project_files(project_id, root, updated, label)
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            updated,
+            label,
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
         ws = Workspace.from_files(updated)
         view = blueprint_io_binder.build_io_binding_view(ws, facts, use_llm=False)
         return {
             "spec_hash": new_hash,
             "manifest": preview["manifest"],
-            "scl": preview["scl"],
-            "io_binding": preview["manifest"]["io_binding"],
+            "scl": preview.get("scl") or preview.get("st") or {},
+            "io_binding": (preview.get("manifest") or {}).get("io_binding"),
             "binding_view": _annotate_auto_bindings(view, _read(root / "meta.json", {})),
         }
 
@@ -2355,6 +2031,9 @@ def apply_host_comm_to_project(
     items: list[dict[str, Any]],
     *,
     label: str = "同步上位机通信表",
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
 ) -> dict[str, Any]:
     from gateway.app.services.plc import blueprint_io_binder
 
@@ -2362,11 +2041,55 @@ def apply_host_comm_to_project(
         root = _root(project_id)
         files = _files(root)
         updated = blueprint_io_binder.apply_host_comm_to_cell(files, items)
-        new_hash, preview = _commit_project_files(project_id, root, updated, label)
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            updated,
+            label,
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
         return {
             "spec_hash": new_hash,
             "manifest": preview["manifest"],
-            "scl": preview["scl"],
+            "scl": preview.get("scl") or preview.get("st") or {},
+            "project": preview["project"],
+        }
+
+
+def bind_db_blocks_to_project(
+    project_id: str,
+    db_blocks: list[dict[str, Any]] | None = None,
+    *,
+    label: str = "绑定外部数据块",
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
+) -> dict[str, Any]:
+    from gateway.app.services.plc import blueprint_io_binder
+
+    with _project_lock(project_id):
+        root = _root(project_id)
+        files = _files(root)
+        facts = _project_facts(project_id)
+        blocks = list(db_blocks) if db_blocks else list(facts.get("db_blocks") or [])
+        updated = blueprint_io_binder.bind_db_blocks_to_cell(files, blocks)
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            updated,
+            label,
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
+        cell_doc = yaml.safe_load(updated.get("cell.yaml", "")) or {}
+        return {
+            "spec_hash": new_hash,
+            "external_dbs": cell_doc.get("external_dbs") or {},
+            "manifest": preview["manifest"],
+            "scl": preview.get("scl") or preview.get("st") or {},
             "project": preview["project"],
         }
 
@@ -2387,6 +2110,8 @@ def intake_turn(
     message: str,
     *,
     selected_options: dict[str, str] | None = None,
+    use_llm: bool = True,
+    require_llm: bool = True,
 ) -> dict[str, Any]:
     from gateway.app.services.plc import blueprint_docs, blueprint_intake
 
@@ -2401,6 +2126,8 @@ def intake_turn(
             selected_options=selected_options,
             facts=facts,
             project_name=str(meta.get("name") or project_id),
+            use_llm=use_llm,
+            require_llm=require_llm,
         )
 
 
@@ -2415,17 +2142,77 @@ def reset_intake(project_id: str) -> dict[str, Any]:
         }
 
 
-def acknowledge_assumptions(project_id: str, ids: list[str] | None = None) -> dict[str, Any]:
+def acknowledge_assumptions(
+    project_id: str,
+    ids: list[str] | None = None,
+    *,
+    status: str = "confirmed",
+    updates: dict[str, Any] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    value: Any = None,
+) -> dict[str, Any]:
+    if status not in {"confirmed", "rejected"}:
+        raise SpecError("假设确认状态必须是 confirmed 或 rejected")
     with _project_lock(project_id):
         root = _root(project_id)
         meta = _read(root / "meta.json", {})
         assumptions = list(meta.get("assumptions") or [])
-        target_ids = {str(i) for i in (ids or []) if str(i).strip()}
+        item_map: dict[str, dict[str, Any]] = {}
+        for entry in items or []:
+            if isinstance(entry, dict) and entry.get("id") is not None:
+                item_map[str(entry["id"])] = entry
+        for k, v in (updates or {}).items():
+            sid = str(k)
+            if isinstance(v, dict) and ("status" in v or "value" in v):
+                item_map[sid] = {"id": sid, **v}
+            else:
+                item_map[sid] = {"id": sid, "status": status, "value": v}
+
+        target_ids = {str(i) for i in (ids or []) if str(i).strip()} | set(item_map.keys())
+        acked_ids: list[str] = []
+        rejected_ids: list[str] = []
+        updated_values: dict[str, Any] = {}
         for item in assumptions:
-            if isinstance(item, dict) and (not target_ids or str(item.get("id")) in target_ids):
-                item["confirmed"] = True
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("id") or "")
+            if target_ids and aid not in target_ids:
+                continue
+            override = item_map.get(aid) or {}
+            item_status = str(override.get("status") or status)
+            if item_status not in {"confirmed", "rejected"}:
+                raise SpecError("假设确认状态必须是 confirmed 或 rejected")
+            item["status"] = item_status
+            item["confirmed"] = item_status == "confirmed"
+            if "value" in override and override["value"] is not None:
+                item["value"] = override["value"]
+                updated_values[aid] = override["value"]
+            elif value is not None and len(target_ids) == 1 and aid in target_ids:
+                item["value"] = value
+                updated_values[aid] = value
+            if aid:
+                (acked_ids if item["confirmed"] else rejected_ids).append(aid)
+
         meta["assumptions"] = assumptions
         _write(root / "meta.json", meta)
+        audit_path = root / "audit" / "assumptions_ack.jsonl"
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with audit_path.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "project_id": project_id,
+                        "status": status,
+                        "acked_ids": acked_ids,
+                        "rejected_ids": rejected_ids,
+                        "updated_values": updated_values,
+                        "requested_ids": sorted(target_ids),
+                        "acknowledged_at": station_workspace._now(),
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
         return {"assumptions": assumptions}
 
 
@@ -2460,6 +2247,39 @@ def analyze_blueprint(
         )
 
 
+def _sync_host_comm_after_compile(files: dict[str, str], facts: dict[str, Any]) -> dict[str, str]:
+    """Sync non-conflicting host_comm entries from parsed docs into compiled workspace files."""
+    from gateway.app.services.plc import blueprint_io_binder
+
+    host_items = [
+        item
+        for item in (facts or {}).get("host_comm", [])
+        if isinstance(item, dict)
+        and str(item.get("direction") or "").lower() in {"param", "status", "cmd"}
+        and str(item.get("field_name") or "").strip()
+    ]
+    if not host_items:
+        return files
+    try:
+        return blueprint_io_binder.apply_host_comm_to_cell(files, host_items)
+    except Exception:  # noqa: BLE001
+        return files
+
+
+def _remember_session_turns(root: Path, spec_hash: str, intake_session: dict[str, Any], prompt: str = "") -> None:
+    from .blueprint_evidence import remember
+
+    turns = (
+        intake_session.get("source_turns")
+        or intake_session.get("turns")
+        or intake_session.get("messages")
+        or ([{"role": "user", "content": prompt}] if prompt else [])
+    )
+    if not turns and intake_session.get("combined_prompt"):
+        turns = [{"role": "user", "content": str(intake_session["combined_prompt"])}]
+    remember(root, spec_hash, turns)
+
+
 def generate_blueprint(
     project_id: str,
     prompt: str,
@@ -2473,18 +2293,99 @@ def generate_blueprint(
     allow_partial_intake: bool = False,
     assumptions: list[dict[str, Any]] | None = None,
     label: str = "自然语言生成蓝图",
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
 ) -> dict[str, Any]:
     """Stage 2: Synthesize, self-heal, optionally auto-bind IO, verify AF V3.0, and commit blueprint."""
-    from gateway.app.services.plc import blueprint_docs, blueprint_intake, blueprint_synthesizer, flow_template_service
-
-    if require_llm and blueprint_nl.llm_settings() is None and plan_override is None:
-        raise SpecError("生成工艺蓝图前请先配置 LLM（DEEPSEEK_API_KEY 或 PLC_LLM_*）。")
+    from gateway.app.services.plc import (
+        blueprint_intake,
+        blueprint_synthesizer,
+        craft_draft,
+        flow_template_service,
+    )
 
     with _project_lock(project_id):
         root = _root(project_id)
         meta = _read(root / "meta.json", {})
-        facts = blueprint_docs.get_facts(project_id)
+        facts = _project_facts(project_id)
         intake_session = blueprint_intake.get_intake_session(project_id, root)
+        spec_obj = intake_session.get("spec") or {}
+        has_craft_override = bool(spec_obj.get("craft_draft_override"))
+
+        if has_craft_override and plan_override is None:
+            draft = intake_session.get("craft_draft") or {}
+            registry_text = blueprint_synthesizer.default_registry_text()
+            try:
+                files = craft_draft.compile_draft_to_workspace_files(
+                    str(meta.get("name") or project_id),
+                    draft,
+                    registry_text,
+                )
+            except ValueError as exc:
+                raise SpecError(str(exc), code="draft_incomplete") from exc
+            files = _sync_host_comm_after_compile(files, facts)
+            effective_assumptions = assumptions if assumptions is not None else (intake_session.get("assumptions") or [])
+            new_hash, preview = _commit_project_files(
+                project_id,
+                root,
+                files,
+                label,
+                confirm_safety=confirm_safety,
+                safety_ack_reason=safety_ack_reason,
+                confirmed_by=confirmed_by,
+            )
+            _remember_session_turns(root, new_hash, intake_session, prompt)
+            if effective_assumptions:
+                meta_curr = _read(root / "meta.json", {})
+                meta_curr["assumptions"] = effective_assumptions
+                _write(root / "meta.json", meta_curr)
+            auto_bound: list[dict[str, Any]] = []
+            auto_binding: dict[str, Any] | None = None
+            if auto_bind_io and facts.get("io_entries"):
+                auto_binding = auto_bind_io_to_project(
+                    project_id,
+                    use_llm=use_llm,
+                    label="自动 IO 绑定",
+                    confirm_safety=confirm_safety,
+                    safety_ack_reason=safety_ack_reason,
+                    confirmed_by=confirmed_by,
+                )
+                if auto_binding["applied"]:
+                    auto_bound = [dict(item) for item in auto_binding["applied"]]
+                    new_hash = auto_binding["spec_hash"]
+                    preview = _preview(_files(root)) or preview
+            meta_after = _read(root / "meta.json", {})
+            return {
+                "spec_hash": new_hash,
+                "manifest": preview["manifest"],
+                "scl": preview.get("scl") or preview.get("st") or {},
+                "project": preview["project"],
+                "files": _files(root),
+                "object_states": meta_after.get("object_states") or {},
+                "io_binding": preview["manifest"].get("io_binding") or {},
+                "binding_view": auto_binding["binding_view"] if auto_binding else None,
+                "analysis": None,
+                "assumptions": meta_after.get("assumptions") or [],
+                "repair_rounds": 0,
+                "repair_log": [],
+                "fallback_used": None,
+                "auto_bound_io": auto_bound,
+                "auto_binding": auto_binding,
+                "applied_flow_templates": [],
+                "compiled_summary": {
+                    "af_version": "3.0",
+                    "stations": [s["station"] for s in preview["project"].get("stations") or []],
+                    "ob_plan": (preview.get("manifest") or {}).get("obs", []),
+                    "lint_violations": 0,
+                    "source": "craft_draft",
+                },
+                "intake_warnings": list(intake_session.get("warnings") or []),
+            }
+
+        if require_llm and blueprint_nl.llm_settings() is None and plan_override is None:
+            raise SpecError("生成工艺蓝图前请先配置 LLM（DEEPSEEK_API_KEY 或 PLC_LLM_*）。")
+
         saved_plan = (intake_session.get("preview_analysis") or {}).get("plan")
         intake_warnings = list(intake_session.get("warnings") or [])
         if intake_session.get("turn_count") and not intake_session.get("ready_to_generate") and not allow_partial_intake:
@@ -2501,7 +2402,7 @@ def generate_blueprint(
                     if labels:
                         draft_lines.append(f"{fl.get('title', '流程')}: {' -> '.join(labels)}")
                 prompt = "\n".join(draft_lines) or str(intake_session.get("combined_prompt") or "")
-        if (intake_session.get("spec") or {}).get("workflow") and not allow_partial_intake:
+        if spec_obj.get("workflow") and not allow_partial_intake:
             if not saved_plan or not saved_plan.get("routes") or (plan_override and plan_override != saved_plan):
                 raise SpecError("工序预览已变化，请刷新后重新核对。")
             refreshed = blueprint_intake._build_preview_analysis(
@@ -2518,7 +2419,7 @@ def generate_blueprint(
         if (
             not allow_partial_intake
             and (
-                (intake_session.get("spec") or {}).get("coordination")
+                spec_obj.get("coordination")
                 or requested(prompt or intake_session.get("combined_prompt", ""))
                 or (effective_plan or {}).get("coordination")
             )
@@ -2551,9 +2452,17 @@ def generate_blueprint(
             )
             if applied_flow_templates:
                 res["files"] = res_files
-        new_hash, preview = _commit_project_files(project_id, root, res["files"], label)
-        from .blueprint_evidence import remember
-        remember(root,new_hash,intake_session.get("source_turns") or intake_session.get("messages") or [{"role":"user","content":prompt or ""}])
+        res["files"] = _sync_host_comm_after_compile(res["files"], facts)
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            res["files"],
+            label,
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
+        _remember_session_turns(root, new_hash, intake_session, prompt)
         if effective_assumptions:
             meta_curr = _read(root / "meta.json", {})
             meta_curr["assumptions"] = effective_assumptions
@@ -2577,7 +2486,14 @@ def generate_blueprint(
         auto_binding: dict[str, Any] | None = None
         if auto_bind_io:
             # 生成时已经按规则绑过一轮；剩下的再让 AI 语义补一轮，同样只绑拿得准的
-            auto_binding = auto_bind_io_to_project(project_id, use_llm=use_llm, label="AI 自动 IO 绑定")
+            auto_binding = auto_bind_io_to_project(
+                project_id,
+                use_llm=use_llm,
+                label="AI 自动 IO 绑定",
+                confirm_safety=confirm_safety,
+                safety_ack_reason=safety_ack_reason,
+                confirmed_by=confirmed_by,
+            )
             if auto_binding["applied"]:
                 auto_bound += [dict(item) for item in auto_binding["applied"]]
                 new_hash = auto_binding["spec_hash"]
@@ -2586,7 +2502,7 @@ def generate_blueprint(
         return {
             "spec_hash": new_hash,
             "manifest": preview["manifest"],
-            "scl": preview["scl"],
+            "scl": preview.get("scl") or preview.get("st") or {},
             "project": preview["project"],
             "object_states": meta_after.get("object_states") or {},
             "io_binding": preview["manifest"].get("io_binding") or {},
@@ -2635,13 +2551,24 @@ def suggest_intake_nodes(
     )
 
 
-def commit_craft_draft(project_id: str, label: str = "白板确定生成蓝图") -> dict[str, Any]:
+def commit_craft_draft(
+    project_id: str,
+    label: str = "白板确定生成蓝图",
+    *,
+    auto_bind_io: bool = True,
+    use_llm: bool = False,
+    assumptions: list[dict[str, Any]] | None = None,
+    confirm_safety: bool = False,
+    safety_ack_reason: str = "",
+    confirmed_by: str = "",
+) -> dict[str, Any]:
     """Deterministically compile the saved CraftSpec whiteboard straight into AF V3.0 blueprint."""
     from gateway.app.services.plc import blueprint_intake, blueprint_synthesizer, craft_draft
 
     with _project_lock(project_id):
         root = _root(project_id)
         meta = _read(root / "meta.json", {})
+        facts = _project_facts(project_id)
         session = blueprint_intake.get_intake_session(project_id, root)
         draft = session.get("craft_draft") or {}
         registry_text = blueprint_synthesizer.default_registry_text()
@@ -2653,55 +2580,82 @@ def commit_craft_draft(project_id: str, label: str = "白板确定生成蓝图")
             )
         except ValueError as exc:
             raise SpecError(str(exc), code="draft_incomplete") from exc
-        new_hash, preview = _commit_project_files(project_id, root, files, label)
+        files = _sync_host_comm_after_compile(files, facts)
+        effective_assumptions = assumptions if assumptions is not None else (session.get("assumptions") or [])
+        new_hash, preview = _commit_project_files(
+            project_id,
+            root,
+            files,
+            label,
+            confirm_safety=confirm_safety,
+            safety_ack_reason=safety_ack_reason,
+            confirmed_by=confirmed_by,
+        )
+        _remember_session_turns(root, new_hash, session)
+        if effective_assumptions:
+            meta_curr = _read(root / "meta.json", {})
+            meta_curr["assumptions"] = effective_assumptions
+            _write(root / "meta.json", meta_curr)
+        auto_binding: dict[str, Any] | None = None
+        if auto_bind_io and facts.get("io_entries"):
+            auto_binding = auto_bind_io_to_project(
+                project_id,
+                use_llm=use_llm,
+                label="白板自动 IO 绑定",
+                confirm_safety=confirm_safety,
+                safety_ack_reason=safety_ack_reason,
+                confirmed_by=confirmed_by,
+            )
+            if auto_binding["applied"]:
+                new_hash = auto_binding["spec_hash"]
+                files = _files(root)
+                preview = _preview(files) or preview
+        meta_after = _read(root / "meta.json", {})
         return {
             "spec_hash": new_hash,
             "manifest": preview["manifest"],
             "project": preview["project"],
             "files": files,
+            "auto_binding": auto_binding,
+            "assumptions": meta_after.get("assumptions") or [],
+            "object_states": meta_after.get("object_states") or [],
+            "io_binding": preview["manifest"].get("io_binding") or {},
         }
 
-
-def export_codesys_l1(project_id: str) -> dict[str, Any]:
-    """Compile the saved blueprint into a standard CODESYS V3.5 L1 delivery summary."""
-    from plc_engine.af.station.spec import Workspace
-    from plc_engine.targets import codesys
-
-    with _project_lock(project_id):
-        root = _root(project_id)
-        files = _files(root)
-        if not files or not files.get("cell.yaml"):
-            raise SpecError("请先生成或导入蓝图后再导出 CODESYS V3.5 工程。")
-        ws = Workspace.from_files(files)
-        bundle = codesys.compile_workspace(ws)
-        return {
-            "manifest": bundle["manifest"],
-            "lint_report": bundle["lint_report"],
-            "alarm_count": len(bundle["alarms"]),
-            "file_count": len(bundle["files"]),
-            "files": sorted(bundle["files"].keys()),
-        }
-
-
-def build_codesys_zip(project_id: str) -> tuple[str, bytes]:
-    """Pack the deterministic CODESYS V3.5 L1 bundle as an in-memory ZIP archive."""
-    import io
-    import zipfile
-
-    from plc_engine.af.station.spec import Workspace
-    from plc_engine.targets import codesys
-
-    with _project_lock(project_id):
-        root = _root(project_id)
-        meta = _read(root / "meta.json", {})
-        files = _files(root)
-        if not files or not files.get("cell.yaml"):
-            raise SpecError("请先生成或导入蓝图后再导出 CODESYS V3.5 工程。")
-        ws = Workspace.from_files(files)
-        bundle = codesys.compile_workspace(ws)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for rel_path, content in sorted(bundle["files"].items()):
-                zf.writestr(rel_path, content.encode("utf-8"))
-        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(meta.get("name") or project_id)).strip("_") or project_id
-        return f"openControl_CODESYS_V35_L1_{safe_name}.zip", buf.getvalue()
+# Backward-compatible facade re-exports for split modules
+from gateway.app.services.plc.blueprint_bindings import (  # noqa: F401
+    _bindings_dir,
+    _deleted_bindings_path,
+    _enforce_hardware_fit_or_raise,
+    _project_files_with_bindings,
+    check_project_hardware_fit,
+    default_hardware_profile,
+    delete_binding,
+    get_hardware_profile,
+    list_bindings,
+    save_binding,
+    save_hardware_profile,
+)
+from gateway.app.services.plc.export_orchestrator import (  # noqa: F401
+    build_binding_zip,
+    build_codesys_zip,
+    codesys_cli_status,
+    compile_codesys_l2,
+    export_codesys_l1,
+    export_for_binding,
+)
+from gateway.app.services.plc.proposal_engine import (  # noqa: F401
+    _candidate,
+    _compute_conflict_details,
+    _compute_graph_diff,
+    _parsed_cell_and_stations,
+    _station_path,
+    _three_way_import_merge,
+    apply,
+    discard_proposal,
+    port_check,
+    proposal,
+    proposals,
+    propose,
+    rebase,
+)

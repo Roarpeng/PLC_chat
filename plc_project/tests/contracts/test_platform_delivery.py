@@ -114,6 +114,20 @@ def test_copy_and_scope_do_not_authorize_different_versions():
     result = bp.apply(pid, chat["id"], candidate["proposal_id"])
     with pytest.raises(SpecError, match="确认已失效"):
         bp.start_native(pid, h, confirmation=scope["fingerprint"])
+    bp.save_hardware_profile(
+        pid,
+        {
+            "controller_model_id": "siemens_s7_1511",
+            "profile_name": "S7-1511",
+            "safety_channels": [
+                {
+                    "logical_signal": "Safety.EStopOk",
+                    "channel_type": "HARDWIRED_SAFETY_RELAY",
+                    "physical_address": "%I0.0",
+                }
+            ],
+        },
+    )
     assert not bp.release_scope(pid, result["spec_hash"])["blockers"]
     assert bp.read_project(cid)["spec_hash"] == h
     assert bp.read_project(pid)["spec_hash"] == result["spec_hash"] != h

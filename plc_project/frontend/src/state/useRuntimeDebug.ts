@@ -15,8 +15,10 @@ const STATUS_INTERVAL_MS = 5000;
 
 /** 等待用户二次确认的一次下载：下载到哪、哪个构建，确认框原样展示。 */
 export interface PendingDownload {
-  review?:api.DeliveryReview;
-  instanceName?:string;
+  review?: api.DeliveryReview;
+  drift?: api.LiveDriftResult | null;
+  driftEndpoint?: string;
+  instanceName?: string;
   jobId: string;
   target: "plcsim" | "device";
   /** 真机：PLC 的 IP 地址；也是确认框里展示给人的目标。 */
@@ -34,23 +36,27 @@ export interface RuntimeDebugController {
   mapError: string;
   liveScan: api.LiveScan | null;
   connected: boolean;
-  /** 正在执行的动作名（start / download / connect / disconnect / run / stop ...）；空串表示空闲。 */
+  /** 正在执行的动作名（start / download / connect / disconnect / run / stop / drift_check ...）；空串表示空闲。 */
   working: string;
   error: string;
   notice: string;
   lastDownload: api.DownloadResult | null;
   /** 等待用户二次确认的下载；非空时面板显示确认框。 */
   pendingDownload: PendingDownload | null;
+  drift: api.LiveDriftResult | null;
+  driftAck: boolean;
+  setDriftAck: (ack: boolean) => void;
+  checkDrift: (options?: { jobId?: string; endpoint?: string }) => Promise<api.LiveDriftResult | null>;
   refreshStatus: () => Promise<void>;
   refreshMap: () => Promise<void>;
   startSim: () => Promise<void>;
   /** 只登记意图并弹出确认框，不发请求。 */
-  requestDownload: (pending: PendingDownload) => void;
+  requestDownload: (pending: PendingDownload) => void | Promise<void>;
   cancelDownload: () => void;
   /** 唯一发下载请求的地方：带着 confirm=true 调用网关。 */
   confirmDownload: () => Promise<void>;
   /** 建立监控会话；endpoint 留空用仿真实例地址（真机填 opc.tcp://IP:4840）。 */
-  connect: (endpoint?: string, jobId?:string) => Promise<void>;
+  connect: (endpoint?: string, jobId?: string) => Promise<void>;
   disconnect: () => Promise<void>;
   operate: (action: api.PlcSimAction) => Promise<void>;
   clearMessage: () => void;
@@ -70,6 +76,18 @@ function offlineBridge(reason: string): api.RuntimeBridge {
   return { session: { ok: false, error: reason }, plcsim: { ok: false, error: reason } };
 }
 
+export function isDriftBlocker(message: string): boolean {
+  return (
+    message.includes("acknowledge_drift=true") ||
+    message.includes("现场程序漂移") ||
+    message.includes("程序漂移")
+  );
+}
+
+export function nonDriftBlockers(review?: api.DeliveryReview | null): string[] {
+  return (review?.blockers || []).filter((item) => !isDriftBlocker(item));
+}
+
 /** 下载失败的一句话定位：先说卡在哪一段，再给该段的错误、桥接的连接诊断和环境提示。 */
 export function downloadFailureText(result: api.DownloadResult): string {
   const stages: Record<string, string> = {
@@ -80,6 +98,8 @@ export function downloadFailureText(result: api.DownloadResult): string {
     simulationAddress: "设置仿真地址",
     opcUa: "开启 OPC UA",
     hardwareCompile: "编译硬件",
+    drift_check: "现场程序漂移核对",
+    preflight: "交付前置核对",
   };
   const stage = result.stage ? stages[result.stage] ?? result.stage : "下载";
   const supportError = result.simulationSupport?.error;
@@ -125,8 +145,12 @@ export function useRuntimeDebug(
   const [notice, setNotice] = useState("");
   const [lastDownload, setLastDownload] = useState<api.DownloadResult | null>(null);
   const [pendingDownload, setPendingDownload] = useState<PendingDownload | null>(null);
+  const [drift, setDrift] = useState<api.LiveDriftResult | null>(null);
+  const [driftAck, setDriftAck] = useState(false);
   // 换项目后，上一个项目的会话状态不能残留。
   const owner = useRef(projectId);
+  // 切换项目时正在断开的旧监控请求；新连接和状态刷新会等待它完成。
+  const disconnectingRef = useRef<Promise<void> | null>(null);
   // 最近一次连接用的端点（空串＝仿真实例地址）；重新下载后按它重连。
   const lastEndpoint = useRef("");
 
@@ -148,14 +172,23 @@ export function useRuntimeDebug(
   }, [bridge]);
 
   const refreshStatus = useCallback(async () => {
+    const captured = owner.current;
+    if (disconnectingRef.current) await disconnectingRef.current;
+    if (owner.current !== captured) return;
     try {
-      setBridge(await api.fetchBridgeStatus());
+      const nextBridge = await api.fetchBridgeStatus();
+      if (owner.current !== captured) return;
+      setBridge(nextBridge);
     } catch (err) {
+      if (owner.current !== captured) return;
       setBridge(offlineBridge(messageOf(err)));
     }
     try {
-      setSession(await api.fetchMonitorSession());
+      const nextSession = await api.fetchMonitorSession();
+      if (owner.current !== captured) return;
+      setSession(nextSession);
     } catch (err) {
+      if (owner.current !== captured) return;
       setSession({ ok: false, connected: false, project: null });
       setError(messageOf(err));
     }
@@ -163,18 +196,25 @@ export function useRuntimeDebug(
 
   const refreshMap = useCallback(async () => {
     if (!projectId) return;
+    const captured = projectId;
     try {
-      setMap(await api.fetchMonitorMap(projectId,monitoringJob));
+      const nextMap = await api.fetchMonitorMap(projectId, monitoringJob);
+      if (owner.current !== captured) return;
+      setMap(nextMap);
       setMapError("");
     } catch (err) {
+      if (owner.current !== captured) return;
       setMap(null);
       setMapError(messageOf(err));
     }
-  }, [projectId,monitoringJob,visibleHash]);
+  }, [projectId, monitoringJob, visibleHash]);
 
   const connect = useCallback(
-    async (endpoint?: string, jobId?:string) => {
+    async (endpoint?: string, jobId?: string) => {
       if (!projectId) return;
+      const captured = projectId;
+      if (disconnectingRef.current) await disconnectingRef.current;
+      if (owner.current !== captured) return;
       const target = endpoint !== undefined ? endpoint.trim() : lastEndpoint.current;
       lastEndpoint.current = target;
       setWorking("connect");
@@ -182,7 +222,8 @@ export function useRuntimeDebug(
       setNotice("");
       try {
         setSnapshot(null);
-        const result = await api.connectMonitor(projectId,{endpoint:target,job_id:jobId});
+        const result = await api.connectMonitor(projectId, { endpoint: target, job_id: jobId });
+        if (owner.current !== captured) return;
         if (!result.ok) {
           setError(result.message || result.code || "OPC UA 连接失败");
         } else {
@@ -190,9 +231,9 @@ export function useRuntimeDebug(
         }
         await refreshStatus();
       } catch (err) {
-        setError(messageOf(err));
+        if (owner.current === captured) setError(messageOf(err));
       } finally {
-        setWorking("");
+        if (owner.current === captured) setWorking("");
       }
     },
     [projectId, refreshStatus],
@@ -205,32 +246,45 @@ export function useRuntimeDebug(
     void refreshMap();
   }, [active, projectId, refreshStatus, refreshMap]);
 
-  // 换项目：清掉映射与快照，断开旧会话（网关侧只有一条监控会话）。
+  // 换项目：清掉映射与快照，等待断开旧会话（网关侧只有一条监控会话）。
   useEffect(() => {
     if (owner.current === projectId) return;
     owner.current = projectId;
     setMap(null);
+    setMapError("");
     setSnapshot(null);
     setLastDownload(null);
     setPendingDownload(null);
+    setDrift(null);
+    setDriftAck(false);
+    setError("");
+    setNotice("");
     setSession((previous) => (previous?.connected ? { ...previous, connected: false } : previous));
     lastEndpoint.current = "";
-    void api.disconnectMonitor().catch(() => undefined);
+    const p = api
+      .disconnectMonitor()
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        if (disconnectingRef.current === p) disconnectingRef.current = null;
+      });
+    disconnectingRef.current = p;
   }, [projectId]);
 
   // 停在调试这一步时低频刷新仿真器状态（实例可能在 PLCSIM 界面里被外部关掉）。
   useEffect(() => {
     if (!active) return;
+    const captured = projectId;
     let cancelled = false;
     const loop = async () => {
       while (!cancelled) {
         await sleep(STATUS_INTERVAL_MS);
-        if (cancelled) return;
+        if (cancelled || owner.current !== captured) return;
         try {
           const next = await api.fetchBridgeStatus();
-          if (!cancelled) setBridge(next);
+          if (!cancelled && owner.current === captured) setBridge(next);
         } catch (err) {
-          if (!cancelled) setBridge(offlineBridge(messageOf(err)));
+          if (!cancelled && owner.current === captured) setBridge(offlineBridge(messageOf(err)));
         }
       }
     };
@@ -238,17 +292,18 @@ export function useRuntimeDebug(
     return () => {
       cancelled = true;
     };
-  }, [active]);
+  }, [active, projectId]);
 
-  // 会话连着：每秒取一次快照（顺序执行，上一个请求没回来不发下一个）。
+  // 会话连着且停留在步骤 5 时：每秒取一次快照（顺序执行，上一个请求没回来不发下一个）。
   useEffect(() => {
-    if (!session?.connected) return;
+    if (!active || !session?.connected) return;
+    const captured = projectId;
     let cancelled = false;
     const loop = async () => {
       while (!cancelled) {
         try {
           const next = await api.fetchSnapshot();
-          if (cancelled) return;
+          if (cancelled || owner.current !== captured) return;
           setSnapshot(next);
           if (next.ok) {
             setTick((count) => count + 1);
@@ -272,7 +327,7 @@ export function useRuntimeDebug(
             return;
           }
         } catch (err) {
-          if (cancelled) return;
+          if (cancelled || owner.current !== captured) return;
           setSnapshot({ ok: false, connected: false, reason: "unreachable" });
           setError(messageOf(err));
         }
@@ -283,7 +338,7 @@ export function useRuntimeDebug(
     return () => {
       cancelled = true;
     };
-  }, [session?.connected]);
+  }, [active, session?.connected, projectId]);
 
   const liveScan = useMemo(
     () => (connected && snapshot?.verification?.verified ? api.toLiveScan(snapshot, project, map, tick) : null),
@@ -291,11 +346,13 @@ export function useRuntimeDebug(
   );
 
   const startSim = useCallback(async () => {
+    const captured = owner.current;
     setWorking("start");
     setError("");
     setNotice("");
     try {
       const result = await api.startPlcSim();
+      if (owner.current !== captured) return;
       if (!result.ok) {
         setError([result.message || result.code || "仿真实例启动失败", ...(result.environmentNotes || [])].join("；"));
       } else {
@@ -304,63 +361,153 @@ export function useRuntimeDebug(
       }
       await refreshStatus();
     } catch (err) {
-      setError(messageOf(err));
+      if (owner.current === captured) setError(messageOf(err));
     } finally {
-      setWorking("");
+      if (owner.current === captured) setWorking("");
     }
   }, [refreshStatus]);
 
+  const checkDrift = useCallback(
+    async (options: { jobId?: string; endpoint?: string } = {}): Promise<api.LiveDriftResult | null> => {
+      if (!projectId) return null;
+      const captured = projectId;
+      setWorking("drift_check");
+      setError("");
+      setNotice("");
+      setDriftAck(false);
+      try {
+        const result = await api.checkLiveDrift(projectId, {
+          job_id: options.jobId || "",
+          endpoint: options.endpoint?.trim() || "",
+        });
+        if (owner.current !== captured) return null;
+        setDrift(result);
+        if (result.status === "clean") {
+          setNotice(result.summary);
+        }
+        return result;
+      } catch (err) {
+        if (owner.current === captured) setError(messageOf(err));
+        return null;
+      } finally {
+        if (owner.current === captured) setWorking("");
+      }
+    },
+    [projectId],
+  );
+
   const confirmDownload = useCallback(async () => {
     const pending = pendingDownload;
-    if (!pending || !projectId || !pending.review?.ticket || pending.review.blockers.length || pending.review.project_id!==projectId) return;
-    setPendingDownload(null);
+    if (!pending || !projectId || !pending.review || pending.review.project_id !== projectId) return;
+    if (nonDriftBlockers(pending.review).length > 0) return;
+    const activeDrift = pending.drift ?? drift;
+    if (pending.target === "device" && activeDrift?.requires_force_confirm && !driftAck) {
+      setError("检测到真机程序漂移或未知基线，请先勾选确认覆盖下载");
+      return;
+    }
+    const captured = projectId;
     setWorking("download");
     setError("");
     setNotice("");
     try {
-      const body: api.DownloadToPlcBody = { job_id: pending.jobId, confirm: true, target: pending.target,ticket:pending.review.ticket,instance_name:pending.instanceName };
-      if (pending.target === "device" && pending.targetAddress?.trim()) {
-        body.target_address = pending.targetAddress.trim();
+      let reviewToUse = pending.review;
+      const needsAckTicketRefresh =
+        pending.target === "device" &&
+        (!reviewToUse.ticket || reviewToUse.blockers.some(isDriftBlocker));
+      if (needsAckTicketRefresh) {
+        if (!driftAck) {
+          setError("请先勾选确认覆盖真机现场程序");
+          return;
+        }
+        reviewToUse = await api.reviewDelivery(projectId, {
+          job_id: pending.jobId,
+          target: pending.target,
+          target_address: pending.targetAddress?.trim(),
+          pc_interface: pending.pcInterface?.trim(),
+          instance_name: pending.instanceName,
+          acknowledge_drift: true,
+          drift_endpoint: pending.driftEndpoint?.trim() || undefined,
+        });
+        if (owner.current !== captured) return;
+        if (reviewToUse.drift) setDrift(reviewToUse.drift);
+        if (reviewToUse.blockers.length > 0 || !reviewToUse.ticket) {
+          setPendingDownload({
+            ...pending,
+            review: reviewToUse,
+            drift: reviewToUse.drift ?? activeDrift,
+          });
+          setError(reviewToUse.blockers.join("；") || "交付核对未签发单次下载凭据");
+          return;
+        }
+      }
+      if (!reviewToUse.ticket) return;
+
+      setPendingDownload(null);
+      const body: api.DownloadToPlcBody = {
+        job_id: pending.jobId,
+        confirm: true,
+        target: pending.target,
+        ticket: reviewToUse.ticket,
+        instance_name: pending.instanceName,
+      };
+      if (pending.target === "device") {
+        if (pending.targetAddress?.trim()) body.target_address = pending.targetAddress.trim();
         if (pending.pcInterface?.trim()) body.pc_interface = pending.pcInterface.trim();
+        body.acknowledge_drift = driftAck;
+        if (pending.driftEndpoint?.trim()) {
+          body.drift_endpoint = pending.driftEndpoint.trim();
+        } else if (pending.targetAddress?.trim()) {
+          body.drift_endpoint = `opc.tcp://${pending.targetAddress.trim()}:4840`;
+        }
       }
       const result = await api.downloadToPlc(projectId, body);
+      if (owner.current !== captured) return;
       setLastDownload(result);
       if (result.ok) {
+        setDriftAck(false);
         setNotice(`下载完成${result.opcUaEndpoint ? `，OPC UA 端点 ${result.opcUaEndpoint}` : ""}`);
         await refreshMap();
         // 映射表换了（蓝图改过又重新生成）就要按新表重新订阅。
-        if (session?.connected) await connect(undefined,pending.jobId);
+        if (session?.connected) await connect(undefined, pending.jobId);
       } else {
+        if (result.stage === "drift_check" && result.drift) {
+          setDrift(result.drift);
+        }
         setError(downloadFailureText(result));
       }
       await refreshStatus();
     } catch (err) {
-      setError(messageOf(err));
+      if (owner.current === captured) setError(messageOf(err));
     } finally {
-      setWorking("");
+      if (owner.current === captured) setWorking("");
     }
-  }, [pendingDownload, projectId, refreshMap, refreshStatus, session?.connected, connect]);
+  }, [pendingDownload, projectId, drift, driftAck, refreshMap, refreshStatus, session?.connected, connect]);
 
   const disconnect = useCallback(async () => {
+    const captured = owner.current;
     setWorking("disconnect");
     try {
       await api.disconnectMonitor();
     } catch (err) {
-      setError(messageOf(err));
+      if (owner.current === captured) setError(messageOf(err));
     } finally {
-      setSnapshot(null);
-      await refreshStatus();
-      setWorking("");
+      if (owner.current === captured) {
+        setSnapshot(null);
+        await refreshStatus();
+        setWorking("");
+      }
     }
   }, [refreshStatus]);
 
   const operate = useCallback(
     async (action: api.PlcSimAction) => {
+      const captured = owner.current;
       setWorking(action);
       setError("");
       setNotice("");
       try {
         const result = await api.operatePlcSim(action);
+        if (owner.current !== captured) return;
         if (!result.ok) {
           setError([result.message || result.code || "仿真器操作失败", ...(result.environmentNotes || [])].join("；"));
         } else {
@@ -368,26 +515,74 @@ export function useRuntimeDebug(
         }
         await refreshStatus();
       } catch (err) {
-        setError(messageOf(err));
+        if (owner.current === captured) setError(messageOf(err));
       } finally {
-        setWorking("");
+        if (owner.current === captured) setWorking("");
       }
     },
     [refreshStatus],
   );
 
-  const requestDownload = useCallback(async(pending: PendingDownload) => {
-    if(!projectId)return;
-    setError(""); setNotice(""); setWorking("preflight");setPendingDownload(null);
-    try{
-      const review=await api.reviewDelivery(projectId,{job_id:pending.jobId,target:pending.target,
-        target_address:pending.targetAddress?.trim(),pc_interface:pending.pcInterface?.trim(),instance_name:pending.instanceName});
-      if(owner.current===projectId)setPendingDownload({...pending,review});
-    }catch(err){if(owner.current===projectId)setError(messageOf(err))}
-    finally{setWorking("")}
+  const requestDownload = useCallback(async (pending: PendingDownload) => {
+    if (!projectId) return;
+    const captured = projectId;
+    setError("");
+    setNotice("");
+    setWorking("preflight");
+    setPendingDownload(null);
+    setDrift(null);
+    setDriftAck(false);
+    try {
+      const driftEndpoint =
+        pending.driftEndpoint?.trim() ||
+        (pending.targetAddress?.trim() ? `opc.tcp://${pending.targetAddress.trim()}:4840` : "");
+      const reviewPromise = api.reviewDelivery(projectId, {
+        job_id: pending.jobId,
+        target: pending.target,
+        target_address: pending.targetAddress?.trim(),
+        pc_interface: pending.pcInterface?.trim(),
+        instance_name: pending.instanceName,
+        acknowledge_drift: false,
+        drift_endpoint: pending.target === "device" ? driftEndpoint || undefined : undefined,
+      });
+      const driftPromise =
+        pending.target === "device"
+          ? api
+              .checkLiveDrift(projectId, {
+                job_id: pending.jobId,
+                endpoint: driftEndpoint,
+              })
+              .catch((err): api.LiveDriftResult => ({
+                status: "unreachable",
+                reachable: false,
+                drifted: true,
+                requires_force_confirm: true,
+                identity_match: false,
+                expected_identity: "",
+                live_identity: "",
+                changed_blocks: [],
+                extra_live_blocks: [],
+                missing_live_blocks: [],
+                summary: `无法完成现场程序漂移核对：${messageOf(err)}`,
+                error: messageOf(err),
+              }))
+          : Promise.resolve(null);
+      const [review, driftResult] = await Promise.all([reviewPromise, driftPromise]);
+      if (owner.current !== captured) return;
+      const effectiveDrift = review.drift ?? driftResult;
+      setDrift(effectiveDrift);
+      setPendingDownload({ ...pending, driftEndpoint, review, drift: effectiveDrift });
+    } catch (err) {
+      if (owner.current === captured) setError(messageOf(err));
+    } finally {
+      if (owner.current === captured) setWorking("");
+    }
   }, [projectId]);
 
-  const cancelDownload = useCallback(() => setPendingDownload(null), []);
+  const cancelDownload = useCallback(() => {
+    setPendingDownload(null);
+    setDriftAck(false);
+  }, []);
   const clearMessage = useCallback(() => {
     setError("");
     setNotice("");
@@ -395,7 +590,7 @@ export function useRuntimeDebug(
 
   return {
     bridge, plcsim, session, snapshot, map, mapError, liveScan, connected, working, error, notice,
-    lastDownload, pendingDownload,
+    lastDownload, pendingDownload, drift, driftAck, setDriftAck, checkDrift,
     refreshStatus, refreshMap, startSim, requestDownload, cancelDownload, confirmDownload, connect, disconnect,
     operate, clearMessage,
   };
