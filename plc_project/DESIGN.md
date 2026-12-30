@@ -1,4 +1,4 @@
-# openControl · Automation Framework Workbench Design Spec (`DESIGN.md`)
+# openControl 工作台视觉与交互约束
 
 ## 1. Visual Direction & Theme Tokens
 - **Style**: Industrial Drafting Precision — high-contrast technical blueprint clarity inspired by modern PLC/CAD engineering consoles. No decorative gradients or heavy shadows on resting panels.
@@ -26,23 +26,15 @@
   - Sharp/crisp engineering radius: `4px` on buttons/inputs, `6px` on workspace cards, `0px`–`2px` hairline dividers.
   - Shadows reserved exclusively for floating slide-over drawers & modals (`0 12px 32px rgba(17, 24, 39, 0.14)`).
 
-## 2. Information Architecture (Left Project Tree + Center Stage + Right Collapsible Dock)
-Uses a focused TIA-inspired engineering workbench without permanent 3-column crowding:
+## 2. 工程工作空间
 
-1. **Top Header (`bp-header`)**:
-   - Directory Toggle (`目录`), Back Navigation (`← 全部项目`), Project Title + AF V3.0 `[uu][ee][t]` badge, Current Hash / IO Readiness Pill, `创建验证副本`, `版本历史` (lightweight snapshot drawer for restore), and quick Dock toggle (`展开/收起对话`).
-2. **Left Collapsible Project Tree (`.bp-nav-tree`, `224px` ↔ `.bp-nav-rail`, `48px`)**:
-   - Replaces the horizontal top `.bp-stepper`, freeing vertical canvas height and enabling one-click jumps to stations and sub-views (`Ctrl+B` / `Cmd+B` toggles).
-   - **Root (`overview`): `🏠 工程总览`** — Default landing page when opening a project that already has a saved blueprint. Displays 5 Engineering Flow Cards (`① 需求与资料` ～ `⑤ 调试运行`) with live KPIs & blockers across a full-bleed edge-to-edge 6-column fluid grid (3 cards on row 1, 2 full-width cards on row 2; collapsing cleanly to 2-col/1-col on compact screens); clicking any card navigates directly to that step and highlights the corresponding tree branch.
-   - **Step 1 (`intake`): `① 需求与资料`** — Children: `工艺结构与生成`, `点表与通信资料`.
-   - **Step 2 (`blueprint`): `② 逻辑蓝图`** — Children: `项目总图` + each station node (`ST00`, `ST01`, …) for direct station entry.
-   - **Step 3 (`binding`): `③ 实体 IO 与通信`** — Children: `实体 IO 点位表`, `上位机 DB_Host`, `博途 DB 契约`. Right Dock auto-collapses to the Slim Rail on step enter.
-   - **Step 4 (`delivery`): `④ 验证与生成博途`** — Children: `生成博途 V19`, `循环扫描仿真回放`, `设备能力`, `资源与恢复`, `工程方法核对`, `跨平台验证`, `需求与交接`. Right Dock auto-collapses to the Slim Rail on step enter.
-   - **Step 5 (`runtime`): `⑤ 调试运行`** — Children: `在线总图` + each station node. Right Dock stays open with `实时监控` (`BlueprintRuntimePanel`) as primary tab and `对话` as secondary tab.
-3. **Right Collapsible Dock (`bp-dock`) & Slim Rail (`bp-dock-rail`)**:
-   - Desktop width `clamp(360px, 28vw, 420px)` with independent scroll inside the thread and sticky composer at bottom; toggles via button or `Ctrl+\` / `Cmd+\`.
-   - Collapsed state folds to a `40px` vertical `.bp-dock-rail` showing expand control, active conversation short title, and attention badge for pending drafts / clarifications / plans.
-   - Proposal Diff Review (`确认应用` / `关闭提案` / `基于新版本重算`) renders inline inside the active conversation stream instead of a modal/slide-over blocking the canvas; Version Snapshots stay in a lightweight header-triggered drawer.
+以 [V1 产品基线](../docs/v1/PRD.md) 和 [验收清单](../docs/v1/ACCEPTANCE.md) 为准。下列为目标交互，现有界面按证据验收。
+
+- 保留可折叠工程树、双击深入、路径返回、搜索、局部关系筛选与右侧上下文。无需先学工站编号、模板或 AF 术语。简单设备不强制显示空层级。
+- 设计、仿真和只读联机共享对象、选中位置及蓝图。清晰显示项目版本、数据来源、观测时间和连接状态，离开可信联机状态时不能保留看似实时的高亮。
+- 总览默认收起无关连线。任务可深入 SFC、条件、设备、信号和源码。即使任务空闲，仍需能单独查看持续功能。现场排查从操作员描述或直接选择对象开始。
+- AI 变更显示依据、差异和未决项，可跳到具体对象。模板由工程师选用或审查。名称相似不构成采用某种设备或动作的依据。
+- 联机观察与工程编辑权限隔离。V1 只读模式不提供在线控制入口。
 
 ## 3. Responsive Rules & Verification Gate
 - **Desktop Wide (`≥ 1440px`, e.g. `1440x900`)**:
@@ -57,28 +49,3 @@ Uses a focused TIA-inspired engineering workbench without permanent 3-column cro
   - `bp-intake-grid` & `bp-overview-grid` collapse to 1 column (`1fr`).
   - Tables wrapped in `.bp-table-wrap { overflow-x: auto; max-width: 100%; }`.
   - Zero horizontal document overflow (`document.documentElement.scrollWidth <= window.innerWidth`).
-
-## 4. Station-Level Flow-Node Template System (Step 2 & Right Dock)
-Extensible catalog of station-level templates (`STD-P&P v1` atomic Pick+Place dual-flow, `STD-WORK v1` General Work Station, plus user-created custom templates) following Industrial Drafting Precision tokens (`--accent-primary`, `--bg-surface`, `--line-subtle`, `4px`/`6px` radii, IEC 60204 status badges):
-
-1. **Step 2 Canvas Trigger (`+ 新建工位节点`) & Station Shortcut (`+ 植入取放双流程`)**:
-   - Available both in Step 2 empty blueprint state and in `.bp-blueprint-topbar`; Step 1 also offers `跳过访谈，直接搭建工位 →` to jump straight into building stations.
-2. **Station Template Modal (`FlowTemplateModal`)**:
-   - Top **工位命名** field performs live name-based template matching & hardware capability inference (`std.pick_place_station`, `std.general_work_station`, and custom keywords).
-   - 2-column desktop grid (`240px` left catalog + fluid right configuration pane, collapsing to 1 column on mobile `≤ 700px`):
-     - Left: station-level template cards (`标准取放工位 STD-P&P v1` atomically mounting BOTH 00–70 Pick + 00–70 Place; `通用作业工位 STD-WORK v1`; plus custom templates with inline `+ 新增自定义模板`, `编辑`, `删除`). Standalone half-side Pick-only / Place-only templates are hidden from the creation catalog.
-     - Right: creation/pairing modes, `同类实例数量 (1–8)` multi-instance generator, optional `自动接入单元调度` toggle, hardware capability toggles (zero-ghost-IO pruning), and live pruned step/IO preview.
-3. **Overview Badges & IO Pills (`BlueprintCanvas`)**:
-   - Overview `StationNode` cards consolidate dual Pick+Place flows into a single `标准取放 v1` badge (or `通用作业 v1`), warn `待配对执行器` when unlinked, and display a clickable `IO x/y` binding progress pill linking straight to Step 3.
-   - Station step graph collapses template-owned step ranges (`flow_nodes`) into a composite node or expands them with `安全骨架` vs `可微调槽` badges.
-4. **Right Dock Flow-Node Micro-Tuner (`FlowNodeTuner`)**:
-   - Shown in the Right Dock `流程模板微调` tab whenever a template-managed flow node is active (with 1-click tabs to switch between Pick & Place sub-flows), plus a `存为自定义模板` button to persist tuned station configurations for reuse.
-
-## 5. Unified Draggable Overview & Flowchart-First Engineering Hierarchy
-1. **Unit Cell Overview (`view.level === "project"`, Single Unified Canvas)**:
-   - Renders ONE full-bleed, freely draggable `<BlueprintCanvas />` across both Step 2 (`② 逻辑蓝图`) and Step 5 (`⑤ 调试运行`) — never split into separate route graphs or tabs.
-   - Slim single-line `.bp-blueprint-topbar` uses compact breadcrumb navigation (`项目总图` / `← 返回总图 / <工位名>`), keeps high-frequency buttons directly accessible, and folds low-frequency tools (`+ 添加元件`, `关系表`, `目标配置`, `YAML 规格`) into a `更多 ▾` popover.
-   - `Host 引用` dashed lines are hidden by default via an interactive `显示 Host 连线` top-right toggle to keep inter-station handshakes and ports crisp.
-2. **Station / Equipment Node (`view.level === "station"`)**:
-   - **Step 2 (`② 逻辑蓝图`)**: Directly opens a 100% full-bleed **Vertical Hierarchical SFC Flowchart** (`BlueprintCanvas` + `computeStationFlowLayout`) with branch filter pills (`全部流程` or individual branch isolation), human-readable Chinese actions/conditions (with raw PLC expressions in tooltips), a collapsible top `🛡 常驻安全监视 (N)` banner, semantic step badges (`入口`, `条件分流`, `异常出口`), midpoint `+` step insertion edges, and context-aware quick-suggestion chips in the Right Chat Dock.
-   - **Step 5 (`⑤ 调试运行`)**: Defaults to live Flowchart highlighting and provides an on-demand `波形与等待链排查` toggle opening `DeviceAnalysis` (`逻辑 | 时序` + `WaitingPaths`) when real PLC scan traces exist.
